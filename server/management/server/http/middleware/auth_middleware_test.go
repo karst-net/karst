@@ -183,6 +183,22 @@ func TestAuthMiddleware_Handler(t *testing.T) {
 			expectedStatusCode: 401,
 			shouldBypassAuth:   false,
 		},
+		{
+			// Regression for the estavelle-enroll bug this bypass entry
+			// fixes: a not-yet-registered relay has only its own one-off
+			// enrollment secret (karstapi.EstavellesEnrollPath's own doc
+			// comment), sent as "Authorization: Bearer <secret>" because
+			// that is the only slot bearerToken reads from -- but with no
+			// bypass entry for this path, checkJWTFromRequest ran first and
+			// rejected the secret as a malformed JWT with exactly this
+			// "token invalid" 401, before the handler's own token check
+			// ever got a chance to run.
+			name:               "Estavelle Enroll Path Bypass",
+			path:               "/api/karst/v1/estavelles/enroll",
+			authHeader:         "Bearer 00000000-0000-4000-8000-000000000000",
+			expectedStatusCode: 200,
+			shouldBypassAuth:   true,
+		},
 	}
 
 	nextHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
