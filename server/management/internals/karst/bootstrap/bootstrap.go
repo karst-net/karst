@@ -40,6 +40,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/ephemeralanchor"
 	"github.com/netbirdio/netbird/management/internals/karst/estavellealloc"
 	"github.com/netbirdio/netbird/management/internals/karst/estavellereg"
+	"github.com/netbirdio/netbird/management/internals/karst/estavelleroster"
 	"github.com/netbirdio/netbird/management/internals/karst/estavelleservice"
 	"github.com/netbirdio/netbird/management/internals/karst/estavelletelemetry"
 	"github.com/netbirdio/netbird/management/internals/karst/estavelleusage"
@@ -55,6 +56,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/psk"
 	"github.com/netbirdio/netbird/management/internals/karst/regionallow"
 	"github.com/netbirdio/netbird/management/internals/karst/rollout"
+	"github.com/netbirdio/netbird/management/internals/karst/roster"
 	"github.com/netbirdio/netbird/management/internals/karst/routetelemetry"
 	"github.com/netbirdio/netbird/management/internals/karst/scalingmode"
 	"github.com/netbirdio/netbird/management/internals/karst/tenancy"
@@ -547,6 +549,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		karstapi.RegisterEstavelleAllocationEndpoints(router, s.PermissionsManager(), relayAllocationStore, relayStore, relayServiceStore, karstapi.EstavelleAllocationOptions{Audit: auditLog})
 		karstapi.RegisterRolloutEndpoints(router, s.PermissionsManager(), rolloutStore, nodes, karstapi.RolloutOptions{Audit: auditLog})
 		estavelletelemetry.RegisterEndpoints(router, relayStore)
+		estavelleroster.RegisterEndpoints(router, roster.NodeSource{Nodes: nodes}, relayServiceStore, relayStore)
 		estavelleusage.RegisterUploadEndpoint(router, usageRelayStore)
 		karstapi.RegisterEstavelleCreditEndpoint(router, usageRelayStore, billingStore)
 	}}); err != nil {

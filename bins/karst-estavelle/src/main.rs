@@ -14,8 +14,6 @@ use karst_estavelle::cloud_location;
 use karst_estavelle::config::Config;
 use karst_estavelle::roster::FileRoster;
 use karst_estavelle::sign::Identity;
-use rustls_pki_types::pem::PemObject as _;
-use rustls_pki_types::CertificateDer;
 
 const DEFAULT_CONFIG: &str = "/etc/karst/relay.toml";
 
@@ -397,18 +395,6 @@ fn env_enroll_bundle_from(
 /// from `enroll` so the parsing itself is testable without touching the real
 /// environment (`std::env::set_var` is unsafe; see `env_enroll_bundle_from`'s
 /// own doc comment for the same reasoning).
-fn extra_ca_certs(pem: &str) -> Result<Vec<CertificateDer<'static>>, String> {
-    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(pem.as_bytes())
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("{ENV_CONTROL_API_CA_PEM}: {e}"))?;
-    if certs.is_empty() {
-        return Err(format!(
-            "{ENV_CONTROL_API_CA_PEM} is set but contains no certificate"
-        ));
-    }
-    Ok(certs)
-}
-
 /// `control_api_base`'s own enroll endpoint -- split out so a stale path
 /// here (as this one was, `/karst/v1/relays/enroll` surviving ADR-0069's
 /// Relay→Estavelle rename on the server side) is a one-line unit test
@@ -437,7 +423,9 @@ fn enroll(control_api_base: &str, token: &str, entry: &RegistryEntry<'_>) -> Res
     // all set or all absent.
     if let Ok(extra_pem) = std::env::var(ENV_CONTROL_API_CA_PEM) {
         if !extra_pem.is_empty() {
-            certs.extend(extra_ca_certs(&extra_pem)?);
+            certs.extend(
+                karst_estavelle::tls::extra_ca_certs(&extra_pem).map_err(|e| e.to_string())?,
+            );
         }
     }
     let roots: ureq::tls::RootCerts = certs
@@ -478,7 +466,11 @@ fn enroll(control_api_base: &str, token: &str, entry: &RegistryEntry<'_>) -> Res
 /// container nobody has told about any client correctly admits none until
 /// something populates it -- a separate, not-yet-built concern from
 /// enrollment itself.
-fn bootstrap_config(path: &Path) -> Result<(), String> {
+fn bootstrap_config(
+    path: &Path,
+    control_api_base: Option<&str>,
+    ca_pem: Option<&str>,
+) -> Result<(), String> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
 
@@ -507,13 +499,30 @@ fn bootstrap_config(path: &Path) -> Result<(), String> {
     // every file this boot creates together, wherever `dir` is. roster,
     // tls_cert, and tls_key are the only fields with no default at all.
     let identity_key = dir.join("identity.key");
-    let text = format!(
+    let mut text = format!(
         "identity_key = \"{}\"\nroster = \"{}\"\ntls_cert = \"{}\"\ntls_key = \"{}\"\n",
         identity_key.display(),
         roster.display(),
         tls_cert.display(),
         tls_key.display(),
     );
+    // Without this, AccessManaged admission can never work for this
+    // container: grantStep (drive_loop.go) always asks for it, which
+    // requires a live admission lease, which requires *something* to keep
+    // this exact roster file fresh -- and a self-enrolling container has
+    // no co-located writer the way an operator-configured one might.
+    // control_api_base is the same base the enroll bundle above already
+    // used; the extra CA pin, if the operator set one for enrollment, is
+    // the identical trust anchor this periodic pull also needs.
+    if let Some(base) = control_api_base {
+        use std::fmt::Write as _;
+        let _ = write!(text, "\n[roster_pull]\ncontrol_url = \"{base}\"\n");
+        if let Some(pem) = ca_pem {
+            if !pem.is_empty() {
+                let _ = write!(text, "ca_pem = '''\n{pem}'''\n");
+            }
+        }
+    }
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -529,10 +538,13 @@ fn command_run(args: &[&str]) -> ExitCode {
     // enroll step further down need to know whether this is a
     // self-enrolling container before `cfg` exists to ask.
     let bundle = env_enroll_bundle();
-    if !path.exists() && matches!(bundle, Some(Ok(_))) {
-        if let Err(e) = bootstrap_config(&path) {
-            eprintln!("karst-estavelle: bootstrap: {e}");
-            return ExitCode::FAILURE;
+    if !path.exists() {
+        if let Some(Ok(b)) = &bundle {
+            let ca_pem = std::env::var(ENV_CONTROL_API_CA_PEM).ok();
+            if let Err(e) = bootstrap_config(&path, Some(&b.control_api_base), ca_pem.as_deref()) {
+                eprintln!("karst-estavelle: bootstrap: {e}");
+                return ExitCode::FAILURE;
+            }
         }
     }
     let cfg = match Config::load(&path) {
@@ -634,19 +646,6 @@ mod tests {
     }
 
     #[test]
-    fn extra_ca_certs_parses_a_real_pem_certificate() {
-        let cert = rcgen::generate_simple_self_signed(vec!["ca.test".to_owned()])
-            .expect("self-signed certificate");
-        let certs = extra_ca_certs(&cert.cert.pem()).expect("ok");
-        assert_eq!(certs.len(), 1);
-    }
-
-    #[test]
-    fn extra_ca_certs_rejects_pem_with_no_certificate() {
-        assert!(extra_ca_certs("not a pem file").is_err());
-    }
-
-    #[test]
     fn enroll_url_matches_the_servers_own_route() {
         // server/management/internals/karst/api/nodes.go registers
         // POST /karst/v1/estavelles/enroll -- not /relays/enroll, the
@@ -671,18 +670,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("estavelle.toml");
 
-        bootstrap_config(&path).expect("bootstrap");
+        bootstrap_config(&path, None, None).expect("bootstrap");
         let cfg = Config::load(&path).expect("load");
         cfg.validate().expect("validate");
+        assert!(
+            cfg.roster_pull.is_none(),
+            "no control_api_base means no roster_pull section"
+        );
 
         // Idempotent, the same way `Identity::load_or_create` is: a second
         // call against files a first call already wrote must not fail or
         // regenerate them (a restart must keep the same certificate, not
         // hand every client a new one on every boot).
         let cert_before = std::fs::read(dir.join("tls.crt")).expect("read cert");
-        bootstrap_config(&path).expect("bootstrap again");
+        bootstrap_config(&path, None, None).expect("bootstrap again");
         let cert_after = std::fs::read(dir.join("tls.crt")).expect("read cert again");
         assert_eq!(cert_before, cert_after);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bootstrap_config_enables_roster_pull_for_a_self_enrolling_container() {
+        let dir = std::env::temp_dir().join(format!(
+            "karst-estavelle-bootstrap-roster-pull-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("estavelle.toml");
+
+        bootstrap_config(&path, Some("https://control.example.test/api"), None).expect("bootstrap");
+        let cfg = Config::load(&path).expect("load");
+        cfg.validate().expect("validate");
+        let rp = cfg.roster_pull.expect("roster_pull is configured");
+        assert_eq!(rp.control_url, "https://control.example.test/api");
+        assert!(
+            rp.ca_pem.is_none(),
+            "no KARST_CONTROL_API_CA_PEM means no ca_pem field"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bootstrap_config_carries_an_extra_ca_pem_into_roster_pull() {
+        let dir = std::env::temp_dir().join(format!(
+            "karst-estavelle-bootstrap-roster-pull-ca-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("estavelle.toml");
+        let cert = rcgen::generate_simple_self_signed(vec!["ca.test".to_owned()])
+            .expect("self-signed certificate");
+
+        bootstrap_config(
+            &path,
+            Some("https://control.example.test/api"),
+            Some(&cert.cert.pem()),
+        )
+        .expect("bootstrap");
+        let cfg = Config::load(&path).expect("load");
+        cfg.validate().expect("validate");
+        let rp = cfg.roster_pull.expect("roster_pull is configured");
+        assert_eq!(rp.ca_pem.as_deref(), Some(cert.cert.pem().as_str()));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

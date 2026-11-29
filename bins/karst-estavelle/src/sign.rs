@@ -37,6 +37,10 @@ pub const USAGE_UPLOAD_METHOD: &str = "POST";
 pub const USAGE_UPLOAD_PATH: &str = "/karst/v1/usage/estavelle-batches";
 /// Relay-side managed cap grants are a distinct identity-key use.
 pub const CREDIT_REQUEST_CTX: &[u8] = b"karst-estavelle-credit-request-v1";
+/// A relay's own signed pull of its current admission roster — the remote
+/// counterpart of karst-control's co-located file-based writer. Keep in
+/// sync with Go's identity.EstavelleRosterContext.
+const ROSTER_PULL_CTX: &[u8] = b"karst-estavelle-roster-v1";
 pub const CREDIT_REQUEST_PATH: &str = "/karst/v1/billing/estavelle-credits";
 pub const CREDIT_SURRENDER_CTX: &[u8] = b"karst-estavelle-credit-surrender-v1";
 pub const CREDIT_SURRENDER_PATH: &str = "/karst/v1/billing/estavelle-credits/";
@@ -187,6 +191,25 @@ impl Identity {
         Ok(sig.encode().to_vec())
     }
 
+    /// Sign a roster-pull request — the remote counterpart of
+    /// karst-control's own co-located roster writer. Under
+    /// `ROSTER_PULL_CTX`, never `TELEMETRY_CTX` or `CTX`: a captured pull
+    /// request must not verify as a telemetry report or a Ponor handshake
+    /// over the same bytes, and vice versa.
+    ///
+    /// # Errors
+    /// If the operating system's CSPRNG cannot be read.
+    pub fn sign_roster_pull(
+        &self,
+        message: &[u8],
+    ) -> Result<Vec<u8>, Box<dyn core::error::Error + Send + Sync>> {
+        let sig = self
+            .signing
+            .sign_randomized(message, ROSTER_PULL_CTX, &mut OsEntropy)
+            .map_err(|_| "signing the roster pull request failed")?;
+        Ok(sig.encode().to_vec())
+    }
+
     /// Sign an accounting envelope under its own domain-separated context.
     /// # Errors
     /// If the operating system's CSPRNG cannot be read.
@@ -243,6 +266,21 @@ impl Identity {
             .map_err(|_| "signing the relay credit surrender failed")?;
         Ok(sig.encode().to_vec())
     }
+}
+
+/// Canonical signed message for a roster-pull request: `estavelle_id`
+/// (32 bytes) followed by one big-endian 8-byte timestamp. Keep in sync
+/// with Go's estavelleroster.signingInput. Never the JSON request body —
+/// JSON has no canonical encoding, and a signature must cover bytes both
+/// sides construct identically.
+#[must_use]
+pub fn roster_pull_signing_input(estavelle_id: &[u8; ID_LEN], timestamp: i64) -> Vec<u8> {
+    let mut message = Vec::with_capacity(ID_LEN + 8);
+    message.extend_from_slice(estavelle_id);
+    // Bit-pattern reinterpretation (two's complement), not a value
+    // conversion -- matching telemetry::signing_input's identical cast.
+    message.extend_from_slice(&timestamp.cast_unsigned().to_be_bytes());
+    message
 }
 
 /// Canonical fresh transport transcript for one immutable batch upload.
@@ -451,6 +489,25 @@ pub fn verify_usage_upload(public_key: &[u8], message: &[u8], signature: &[u8]) 
         return false;
     };
     key.verify_with_context(message, USAGE_UPLOAD_CTX, &sig)
+}
+
+/// Verify a signed roster-pull request. Only ever used by this crate's own
+/// tests -- the real verification happens server-side (Go's
+/// `identity.Verify`), the same reason `verify_usage`/`verify_usage_upload`
+/// above have no production caller either.
+#[must_use]
+pub fn verify_roster_pull(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    let Ok(pk) = <[u8; IDENTITY_PK_LEN]>::try_from(public_key) else {
+        return false;
+    };
+    let Ok(sg) = <[u8; SIG_LEN]>::try_from(signature) else {
+        return false;
+    };
+    let key = ml_dsa::VerifyingKey::<ml_dsa::MlDsa87>::decode(&pk.into());
+    let Some(sig) = ml_dsa::Signature::<ml_dsa::MlDsa87>::decode(&sg.into()) else {
+        return false;
+    };
+    key.verify_with_context(message, ROSTER_PULL_CTX, &sig)
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
@@ -683,6 +740,47 @@ mod tests {
         let a = k.sign_telemetry(&msg).expect("signing");
         let b = k.sign_telemetry(&msg).expect("signing");
         assert_ne!(a, b, "signatures are deterministic — not hedged");
+    }
+
+    #[test]
+    fn a_roster_pull_request_round_trips_through_verify() {
+        let k = identity(1);
+        let id = [3u8; ID_LEN];
+        let msg = roster_pull_signing_input(&id, 1_700_000_000);
+        let sig = k.sign_roster_pull(&msg).expect("signing");
+        assert!(verify_roster_pull(k.public_key(), &msg, &sig));
+        assert!(!verify_roster_pull(k.public_key(), &msg, &[9u8; SIG_LEN]));
+    }
+
+    #[test]
+    fn a_roster_pull_signature_is_not_a_telemetry_signature() {
+        // The whole reason for the context string: the same identity key
+        // signs in both protocols.
+        let k = identity(1);
+        let msg = [7u8; 40];
+        let roster_sig = k.sign_roster_pull(&msg).expect("signing");
+        assert!(!verify_usage(k.public_key(), &msg, &roster_sig));
+        let telemetry_sig = k.sign_telemetry(&msg).expect("signing");
+        assert!(!verify_roster_pull(k.public_key(), &msg, &telemetry_sig));
+    }
+
+    #[test]
+    fn roster_pull_signing_is_hedged() {
+        let k = identity(1);
+        let msg = [7u8; 40];
+        let a = k.sign_roster_pull(&msg).expect("signing");
+        let b = k.sign_roster_pull(&msg).expect("signing");
+        assert_ne!(a, b, "signatures are deterministic — not hedged");
+    }
+
+    #[test]
+    fn roster_pull_signing_input_matches_the_fixed_layout() {
+        let id = [0x11u8; ID_LEN];
+        let got = roster_pull_signing_input(&id, 0x0102_0304_0506_0708);
+        let mut want = Vec::new();
+        want.extend_from_slice(&id);
+        want.extend_from_slice(&[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+        assert_eq!(got, want);
     }
 
     #[test]

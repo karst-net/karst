@@ -22,6 +22,7 @@ pub mod metrics;
 pub mod quic;
 pub mod reflect;
 pub mod roster;
+pub mod roster_pull;
 pub mod server;
 pub mod sign;
 pub mod telemetry;

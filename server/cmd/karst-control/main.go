@@ -375,7 +375,7 @@ func startRosterRefresher(ctx context.Context, k *bootstrap.Karst) {
 		log.Fatalf("karst: managed-only admission requires an explicit relay identity")
 	}
 	if estavelleID != "" {
-		source = scopedEstavelleRoster{source: source, store: k.RelayServices, estavelleID: estavelleID, requireManaged: requireManaged}
+		source = roster.ScopedSource{Source: source, Store: k.RelayServices, EstavelleID: estavelleID, RequireManaged: requireManaged}
 		refreshed = func() error { return k.RelayServices.RefreshAdmissionLease(estavelleID) }
 	}
 	r, err := roster.New(source, roster.Config{
@@ -670,47 +670,4 @@ func loadPolicy() (*policy.Document, error) {
 	}
 	log.Infof("karst: loaded policy from %s (%d rules)", path, len(doc.ACLs))
 	return doc, nil
-}
-
-// scopedEstavelleRoster binds one operator-installed writer to one relay identity.
-// The refreshed roster is the authorization boundary, not endpoint discovery.
-type scopedEstavelleRoster struct {
-	source roster.Source
-	store  interface {
-		AllowedOnRelay(context.Context, string, string, string) (bool, error)
-	}
-	estavelleID    string
-	requireManaged bool
-}
-
-func (s scopedEstavelleRoster) All() ([]roster.Entry, error) {
-	entries, err := s.source.All()
-	if err != nil {
-		return nil, err
-	}
-	allowed := make([]roster.Entry, 0, len(entries))
-	for _, entry := range entries {
-		if entry.AccountID == "" {
-			continue
-		}
-		var ok bool
-		if s.requireManaged {
-			managed, supported := s.store.(interface {
-				AllowedOnManagedRelay(context.Context, string, string, string) (bool, error)
-			})
-			if !supported {
-				return nil, fmt.Errorf("managed-only admission is unsupported")
-			}
-			ok, err = managed.AllowedOnManagedRelay(context.Background(), s.estavelleID, entry.AccountID, entry.Handle)
-		} else {
-			ok, err = s.store.AllowedOnRelay(context.Background(), s.estavelleID, entry.AccountID, entry.Handle)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			allowed = append(allowed, entry)
-		}
-	}
-	return allowed, nil
 }

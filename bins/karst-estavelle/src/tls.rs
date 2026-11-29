@@ -227,6 +227,21 @@ pub fn client_config(ca: &Path) -> Result<Arc<ClientConfig>, Error> {
 /// key exchange; [`Error::Rustls`] if the host supplies no usable trust
 /// roots at all.
 pub fn webpki_client_config() -> Result<Arc<ClientConfig>, Error> {
+    webpki_client_config_with_extra_pem(None)
+}
+
+/// Like [`webpki_client_config`], but also trusts the certificates in
+/// `extra_pem` when it is `Some` and non-empty — for a deployment behind a
+/// certificate the OS trust store does not already recognize, the same
+/// reason this crate's own enroll call supports `KARST_CONTROL_API_CA_PEM`
+/// (main.rs's own `ENV_CONTROL_API_CA_PEM`).
+///
+/// # Errors
+/// Same as [`webpki_client_config`], plus [`Error::Pem`] if `extra_pem` is
+/// set but holds no certificate.
+pub fn webpki_client_config_with_extra_pem(
+    extra_pem: Option<&str>,
+) -> Result<Arc<ClientConfig>, Error> {
     let provider = provider()?;
     let loaded = rustls_native_certs::load_native_certs();
     let mut roots = rustls::RootCertStore::empty();
@@ -236,12 +251,37 @@ pub fn webpki_client_config() -> Result<Arc<ClientConfig>, Error> {
             "the host has no usable certificate authority roots".to_owned(),
         )));
     }
+    if let Some(pem) = extra_pem {
+        if !pem.is_empty() {
+            let extra = extra_ca_certs(pem)?;
+            roots.add_parsable_certificates(extra);
+        }
+    }
     let config = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(Error::Rustls)?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(Arc::new(config))
+}
+
+/// Parses a PEM bundle of one or more CA certificates — moved here from
+/// main.rs's own `enroll()` so this crate's recurring background loops
+/// (`roster_pull`, in addition to the one-time enroll call) can pin the
+/// same extra trust anchor.
+///
+/// # Errors
+/// [`Error::Pem`] if `pem` is not valid PEM, or holds no certificate.
+pub fn extra_ca_certs(pem: &str) -> Result<Vec<CertificateDer<'static>>, Error> {
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(pem.as_bytes())
+        .collect::<Result<_, _>>()
+        .map_err(|e| Error::Pem(format!("extra CA certificate: {e}")))?;
+    if certs.is_empty() {
+        return Err(Error::Pem(
+            "extra CA certificate PEM contains no certificate".to_owned(),
+        ));
+    }
+    Ok(certs)
 }
 
 #[cfg(test)]
@@ -299,5 +339,38 @@ mod tests {
         // The default, and the right one: the control plane presents an
         // ordinary certificate, unlike a mesh peer.
         assert!(webpki_client_config().is_ok());
+    }
+
+    #[test]
+    fn extra_ca_certs_parses_a_real_pem_certificate() {
+        let cert = rcgen::generate_simple_self_signed(vec!["ca.test".to_owned()])
+            .expect("self-signed certificate");
+        let certs = extra_ca_certs(&cert.cert.pem()).expect("ok");
+        assert_eq!(certs.len(), 1);
+    }
+
+    #[test]
+    fn extra_ca_certs_rejects_pem_with_no_certificate() {
+        assert!(extra_ca_certs("not a pem file").is_err());
+    }
+
+    #[test]
+    fn no_extra_pem_behaves_like_the_plain_config() {
+        assert!(webpki_client_config_with_extra_pem(None).is_ok());
+        assert!(webpki_client_config_with_extra_pem(Some("")).is_ok());
+    }
+
+    #[test]
+    fn a_real_extra_pem_is_accepted() {
+        let cert = rcgen::generate_simple_self_signed(vec!["ca.test".to_owned()])
+            .expect("self-signed certificate");
+        assert!(webpki_client_config_with_extra_pem(Some(&cert.cert.pem())).is_ok());
+    }
+
+    #[test]
+    fn a_malformed_extra_pem_is_refused() {
+        let err = webpki_client_config_with_extra_pem(Some("not a pem file"))
+            .expect_err("malformed extra pem");
+        assert!(matches!(err, Error::Pem(_)), "{err:?}");
     }
 }

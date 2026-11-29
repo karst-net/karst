@@ -109,6 +109,55 @@ func (s NodeSource) All() ([]Entry, error) {
 	return entries, nil
 }
 
+// AdmissionStore is the per-estavelle access check ScopedSource needs —
+// estavelleservice.Store's own AllowedOnRelay/AllowedOnManagedRelay, kept
+// as a narrow interface here the same way Source lets this package avoid
+// depending on *node.Store directly.
+type AdmissionStore interface {
+	AllowedOnRelay(ctx context.Context, estavelleID, accountID, handle string) (bool, error)
+	AllowedOnManagedRelay(ctx context.Context, estavelleID, accountID, handle string) (bool, error)
+}
+
+// ScopedSource binds one admission writer — co-located (karst-control's own
+// startRosterRefresher) or remote (an estavelle's own signed roster pull)
+// — to one relay identity. The refreshed roster is the authorization
+// boundary, not endpoint discovery: every entry Source.All() would
+// otherwise return is kept only if Store confirms this specific estavelle
+// may admit it.
+type ScopedSource struct {
+	Source         Source
+	Store          AdmissionStore
+	EstavelleID    string
+	RequireManaged bool
+}
+
+// All implements Source.
+func (s ScopedSource) All() ([]Entry, error) {
+	entries, err := s.Source.All()
+	if err != nil {
+		return nil, err
+	}
+	allowed := make([]Entry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.AccountID == "" {
+			continue
+		}
+		var ok bool
+		if s.RequireManaged {
+			ok, err = s.Store.AllowedOnManagedRelay(context.Background(), s.EstavelleID, entry.AccountID, entry.Handle)
+		} else {
+			ok, err = s.Store.AllowedOnRelay(context.Background(), s.EstavelleID, entry.AccountID, entry.Handle)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			allowed = append(allowed, entry)
+		}
+	}
+	return allowed, nil
+}
+
 // Config is what a co-located relay needs to be told.
 type Config struct {
 	// Usage optionally publishes durable attribution references. Nil preserves
