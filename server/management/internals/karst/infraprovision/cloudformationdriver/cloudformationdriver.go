@@ -83,6 +83,18 @@ const (
 	drainPollInterval = 5 * time.Second
 )
 
+// destroyTimeout/destroyPollInterval bound how long Destroy waits for
+// DeleteStack's own asynchronous deletion to actually finish. DeleteStack
+// itself only *starts* deletion; without this poll, Destroy returning as
+// soon as the API call is accepted means a real failure partway through
+// (DELETE_FAILED -- seen in practice from an IAM policy that denied
+// DeregisterTaskDefinition) is invisible to the caller, which goes on to
+// mark the allocation deprovisioned anyway.
+const (
+	destroyTimeout      = 120 * time.Second
+	destroyPollInterval = 5 * time.Second
+)
+
 // instanceTemplate is deploy/aws/scaler/estavelle-instance.yaml, verbatim.
 // go:embed cannot reach outside this Go module's own tree (server/go.mod)
 // up to deploy/, so the two are kept byte-identical by hand.
@@ -514,10 +526,40 @@ func (d *Driver) runningCount(ctx context.Context, stackName string) (int32, err
 // not get stuck undestroyable), then DeleteStack -- which scales the
 // service to zero and deletes it as part of tearing down its own stack,
 // not something this driver calls UpdateService/DeleteService for itself.
+//
+// DeleteStack only starts deletion, so Destroy polls describeStack until
+// the stack is actually gone (or genuinely DELETE_FAILED) before
+// returning -- the same "block inside the call" shape Drain already uses,
+// rather than Create's "fire once, let the caller re-poll across ticks"
+// shape, because deprovisionStep has nothing else useful to do in the
+// meantime and no caller re-polls a Destroy that already reported success.
 func (d *Driver) Destroy(ctx context.Context, stackName string) (string, error) {
 	_, tlsServerName, _ := d.resolveInstance(ctx, stackName)
 	if _, err := d.cfn.DeleteStack(ctx, &cloudformation.DeleteStackInput{StackName: aws.String(stackName)}); err != nil {
 		return "", &infraprovision.DriverError{Msg: fmt.Sprintf("delete stack: %s", err)}
 	}
-	return tlsServerName, nil
+	deadline := time.Now().Add(destroyTimeout)
+	for {
+		stack, err := describeStack(ctx, d.cfn, stackName)
+		if err != nil {
+			if errors.Is(err, errStackNotFound) {
+				return tlsServerName, nil
+			}
+			return "", &infraprovision.DriverError{Msg: err.Error()}
+		}
+		if stack.StackStatus == cftypes.StackStatusDeleteComplete {
+			return tlsServerName, nil
+		}
+		if isFailedStatus(stack.StackStatus) {
+			return "", &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s is %s", stackName, stack.StackStatus)}
+		}
+		if time.Now().After(deadline) {
+			return "", &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s did not finish deleting within %s", stackName, destroyTimeout)}
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(destroyPollInterval):
+		}
+	}
 }

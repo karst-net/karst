@@ -76,6 +76,12 @@ type fakeCFN struct {
 	createCalls     int
 	lastParams      map[string]string
 	deletedStacks   []string
+	// deleteFails, when set, makes DeleteStack leave the stack behind in
+	// DELETE_FAILED instead of removing it -- simulating the real
+	// DeregisterTaskDefinition AccessDeniedException found against the
+	// live AWS account, where CloudFormation accepts the delete request
+	// but a resource inside the stack never actually goes away.
+	deleteFails bool
 }
 
 type fakeStack struct {
@@ -120,6 +126,10 @@ func (f *fakeCFN) DescribeStacks(_ context.Context, in *cloudformation.DescribeS
 func (f *fakeCFN) DeleteStack(_ context.Context, in *cloudformation.DeleteStackInput, _ ...func(*cloudformation.Options)) (*cloudformation.DeleteStackOutput, error) {
 	name := aws.ToString(in.StackName)
 	f.deletedStacks = append(f.deletedStacks, name)
+	if f.deleteFails {
+		f.stacks[name].status = cftypes.StackStatusDeleteFailed
+		return &cloudformation.DeleteStackOutput{}, nil
+	}
 	delete(f.stacks, name)
 	return &cloudformation.DeleteStackOutput{}, nil
 }
@@ -259,6 +269,34 @@ func TestDestroyDeletesStackAndReturnsTag(t *testing.T) {
 	}
 	if len(cfn.deletedStacks) != 1 || cfn.deletedStacks[0] != created.ID {
 		t.Fatalf("got deleted stacks %v, want exactly [%s]", cfn.deletedStacks, created.ID)
+	}
+}
+
+// TestDestroyReportsAStackThatFailsToDelete pins the fix for a real
+// production bug: DeleteStack only starts an asynchronous deletion, and a
+// caller that trusted its success without checking back could mark an
+// allocation deprovisioned while CloudFormation left the stack DELETE_FAILED
+// behind it (seen live when an IAM policy silently denied
+// DeregisterTaskDefinition). Destroy must surface that as an error, not a
+// quiet success.
+func TestDestroyReportsAStackThatFailsToDelete(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	cfn.deleteFails = true
+	d := testDriver(cfn, ecsFake)
+	ctx := context.Background()
+
+	created, err := d.Create(ctx, "alloc-4b", infraprovision.CreateRequest{ControlAPIBase: "https://control.example", Token: "tok-4b", Image: testImage})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	_, err = d.Destroy(ctx, created.ID)
+	if err == nil {
+		t.Fatal("destroy: got nil error, want one reporting the stack as DELETE_FAILED")
+	}
+	if !strings.Contains(err.Error(), "DELETE_FAILED") {
+		t.Fatalf("destroy error %q does not mention DELETE_FAILED", err.Error())
 	}
 }
 
