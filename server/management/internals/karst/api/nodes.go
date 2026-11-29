@@ -681,8 +681,14 @@ func RegisterEndpoints(nodes nodeReader, peers peerReader, peerWriter peerWriter
 	// Deliberately on the parent router, not karstRouter -- see
 	// estavellesEnroll's own doc comment for why. limitRequestBody is applied
 	// explicitly since this route does not inherit karstRouter's own
-	// middleware stack.
-	router.Handle("/karst/v1/estavelles/enroll", limitRequestBody(http.HandlerFunc(h.estavellesEnroll))).Methods(http.MethodPost, http.MethodOptions)
+	// middleware stack. Being on the parent router only skips karstRouter's
+	// own per-route role check -- it does NOT skip the "/api" subrouter's
+	// blanket AuthMiddleware one level further up (handler.go's own
+	// router.Use), which still runs for every route under it; that one
+	// needs its own bypass entry (bootstrap.go, keyed on this exact
+	// EstavellesEnrollPath) or every real enroll call 401s on its secret as
+	// a malformed JWT before this handler's own token check ever runs.
+	router.Handle(EstavellesEnrollPath, limitRequestBody(http.HandlerFunc(h.estavellesEnroll))).Methods(http.MethodPost, http.MethodOptions)
 	karstRouter.HandleFunc("/versions", h.versions).Methods(http.MethodGet, http.MethodOptions)
 	karstRouter.HandleFunc("/noc/components", h.nocComponents).Methods(http.MethodGet, http.MethodOptions)
 	karstRouter.HandleFunc("/noc/estavelles/{estavelleId}", h.nocEstavelle).Methods(http.MethodGet, http.MethodOptions)
@@ -1975,6 +1981,13 @@ func (h *handler) estavelleDeenroll(w http.ResponseWriter, r *http.Request) {
 // allowlist's own comment, estavelleEnrollTokensCreate below, and estavelleDeenroll.
 const estavelleEnrollTokensPath = "/karst/v1/estavelles/enroll-tokens"
 const estavelleDeenrollPath = "/karst/v1/estavelles/deenroll"
+
+// EstavellesEnrollPath is exported so bootstrap.go's AuthMiddleware bypass
+// registration (the "/api" prefix belongs there, not here — this package
+// knows nothing of that outer subrouter) can key off the one string this
+// route is actually registered under, instead of a second literal that can
+// drift from it unnoticed the way it already once did.
+const EstavellesEnrollPath = "/karst/v1/estavelles/enroll"
 
 // estavelleEnrollTokenRequest is what karst-scaler's own drive loop (ADR-0045
 // §7 Phase 2) sends when it has just created a relay instance and needs a

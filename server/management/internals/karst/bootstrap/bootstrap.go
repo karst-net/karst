@@ -63,6 +63,7 @@ import (
 	meshdomainmanager "github.com/netbirdio/netbird/management/internals/modules/meshdomain/manager"
 	nbserver "github.com/netbirdio/netbird/management/internals/server"
 	"github.com/netbirdio/netbird/management/server/account"
+	"github.com/netbirdio/netbird/management/server/http/middleware/bypass"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
@@ -514,6 +515,23 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	// user session, the same reason RegisterEnrollmentMetadata already sits
 	// outside karstapi's own `/karst/v1` subrouter for its own auth check.
 	if err := s.RegisterAPIExtension(nbserver.APIExtension{Register: func(router *mux.Router) {
+		// estavellesEnroll (ADR-0045 §6) authenticates a not-yet-registered
+		// relay's own one-off enrollment token directly, exactly because it
+		// has no router-level session to present -- but router.Use'ing
+		// NewAPIHandler's AuthMiddleware onto this whole "/api" subrouter
+		// (handler.go) runs for every route under it, karstRouter or not;
+		// registering karstapi.RegisterEndpoints below on the parent router
+		// instead of karstRouter only skips karstAuthorization's own
+		// per-route role check, not this one. Without this bypass entry
+		// every real enroll call 401s with AuthMiddleware's own "token
+		// invalid" (it reads the enroll secret as a malformed JWT) before
+		// estavellesEnroll's handler -- and its actual token check -- ever
+		// runs; this went unnoticed all the way through PR #572 because no
+		// container reached a real enroll POST until EC2-backed Local Zone
+		// support (#573) finally got one past every earlier blocker.
+		if err := bypass.AddBypassPath("/api" + karstapi.EstavellesEnrollPath); err != nil {
+			log.WithError(err).Error("karst: failed to register the estavelle-enroll auth bypass path")
+		}
 		// This endpoint is intentionally outside account-session auth; Paddle's
 		// signature and freshness check is its sole authentication mechanism.
 		router.Handle("/karst/v1/webhooks/paddle", karstbilling.NewPaddleWebhookHandler(paddleWebhookVerifier, billingStore)).Methods(http.MethodPost)
