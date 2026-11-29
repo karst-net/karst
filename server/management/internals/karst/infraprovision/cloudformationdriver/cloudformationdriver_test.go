@@ -6,6 +6,7 @@ package cloudformationdriver
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -371,5 +372,44 @@ func TestCreateDefaultsComputeTypeToFargateAndPassesEc2ValuesThrough(t *testing.
 	}
 	if got, want := cfn.lastParams["Ec2CapacityProviderName"], d.defaults.Ec2CapacityProviderName; got != want {
 		t.Fatalf("got Ec2CapacityProviderName %q, want %q", got, want)
+	}
+}
+
+// TestInstanceTemplateNamesTheServiceAfterItsOwnStack guards a bug no other
+// test here could catch, because every fakeECS/fakeCFN double in this file
+// already keys its services map by stack name -- an idealized model, not
+// real ECS. Left unset, CloudFormation gives AWS::ECS::Service its own
+// random-suffixed name (e.g. "...-EstavelleService-BxW8besPZL66") instead
+// of the stack's; describeService's real DescribeServices call, a few
+// lines above resolveInstance in cloudformationdriver.go, looks the
+// service up by the bare stack name and silently treats a mismatch as "not
+// created yet" (ECS's own ambiguous ""/nil case) rather than an error. The
+// allocation then sits in StateProvisioning forever, even after its
+// estavelle enrolls and starts serving -- which is exactly how this one
+// surfaced: the very first EC2-backed Local Zone allocation to reach a
+// live, listening estavelle all session, stuck anyway because TLSServerName
+// could never resolve it.
+func TestInstanceTemplateNamesTheServiceAfterItsOwnStack(t *testing.T) {
+	i := strings.Index(instanceTemplate, "\n  EstavelleService:")
+	if i < 0 {
+		t.Fatalf("instanceTemplate has no EstavelleService resource")
+	}
+	rest := instanceTemplate[i+1:]
+	lines := strings.Split(rest, "\n")
+	var block []string
+	block = append(block, lines[0])
+	for _, line := range lines[1:] {
+		// A line indented by exactly two spaces starts the next top-level
+		// Resources/Outputs key; anything indented further is still inside
+		// EstavelleService's own block (including its multi-line comments).
+		if line != "" && !strings.HasPrefix(line, "   ") && strings.HasPrefix(line, "  ") {
+			break
+		}
+		block = append(block, line)
+	}
+	if !strings.Contains(strings.Join(block, "\n"), `ServiceName: !Ref "AWS::StackName"`) {
+		t.Fatalf("EstavelleService must set ServiceName: !Ref \"AWS::StackName\" -- "+
+			"describeService looks the service up by the stack's own name, and "+
+			"without this CloudFormation names it something else entirely:\n%s", strings.Join(block, "\n"))
 	}
 }

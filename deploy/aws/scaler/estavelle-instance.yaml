@@ -194,6 +194,19 @@ Resources:
   EstavelleService:
     Type: AWS::ECS::Service
     Properties:
+      # Left unset, CloudFormation appends its own random suffix (e.g.
+      # "...-EstavelleService-BxW8besPZL66") instead of naming the service
+      # after this stack -- but cloudformationdriver.go's own
+      # describeService looks this service up by the bare stack name,
+      # exactly the way DescribeServices is also called for Drain/
+      # runningCount above. Without this, that lookup silently finds
+      # nothing (ECS's own "not yet" case, indistinguishable from the
+      # service not existing yet), so TLSServerName never resolves and the
+      # allocation sits in "provisioning" forever even after the estavelle
+      # itself enrolls successfully -- the one bug in this whole chain that
+      # a real deploy never surfaced until an EC2-backed allocation was the
+      # first ever to reach a live, listening estavelle.
+      ServiceName: !Ref "AWS::StackName"
       Cluster: !Ref ClusterArn
       TaskDefinition: !Ref EstavelleTaskDefinition
       DesiredCount: 1
