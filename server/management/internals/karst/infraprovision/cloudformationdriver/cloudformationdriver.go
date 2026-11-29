@@ -181,6 +181,7 @@ Resources:
   EstavelleService:
     Type: AWS::ECS::Service
     Properties:
+      ServiceName: !Ref "AWS::StackName"
       Cluster: !Ref ClusterArn
       TaskDefinition: !Ref EstavelleTaskDefinition
       DesiredCount: 1
