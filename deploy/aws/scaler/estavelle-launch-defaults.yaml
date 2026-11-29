@@ -414,16 +414,23 @@ Resources:
             Condition:
               StringEquals:
                 "ecs:cluster": !GetAtt EstavelleCluster.Arn
-          # Scoped by the task definition family name instead (set via
-          # estavelle-instance.yaml's own explicit Family property) -- the
-          # "karst-estavelle-*" convention stackNameFor already uses.
+          # Resource: "*", not scoped to "task-definition/karst-estavelle-*"
+          # -- ECS does not support resource-level permissions for these
+          # three actions (AWS's own IAM action reference lists them as
+          # "Not applicable"). A narrower Resource here doesn't fail
+          # closed-but-safe, it fails open-looking-closed: the statement
+          # parses and deploys fine, CreateService's own stack still works,
+          # but DeregisterTaskDefinition is silently denied at delete time
+          # ("not authorized ... on resource: *", because that's what AWS
+          # actually checks it against) -- discovered only by a real
+          # teardown leaving the stack DELETE_FAILED.
           - Sid: KarstEstavelleEcsManageTaskDefinition
             Effect: Allow
             Action:
               - ecs:RegisterTaskDefinition
               - ecs:DeregisterTaskDefinition
               - ecs:DescribeTaskDefinition
-            Resource: !Sub "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/karst-estavelle-*:*"
+            Resource: "*"
           # Tagging has no per-resource-type ARN pattern IAM can scope
           # tightly here; narrow by action instead -- this policy's other
           # statements already gate which resources ever get created.
