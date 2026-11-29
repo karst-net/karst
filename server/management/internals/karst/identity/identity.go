@@ -96,6 +96,12 @@ const EstavelleCreditRequestContext = "karst-estavelle-credit-request-v1"
 // consumed-byte count for one previously issued grant.
 const EstavelleCreditSurrenderContext = "karst-estavelle-credit-surrender-v1"
 
+// EstavelleRosterContext domain-separates a relay's own signed request to
+// pull its current admission roster (the remote counterpart of the
+// co-located writer roster.Refresher already drives by rewriting a local
+// file) from every other signed use of its identity key.
+const EstavelleRosterContext = "karst-estavelle-roster-v1"
+
 var (
 	ErrKeySize = errors.New("identity: wrong key size")
 	ErrContext = errors.New("identity: context string exceeds 255 bytes")

@@ -449,6 +449,18 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
         ));
     }
 
+    if let Some(rp) = &cfg.roster_pull {
+        eprintln!(
+            "karst-estavelle: pulling its own roster from {} every {}s",
+            rp.control_url, rp.interval_secs
+        );
+        tokio::spawn(crate::roster_pull::roster_pull_loop(
+            rp.clone(),
+            Arc::clone(&ctx.identity),
+            cfg.roster.clone(),
+        ));
+    }
+
     if cfg.quic {
         let quic_server = crate::quic::server_config(&ctx.tls)
             .map_err(|e| std::io::Error::other(e.to_string()))?;

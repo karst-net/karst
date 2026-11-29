@@ -120,6 +120,16 @@ pub struct Config {
     #[serde(default)]
     pub usage: Option<Usage>,
 
+    /// Remote admission: periodically pull this relay's own roster from the
+    /// control plane and overwrite `roster` with it — the non-co-located
+    /// counterpart of an operator's own file-based roster writer (this
+    /// relay's own `roster` field's doc comment). **Off unless configured**,
+    /// the same posture as [`Telemetry`]/[`Usage`]: a relay with its own
+    /// roster already kept fresh some other way (the co-located case)
+    /// should not also be polling a network endpoint for one.
+    #[serde(default)]
+    pub roster_pull: Option<RosterPull>,
+
     /// Which region this relay serves — §8, §9.
     ///
     /// **Mesh is within a region**, and §8 gives the reason: cross-region
@@ -250,6 +260,39 @@ pub struct Telemetry {
 
 fn default_telemetry_interval_secs() -> u64 {
     60
+}
+
+/// Where, and how often, to pull this relay's own roster from the control
+/// plane — the remote counterpart of `karst-control`'s own co-located
+/// writer (`roster::Refresher`, 25s default there too).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RosterPull {
+    /// The control plane's base URL, e.g. `https://control.example.com`.
+    ///
+    /// Always `https://host[:port]` with no path, same reasoning as
+    /// [`Telemetry::control_url`]: the path this relay posts to is fixed,
+    /// not configurable.
+    pub control_url: String,
+
+    /// How often to pull. Comfortably inside both this relay's own 90s
+    /// roster lease (`roster::MAX_AGE`) and the control plane's 50s
+    /// admission-lease freshness window, the same margin
+    /// `roster::DefaultInterval` already keeps for the co-located case.
+    #[serde(default = "default_roster_pull_interval_secs")]
+    pub interval_secs: u64,
+
+    /// Optional additional trust anchor (PEM text) for this pull's own
+    /// outbound HTTPS call to `control_url` — the same posture as
+    /// `KARST_CONTROL_API_CA_PEM` for the one-time enroll call this relay
+    /// may also have made. Not a secret: a CA certificate, unlike the
+    /// enroll token, is public by design.
+    #[serde(default)]
+    pub ca_pem: Option<String>,
+}
+
+fn default_roster_pull_interval_secs() -> u64 {
+    25
 }
 
 /// Where the reflector listens, and where clients are told to reach it.
@@ -502,6 +545,33 @@ impl Config {
                 return Err(Error::Invalid(
                     "config: telemetry.interval_secs must be at least 1".to_owned(),
                 ));
+            }
+        }
+        if let Some(rp) = &self.roster_pull {
+            if !rp.control_url.starts_with("https://") {
+                // Same reasoning as telemetry.control_url: a plaintext URL
+                // would let whoever is on the path serve this relay a
+                // forged roster, unauthenticated on either side.
+                return Err(Error::Invalid(format!(
+                    "config: roster_pull.control_url = {:?} must start with https://",
+                    rp.control_url
+                )));
+            }
+            if rp.interval_secs == 0 {
+                return Err(Error::Invalid(
+                    "config: roster_pull.interval_secs must be at least 1".to_owned(),
+                ));
+            }
+            if let Some(pem) = &rp.ca_pem {
+                if !pem.is_empty() && crate::tls::extra_ca_certs(pem).is_err() {
+                    // Caught here, not three minutes into the first pull
+                    // attempt: a misconfigured pin is a startup-visible
+                    // mistake, the same posture validate() already takes
+                    // for every other field.
+                    return Err(Error::Invalid(
+                        "config: roster_pull.ca_pem is set but contains no certificate".to_owned(),
+                    ));
+                }
             }
         }
         if let Some(r) = &self.reflect {
@@ -803,6 +873,54 @@ tls_key = "/etc/karst/relay.key"
         let c = Config::parse(&text).expect("parses");
         let err = c.validate().expect_err("zero interval");
         assert!(format!("{err}").contains("interval_secs"), "{err}");
+    }
+
+    #[test]
+    fn roster_pull_is_off_unless_configured() {
+        let c = Config::parse(MINIMAL).expect("parses");
+        assert!(c.roster_pull.is_none());
+    }
+
+    #[test]
+    fn roster_pull_defaults_to_a_twenty_five_second_interval() {
+        let text = format!("{MINIMAL}\n[roster_pull]\ncontrol_url = \"https://control.example\"\n");
+        let c = Config::parse(&text).expect("parses");
+        assert_eq!(c.roster_pull.expect("configured").interval_secs, 25);
+    }
+
+    #[test]
+    fn a_non_https_roster_pull_control_url_is_refused() {
+        let text = format!("{MINIMAL}\n[roster_pull]\ncontrol_url = \"http://control.example\"\n");
+        let c = Config::parse(&text).expect("parses");
+        let err = c.validate().expect_err("plaintext control_url");
+        assert!(format!("{err}").contains("control_url"), "{err}");
+    }
+
+    #[test]
+    fn a_zero_roster_pull_interval_is_refused() {
+        let text = format!(
+            "{MINIMAL}\n[roster_pull]\ncontrol_url = \"https://control.example\"\ninterval_secs = 0\n"
+        );
+        let c = Config::parse(&text).expect("parses");
+        let err = c.validate().expect_err("zero interval");
+        assert!(format!("{err}").contains("interval_secs"), "{err}");
+    }
+
+    #[test]
+    fn roster_pull_ca_pem_is_off_unless_configured() {
+        let text = format!("{MINIMAL}\n[roster_pull]\ncontrol_url = \"https://control.example\"\n");
+        let c = Config::parse(&text).expect("parses");
+        assert!(c.roster_pull.expect("configured").ca_pem.is_none());
+    }
+
+    #[test]
+    fn a_malformed_roster_pull_ca_pem_is_refused() {
+        let text = format!(
+            "{MINIMAL}\n[roster_pull]\ncontrol_url = \"https://control.example\"\nca_pem = \"not a pem file\"\n"
+        );
+        let c = Config::parse(&text).expect("parses");
+        let err = c.validate().expect_err("malformed ca_pem");
+        assert!(format!("{err}").contains("ca_pem"), "{err}");
     }
 
     #[test]

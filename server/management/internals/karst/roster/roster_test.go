@@ -330,6 +330,51 @@ func TestRosterVector(t *testing.T) {
 	}
 }
 
+// fakeAdmission mirrors server/cmd/karst-control's own installAdmission
+// fixture -- moved here with ScopedSource itself.
+type fakeAdmission struct{ fail bool }
+
+func (fakeAdmission) AllowedOnRelay(context.Context, string, string, string) (bool, error) {
+	return true, nil
+}
+func (s fakeAdmission) AllowedOnManagedRelay(_ context.Context, relayID, accountID, handle string) (bool, error) {
+	if s.fail {
+		return false, errors.New("membership unavailable")
+	}
+	return relayID == "relay" && accountID == "account" && handle == "allowed", nil
+}
+
+func TestScopedSourceUsesManagedAuthorizationAndPropagatesFailure(t *testing.T) {
+	source := ScopedSource{
+		Source:         fixed{rows: []Entry{entry("allowed", key(0x01), "account"), entry("denied", key(0x02), "account"), entry("orphan", key(0x03), "")}},
+		Store:          fakeAdmission{},
+		EstavelleID:    "relay",
+		RequireManaged: true,
+	}
+	entries, err := source.All()
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Handle != "allowed" {
+		t.Fatalf("got %v, want exactly [allowed]", entries)
+	}
+
+	source.Store = fakeAdmission{fail: true}
+	if _, err := source.All(); err == nil {
+		t.Fatal("expected the admission store's own failure to propagate")
+	}
+
+	source.Store = fakeAdmission{}
+	source.RequireManaged = false
+	entries, err = source.All()
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("got %d entries, want 2 (the orphan with no account is always excluded)", len(entries))
+	}
+}
+
 func min(a, b int) int {
 	if a < b {
 		return a
