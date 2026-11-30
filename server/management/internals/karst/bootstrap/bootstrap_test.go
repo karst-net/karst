@@ -7,9 +7,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/netbirdio/netbird/management/server/http/middleware/bypass"
 	"github.com/netbirdio/netbird/management/server/types"
 
 	"gorm.io/driver/sqlite"
@@ -199,5 +202,43 @@ func TestLegacyCleanupPreservesAdministratorInvitations(t *testing.T) {
 		if stored.Revoked != (key.Id == "legacy") {
 			t.Fatalf("wrong revocation state for %s: %v", key.Id, stored.Revoked)
 		}
+	}
+}
+
+// Regression test for the gap this package's own RegisterAPIExtension
+// comment now explains: a relay-signed endpoint registered directly on the
+// "/api" router (not karstRouter) still runs AuthMiddleware -- router.Use
+// applies to the whole subrouter, not just routes added through
+// karstRouter -- so without an explicit bypass entry every real call 401s
+// before the handler's own signature check ever runs. estavellesEnroll had
+// exactly this gap until PR #575; estavelleroster's own pull endpoint had it
+// unnoticed through PRs #577-#579. This does not spin up the full
+// RegisterAPIExtension closure (too many live dependencies for a unit
+// test) -- it instead pins the exact bypass pattern bootstrap.go registers
+// against a realistic request path, the same way a missing or mistyped "*"
+// would actually fail in production.
+func TestEstavelleRosterBypassPathMatchesARealPullRequest(t *testing.T) {
+	registerRelaySignedEndpointAuthBypasses()
+	defer bypass.RemovePath(estavelleRosterBypassPath)
+
+	dummyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// A real base64url-encoded 32-byte estavelle id: "-" and "_" are valid
+	// characters in that alphabet, so this also guards against a glob
+	// implementation that treats them as path separators.
+	realPath := "/api/karst/v1/estavelles/SAvZbeQv8q43VC04qGZLohozu3Sb1-Sf3OUMukqp-XM/roster"
+	request, err := http.NewRequest(http.MethodPost, realPath, nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	recorder := httptest.NewRecorder()
+
+	if !bypass.ShouldBypass(realPath, dummyHandler, recorder, request) {
+		t.Fatal("a real roster-pull request path was not bypassed; AuthMiddleware would 401 it before estavelleroster.pull's own signature check ever runs")
+	}
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("bypassed request did not reach the handler: got status %d", recorder.Code)
 	}
 }

@@ -137,6 +137,27 @@ type Karst struct {
 // security or correctness reason an operator would need to change this.
 const relayAllocatePollInterval = 15 * time.Second
 
+// estavelleRosterBypassPath is estavelleroster's own pull endpoint's bypass
+// pattern — a package constant rather than a literal repeated at both its
+// registration site and its regression test, so the two cannot drift apart.
+// "*" matches one path segment under path.Match, exactly the estavelleId one.
+const estavelleRosterBypassPath = "/api/karst/v1/estavelles/*/roster"
+
+// registerRelaySignedEndpointAuthBypasses adds every bypass-list entry a
+// relay-signed endpoint (ADR-0021: authenticated by its own ML-DSA-87
+// signature, not a user session) needs to actually be reachable — see this
+// function's call site for why these are needed at all. Pulled out of that
+// call site so a unit test can exercise exactly what production wiring
+// calls, instead of a copy of the pattern that could drift from it.
+func registerRelaySignedEndpointAuthBypasses() {
+	if err := bypass.AddBypassPath("/api" + karstapi.EstavellesEnrollPath); err != nil {
+		log.WithError(err).Error("karst: failed to register the estavelle-enroll auth bypass path")
+	}
+	if err := bypass.AddBypassPath(estavelleRosterBypassPath); err != nil {
+		log.WithError(err).Error("karst: failed to register the estavelle-roster auth bypass path")
+	}
+}
+
 // Install registers KarstControlService on the daemon's gRPC server.
 //
 // Returns the pins an operator must distribute with auth keys. Handing out
@@ -511,29 +532,38 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 
 	// Register after NewAPIHandler has installed the shared auth, CORS, and
 	// metrics middleware and its built-in routes, so the route ordering stays
-	// mechanically clear. Every route here rides that shared user-session
-	// path except estavelletelemetry's, which is deliberately outside it —
-	// ADR-0021: a relay authenticates itself by an ML-DSA-87 signature, not a
-	// user session, the same reason RegisterEnrollmentMetadata already sits
-	// outside karstapi's own `/karst/v1` subrouter for its own auth check.
+	// mechanically clear. router.Use'ing NewAPIHandler's AuthMiddleware onto
+	// this whole "/api" subrouter (handler.go) runs for every route under it,
+	// karstRouter or not, and registering a handler on the parent router
+	// instead of karstRouter only skips karstAuthorization's own per-route
+	// role check, not AuthMiddleware itself. Any relay-signed endpoint below
+	// -- one that authenticates by an ML-DSA-87 signature, not a user
+	// session (ADR-0021) -- therefore needs an explicit bypass entry, or
+	// every real call 401s with AuthMiddleware's own "no valid
+	// authentication provided" before the handler, and its actual signature
+	// check, ever runs.
 	if err := s.RegisterAPIExtension(nbserver.APIExtension{Register: func(router *mux.Router) {
 		// estavellesEnroll (ADR-0045 §6) authenticates a not-yet-registered
 		// relay's own one-off enrollment token directly, exactly because it
-		// has no router-level session to present -- but router.Use'ing
-		// NewAPIHandler's AuthMiddleware onto this whole "/api" subrouter
-		// (handler.go) runs for every route under it, karstRouter or not;
-		// registering karstapi.RegisterEndpoints below on the parent router
-		// instead of karstRouter only skips karstAuthorization's own
-		// per-route role check, not this one. Without this bypass entry
+		// has no router-level session to present. Without this bypass entry
 		// every real enroll call 401s with AuthMiddleware's own "token
 		// invalid" (it reads the enroll secret as a malformed JWT) before
 		// estavellesEnroll's handler -- and its actual token check -- ever
 		// runs; this went unnoticed all the way through PR #572 because no
 		// container reached a real enroll POST until EC2-backed Local Zone
 		// support (#573) finally got one past every earlier blocker.
-		if err := bypass.AddBypassPath("/api" + karstapi.EstavellesEnrollPath); err != nil {
-			log.WithError(err).Error("karst: failed to register the estavelle-enroll auth bypass path")
-		}
+		//
+		// estavelleroster's own pull endpoint (registered below) has the
+		// identical gap: it sits directly on this router, same as
+		// estavellesEnroll above, but -- unlike that route -- nothing ever
+		// added its path to the bypass list, so AuthMiddleware rejects every
+		// real pull with a bare 401 before estavelleroster.pull's own
+		// ML-DSA-87 signature check ever runs. This went unnoticed through
+		// PRs #577-#579 because every earlier blocker (the missing
+		// remote-roster-pull mechanism, the IAM/Destroy-polling gap, the
+		// request's own dropped "/api" path prefix) kept a real pull from
+		// ever reaching this far.
+		registerRelaySignedEndpointAuthBypasses()
 		// This endpoint is intentionally outside account-session auth; Paddle's
 		// signature and freshness check is its sole authentication mechanism.
 		router.Handle("/karst/v1/webhooks/paddle", karstbilling.NewPaddleWebhookHandler(paddleWebhookVerifier, billingStore)).Methods(http.MethodPost)
