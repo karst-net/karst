@@ -93,7 +93,19 @@ async fn pull_once(
         "{{\"estavelle_id\":\"{estavelle_id_b64}\",\"timestamp\":{timestamp},\
          \"signature\":\"{signature_b64}\"}}"
     );
-    let path = format!("/karst/v1/estavelles/{estavelle_id_b64}/roster");
+    // control_url carries its own path prefix (deployed as
+    // "https://host:port/api") -- every route this binary calls lives
+    // under the "/api" subrouter server-side (boot.go's own
+    // PathPrefix(apiPrefix)), the same reason enroll_url concatenates onto
+    // control_api_base instead of assuming it's bare host:port. Dropping
+    // this prefix, as an earlier version of this function did, is
+    // invisible until a real pull against a real deployment 404s --
+    // parse_authority deliberately discards it for the TCP connection, so
+    // it has to be added back here for the request line.
+    let path = format!(
+        "{}/karst/v1/estavelles/{estavelle_id_b64}/roster",
+        url_path_prefix(&cfg.control_url)?
+    );
 
     let roster = post(&host, port, tls, &path, &body).await?;
     replace_atomically(roster_path, &roster)
@@ -219,6 +231,21 @@ fn parse_authority(control_url: &str) -> Result<(String, u16), String> {
     }
 }
 
+/// The path portion of a `https://host[:port][/path]` control-plane URL,
+/// with any trailing slash trimmed off -- "" when there is none. Every
+/// request path this module builds is `{this}/karst/v1/...`, so a bare
+/// `https://host:port` `control_url` (no path at all) still produces the
+/// correct `/karst/v1/...` with no leading double slash.
+fn url_path_prefix(control_url: &str) -> Result<String, String> {
+    let rest = control_url
+        .strip_prefix("https://")
+        .ok_or_else(|| format!("control_url {control_url:?} must start with https://"))?;
+    match rest.find('/') {
+        Some(idx) => Ok(rest[idx..].trim_end_matches('/').to_owned()),
+        None => Ok(String::new()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -242,6 +269,30 @@ mod tests {
     #[test]
     fn a_non_https_control_url_is_refused() {
         assert!(parse_authority("http://control.example.com").is_err());
+    }
+
+    #[test]
+    fn url_path_prefix_extracts_the_deployed_api_path() {
+        assert_eq!(
+            url_path_prefix("https://204.57.25.202:33073/api").expect("parses"),
+            "/api"
+        );
+    }
+
+    #[test]
+    fn url_path_prefix_is_empty_for_a_bare_authority() {
+        assert_eq!(
+            url_path_prefix("https://control.example.com").expect("parses"),
+            ""
+        );
+    }
+
+    #[test]
+    fn url_path_prefix_trims_a_trailing_slash() {
+        assert_eq!(
+            url_path_prefix("https://control.example.com/api/").expect("parses"),
+            "/api"
+        );
     }
 
     #[test]
@@ -369,6 +420,94 @@ mod tests {
         );
 
         server.await.expect("server task");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Pins the real production bug: a deployed `control_url` carries its
+    /// own path ("https://host:port/api", matching boot.go's
+    /// `PathPrefix(apiPrefix).Subrouter()` server-side), and every request
+    /// this module sends must land under it or the control plane 404s --
+    /// exactly what happened against the live Denver allocation before
+    /// `url_path_prefix` existed. The mock server here captures the actual
+    /// request line instead of discarding it, which the preceding test
+    /// never did, which is why that one never caught this.
+    #[tokio::test]
+    async fn a_pull_against_a_control_url_with_a_path_prefix_requests_the_prefixed_path() {
+        let cert =
+            rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("certificate");
+        let server_tls =
+            rustls::ServerConfig::builder_with_provider(crate::tls::provider().expect("provider"))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .expect("TLS 1.3")
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.cert.der().clone()],
+                    rustls::pki_types::PrivateKeyDer::from_pem_slice(
+                        cert.signing_key.serialize_pem().as_bytes(),
+                    )
+                    .expect("private key"),
+                )
+                .expect("server TLS config");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_tls));
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            let tls = acceptor.accept(tcp).await.expect("TLS accept");
+            let mut stream = BufReader::new(tls);
+            let mut request_line = Vec::new();
+            stream
+                .read_until(b'\n', &mut request_line)
+                .await
+                .expect("read request line");
+            loop {
+                let mut line = Vec::new();
+                stream
+                    .read_until(b'\n', &mut line)
+                    .await
+                    .expect("read header");
+                if line == b"\r\n" {
+                    break;
+                }
+            }
+            stream
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nroster-v1")
+                .await
+                .expect("write response");
+            request_line
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "karst-estavelle-roster-pull-test-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let roster_path = dir.join("roster.toml");
+
+        let cfg = RosterPullConfig {
+            control_url: format!("https://127.0.0.1:{port}/api"),
+            interval_secs: 25,
+            ca_pem: Some(cert.cert.pem()),
+        };
+        let tls = crate::tls::webpki_client_config_with_extra_pem(cfg.ca_pem.as_deref())
+            .expect("client TLS config");
+        let identity = Identity::from_seed(&[9; crate::sign::SEED_LEN]);
+
+        pull_once(&cfg, &tls, &identity, &roster_path)
+            .await
+            .expect("pull succeeds");
+
+        let request_line =
+            String::from_utf8(server.await.expect("server task")).expect("request line is utf-8");
+        assert!(
+            request_line.starts_with("POST /api/karst/v1/estavelles/"),
+            "request line {request_line:?} does not start with the control_url's own /api path prefix"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
