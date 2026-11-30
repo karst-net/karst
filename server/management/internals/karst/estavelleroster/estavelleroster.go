@@ -26,6 +26,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	zzzlog "log"
 	"net/http"
 	"time"
 
@@ -131,15 +132,19 @@ func (h *handler) pull(w http.ResponseWriter, r *http.Request) {
 		util.WriteError(r.Context(), err, w)
 		return
 	}
+	zzzlog.Printf("zzzdiag: roster pull estavelle_id=%s candidates=%d sig_len=%d msg_hex=%x", req.EstavelleID, len(candidates), len(sig), signingInput(estavelleID, req.Timestamp))
 
 	msg := signingInput(estavelleID, req.Timestamp)
 	var verified *estavellereg.StoredEstavelle
 	for i, candidate := range candidates {
 		key, err := base64.StdEncoding.DecodeString(candidate.IdentityKey)
 		if err != nil {
+			zzzlog.Printf("zzzdiag: candidate %d key decode error: %v", i, err)
 			continue
 		}
-		if identity.Verify(key, []byte(identity.EstavelleRosterContext), msg, sig) {
+		result := identity.Verify(key, []byte(identity.EstavelleRosterContext), msg, sig)
+		zzzlog.Printf("zzzdiag: candidate %d id=%s key_len=%d verify=%v", i, candidate.ID, len(key), result)
+		if result {
 			verified = &candidates[i]
 			break
 		}
