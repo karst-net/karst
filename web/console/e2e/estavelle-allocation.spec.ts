@@ -141,6 +141,41 @@ test("a ready allocation offers deprovision; a requested one offers remove inste
   await expect.poll(() => deletedId).toBe(requested.id);
 });
 
+test("the table shows the running version and highlights Change version only when a newer release is known", async ({ page }) => {
+  const outdated = { id: "alloc-outdated", name: "outdated-host", infra_connection_id: connection.id, location: "us-west-2", permitted_groups: [group.id], state: "ready", revision: 2, running_image: "ghcr.io/karst-net/karst-estavelle:v1.2.0" };
+  const current = { id: "alloc-current", name: "current-host", infra_connection_id: connection.id, location: "us-west-2", permitted_groups: [group.id], state: "ready", revision: 3, running_image: "ghcr.io/karst-net/karst-estavelle:v1.3.0" };
+  const digestPinned = { id: "alloc-digest", name: "digest-host", infra_connection_id: connection.id, location: "us-west-2", permitted_groups: [group.id], state: "ready", revision: 1, running_image: "ghcr.io/karst-net/karst-estavelle@sha256:2a67a89ec46b21c4cc1ced0344f33280b541342acaf8679ed16726fab4f81ab9" };
+  const noImage = { id: "alloc-default", name: "default-host", infra_connection_id: connection.id, location: "us-west-2", permitted_groups: [group.id], state: "ready", revision: 1 };
+  await mockEstavelleServicesPage(page);
+  await page.route("**/api/karst/v1/estavelle-allocations", (route) => route.fulfill({ json: [outdated, current, digestPinned, noImage] }));
+
+  await page.goto("/#/estavelles");
+
+  const outdatedRow = page.getByRole("row", { name: /outdated-host/ });
+  await expect(outdatedRow.getByRole("cell").nth(2)).toContainText("v1.2.0");
+  await expect(outdatedRow.getByText("Update available: v1.3.0")).toBeVisible();
+  await expect(outdatedRow.getByRole("button", { name: "Change version (update available)" })).toBeVisible();
+
+  const currentRow = page.getByRole("row", { name: /current-host/ });
+  await expect(currentRow.getByRole("cell").nth(2)).toContainText("v1.3.0");
+  await expect(currentRow.getByText("Update available", { exact: false })).toHaveCount(0);
+  await expect(currentRow.getByRole("button", { name: "Change version", exact: true })).toBeVisible();
+
+  const digestRow = page.getByRole("row", { name: /digest-host/ });
+  await expect(digestRow.getByRole("cell").nth(2)).toContainText("Digest-pinned (version unknown)");
+  await expect(digestRow.getByText("Update available", { exact: false })).toHaveCount(0);
+
+  const defaultRow = page.getByRole("row", { name: /default-host/ });
+  await expect(defaultRow.getByRole("cell").nth(2)).toContainText("Connection default");
+  await expect(defaultRow.getByText("Update available", { exact: false })).toHaveCount(0);
+
+  // The dialog repeats the same clarified text rather than the raw image.
+  await outdatedRow.getByRole("button", { name: "Change version (update available)" }).click();
+  const dialog = page.getByLabel("Change estavelle version");
+  await expect(dialog.getByText("Running version: v1.2.0", { exact: false })).toBeVisible();
+  await expect(dialog.getByText("Update available: v1.3.0")).toBeVisible();
+});
+
 test("only resources already in Authorized Locations are offered", async ({ page }) => {
   const unauthorized = { code: "eu-west-1", name: "Europe (Ireland)", kind: "region", lat: 53.3498, lon: -6.2603 };
   await page.route("**/api/karst/v1/estavelles", (route) => route.fulfill({ json: [] }));
