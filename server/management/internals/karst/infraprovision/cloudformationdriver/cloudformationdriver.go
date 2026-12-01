@@ -381,7 +381,7 @@ func (d *Driver) resolveInstance(ctx context.Context, stackName string) (service
 	stack, err := describeStack(ctx, d.cfn, stackName)
 	if err != nil {
 		if errors.Is(err, errStackNotFound) {
-			return "", "", fmt.Errorf("stack %s no longer exists", stackName)
+			return "", "", fmt.Errorf("stack %s no longer exists: %w", stackName, errStackNotFound)
 		}
 		return "", "", err
 	}
@@ -469,9 +469,21 @@ func (d *Driver) TLSServerName(ctx context.Context, stackName string) (string, e
 // until its running task count reaches zero -- ECS's own graceful stop
 // (SIGTERM, then its task definition's stopTimeout before SIGKILL) is the
 // Fargate analog of an EC2 instance's guest-level ACPI shutdown signal.
+//
+// A stack that no longer exists has nothing left to drain -- that is
+// success, not failure, exactly as deprovisionStep's own doc comment
+// already assumes ("idempotent ... or the Driver reports it already
+// gone") and as kubernetesdriver.Drain already treats its own
+// not-found case. Without this, a crash or a prior Destroy that
+// outran a retry leaves an allocation permanently unable to finish
+// deprovisioning: every retry re-resolves the same already-gone stack
+// and fails the same way forever.
 func (d *Driver) Drain(ctx context.Context, stackName string) error {
 	serviceArn, _, err := d.resolveInstance(ctx, stackName)
 	if err != nil {
+		if errors.Is(err, errStackNotFound) {
+			return nil
+		}
 		return &infraprovision.DriverError{Msg: err.Error()}
 	}
 	if serviceArn == "" {

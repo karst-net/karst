@@ -318,6 +318,35 @@ func TestDrainScalesTheServiceToZero(t *testing.T) {
 	}
 }
 
+// TestDrainIsIdempotentWhenStackAlreadyGone is deprovisionStep's own
+// resumability guarantee (drive_loop.go's doc comment: "idempotent ...
+// or the Driver reports it already gone"): a stack that Destroy already
+// removed -- whether from a prior attempt that crashed between Destroy
+// succeeding and the allocation's state advancing, or an operator
+// deleting it out of band -- has nothing left to drain. Before this fix,
+// Drain reused resolveInstance's "stack no longer exists" error
+// (deliberately a hard failure for TLSServerName's own live-allocation
+// case), which made a retried deprovision of such an allocation fail the
+// exact same way forever.
+func TestDrainIsIdempotentWhenStackAlreadyGone(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	d := testDriver(cfn, ecsFake)
+	ctx := context.Background()
+
+	created, err := d.Create(ctx, "alloc-already-gone", infraprovision.CreateRequest{ControlAPIBase: "https://control.example", Token: "tok-gone", Image: testImage})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := d.Destroy(ctx, created.ID); err != nil {
+		t.Fatalf("destroy: %v", err)
+	}
+
+	if err := d.Drain(ctx, created.ID); err != nil {
+		t.Fatalf("drain on an already-destroyed stack: got %v, want nil", err)
+	}
+}
+
 func TestCreatePropagatesACreateStackFailure(t *testing.T) {
 	ecsFake := newFakeECS()
 	cfn := newFakeCFN(ecsFake)
