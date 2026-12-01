@@ -12,6 +12,7 @@ import { Failure, Notice, Rows, useMutation, usePolledResource, useResource } fr
 import { allocationStatus } from "../estavelle-allocation-status";
 import { replacementStatus } from "../estavelle-replacement-status";
 import { recentKarstReleases } from "../karst-releases";
+import { imageVersionTag, updateAvailable } from "../estavelle-version";
 import { EstavelleInstallation } from "./estavelle-installation";
 import { EstavelleRegistration } from "./estavelle-registration";
 
@@ -132,13 +133,22 @@ export function EstavelleServices() {
           // be retried or left alone, never started over.
           const canChangeVersion = allocation.state === "ready" && !allocation.replacement_state;
           const canRetryReplacement = allocation.replacement_state === "failed";
+          // Latest is recentKarstReleases' own newest-first order (see
+          // karst-releases.ts); runningTag is undefined for a blank
+          // "connection default" image or one pinned by digest -- see
+          // estavelle-version.ts's own doc comment for why that is never
+          // treated as a false "update available".
+          const latestRelease = releases.value?.[0];
+          const runningTag = imageVersionTag(allocation.running_image);
+          const outdated = updateAvailable(runningTag, latestRelease);
           return <tr key={`allocation-${allocation.id}`}>
             <td>{allocation.name}</td>
             <td>{allocation.infra_connection_id}: <code>{allocation.location}</code></td>
-            <td>{allocation.running_image || "Connection default"}</td>
+            <td>{runningTag ?? (allocation.running_image ? "Digest-pinned (version unknown)" : "Connection default")}
+              {outdated && <><br /><Status state="warning" label={`Update available: ${latestRelease}`} /></>}</td>
             <td>{groups.error ? "Group names unavailable" : allocation.permitted_groups.map(id => groups.value?.find(group => group.id === id)?.name ?? "Unavailable group").join(", ")}</td>
             <td><Status state={status.state} label={status.label} />{replacement && <><br /><Status state={replacement.state} label={replacement.label} /></>}</td>
-            <td>{canDeprovision && <button onClick={() => deprovisionAllocation(allocation)}>Deprovision</button>}{canChangeVersion && <button onClick={() => { setMessage(undefined); setDesiredImage(""); setReplaceDraft(allocation); }}>Change version</button>}{canRetryReplacement && <button onClick={() => retryReplacement(allocation)}>Retry replacement</button>}{canRemove && <button className="danger" onClick={() => removeAllocation(allocation)}>Remove</button>}</td>
+            <td>{canDeprovision && <button onClick={() => deprovisionAllocation(allocation)}>Deprovision</button>}{canChangeVersion && <button className={outdated ? "primary" : undefined} onClick={() => { setMessage(undefined); setDesiredImage(""); setReplaceDraft(allocation); }}>Change version{outdated ? " (update available)" : ""}</button>}{canRetryReplacement && <button onClick={() => retryReplacement(allocation)}>Retry replacement</button>}{canRemove && <button className="danger" onClick={() => removeAllocation(allocation)}>Remove</button>}</td>
           </tr>;
         })}
       </Rows>}
@@ -174,7 +184,7 @@ export function EstavelleServices() {
     </Dialog>
     <Dialog open={Boolean(replaceDraft)} title="Change estavelle version" onClose={() => { if (!saving) setReplaceDraft(undefined); }}>
       {replaceDraft && <><Notice message={message} />
-        <p>Allocation: <strong>{replaceDraft.name}</strong>. Running version: <strong>{replaceDraft.running_image || "Connection default"}</strong>.</p>
+        <p>Allocation: <strong>{replaceDraft.name}</strong>. Running version: <strong>{imageVersionTag(replaceDraft.running_image) ?? (replaceDraft.running_image ? "Digest-pinned (version unknown)" : "Connection default")}</strong>{updateAvailable(imageVersionTag(replaceDraft.running_image), releases.value?.[0]) && <> — <Status state="warning" label={`Update available: ${releases.value?.[0]}`} /></>}.</p>
         <p className="lede">Provisions a new instance at the desired version, waits for it to admit before draining and removing the current one, then shows the whole replacement's progress here — no estavelle-admission gap.</p>
         {releases.error
           ? <><p role="alert">Could not load recent Karst releases: {releases.error}. Enter a version manually.</p>
