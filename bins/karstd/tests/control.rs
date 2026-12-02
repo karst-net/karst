@@ -1009,7 +1009,10 @@ fn re_enrollment_registers_a_fresh_identity_and_reconnects() {
 
     karstd::enrollment::re_enroll_invitation(&invitation, &config, &state).expect("re-enrollment");
     assert_ne!(old_data_key, std::fs::read(state.join("node.key")).unwrap());
-    assert_ne!(old_identity, std::fs::read(state.join("identity.key")).unwrap());
+    assert_ne!(
+        old_identity,
+        std::fs::read(state.join("identity.key")).unwrap()
+    );
     assert!(state.join("identity.key.enrolled").exists());
     for leftover in ["node.key", "identity.key", "identity.key.enrolled"] {
         assert!(!state.join(format!("{leftover}.re-enroll-bak")).exists());
