@@ -978,6 +978,58 @@ fn pasted_invitation_enrolls_without_a_credential_file() {
         .expect("reconnect without invitation");
 }
 
+/// Re-enrolling an enrolled device registers it afresh under new keys rather
+/// than logging in as the old peer — so whatever the control plane thinks of
+/// that peer (login expired, owner blocked, deleted) cannot refuse it, and
+/// the new invitation's setup key is actually redeemed — and the device then
+/// reconnects under the new identity alone.
+#[test]
+#[ignore = "builds and runs the Go control server"]
+fn re_enrollment_registers_a_fresh_identity_and_reconnects() {
+    use base64ct::{Base64UrlUnpadded, Encoding as _};
+    let server = start_server(1);
+    let scratch = Scratch::new("re-enroll-fresh-identity");
+    std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let state = scratch.join("state");
+    let config = scratch.join("karstd.toml");
+    let payload = serde_json::json!({
+        "server": format!("http://{}", server.address),
+        "server_kem_pin": server.kem_pin,
+        "server_verify_pin": server.verify_pin,
+        "setup_key": "fixture",
+        "control_minimum_version": 1,
+    });
+    let invitation = format!(
+        "karst-invite-v1:{}",
+        Base64UrlUnpadded::encode_string(payload.to_string().as_bytes())
+    );
+    karstd::enrollment::enroll_invitation(&invitation, &config, &state).expect("first enrollment");
+    let old_data_key = std::fs::read(state.join("node.key")).unwrap();
+    let old_identity = std::fs::read(state.join("identity.key")).unwrap();
+
+    karstd::enrollment::re_enroll_invitation(&invitation, &config, &state).expect("re-enrollment");
+    assert_ne!(old_data_key, std::fs::read(state.join("node.key")).unwrap());
+    assert_ne!(old_identity, std::fs::read(state.join("identity.key")).unwrap());
+    assert!(state.join("identity.key.enrolled").exists());
+    for leftover in ["node.key", "identity.key", "identity.key.enrolled"] {
+        assert!(!state.join(format!("{leftover}.re-enroll-bak")).exists());
+    }
+    assert!(!scratch.join("karstd.toml.re-enroll-bak").exists());
+
+    let configured = std::fs::read_to_string(&config).unwrap();
+    let keys = karstd::config::load_keys(&config).unwrap();
+    let value: toml::Value = toml::from_str(&configured).unwrap();
+    let section: ControlSection = value["control"].clone().try_into().unwrap();
+    let mut client = Client::new(&section, &state, &keys).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(client.sync())
+        .expect("reconnect under the re-enrolled identity");
+}
+
 #[test]
 #[ignore = "builds and runs the Go control server"]
 fn guided_enrollment_publishes_config_and_reconnects_without_cache_or_grant() {

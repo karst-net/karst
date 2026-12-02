@@ -8,7 +8,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read as _, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64ct::{Base64UrlUnpadded, Encoding as _};
 use serde::Deserialize;
@@ -250,67 +250,102 @@ pub fn enroll_invitation(
 /// accident against a device someone forgot was already set up.
 ///
 /// The invitation is validated *before* anything on disk is touched, and
-/// the existing config is moved aside rather than deleted outright: if
+/// everything replaced is moved aside rather than deleted outright: if
 /// `enroll_bundle` fails past that point (control plane unreachable, wrong
-/// pins, revoked setup key), the working config is restored rather than
-/// left destroyed by a re-enrollment attempt that didn't pan out.
-/// `node.key`/`identity.key` are never touched either way — re-enrollment
-/// replaces which config this device runs under, not the identity the
-/// control plane already knows it by.
+/// pins, revoked setup key), the previous config and identity are restored
+/// rather than left destroyed by a re-enrollment attempt that didn't pan out.
 ///
-/// The identity's enrollment receipt (`identity.key.enrolled`) *is* moved
-/// aside, and restored on failure like the config. While it matches, the
-/// control client treats the device as registered and never presents a
-/// setup key — so without this a re-enrollment against the same server
-/// silently skipped registration: a device an administrator had deleted
-/// stayed "node is not registered" forever, and the new invitation's name,
-/// groups and domain were never applied. Found on the macOS NE lab hardware.
+/// Re-enrollment registers this device afresh under the new invitation, so
+/// it also sets aside the device identity — [`IDENTITY_FILES`]: the data key
+/// the control plane matches the peer by, the control identity, its
+/// enrollment receipt, the name assigned to it, and the netmap cache sealed
+/// with it — and enrolls with freshly generated keys. Keeping the old
+/// identity made re-enrollment depend on the control plane's opinion of a
+/// peer the user cannot manage:
+///
+/// - An existing peer key is a *login*, never a registration: the server
+///   ignores the invitation's setup key, so its name, groups and domain
+///   were never applied.
+/// - A peer whose login had expired (or whose owner was blocked) refused
+///   that login outright — "peer login has expired, please log in once
+///   more" — and only an administrator deleting the peer could fix it.
+///   Found re-enrolling a macOS VM.
+/// - With only the receipt kept, the client never presented the setup key
+///   at all, so an administrator-deleted device stayed "node is not
+///   registered" forever.
+///
+/// The previous registration is left on the control plane as an offline
+/// peer for an administrator to remove; nothing on this device can.
 ///
 /// # Errors
 /// As [`enroll_invitation`], plus filesystem errors moving the existing
-/// config aside or restoring it.
+/// config and identity aside or restoring them.
 pub fn re_enroll_invitation(
     invitation: &str,
     config_path: &Path,
     state_dir: &Path,
 ) -> Result<(), String> {
     let bundle = parse_invitation(invitation)?;
-    let backup = config_path.with_extension("toml.re-enroll-bak");
-    let had_existing = config_path.symlink_metadata().is_ok();
-    if had_existing {
-        fs::rename(config_path, &backup).map_err(|e| e.to_string())?;
-    }
-    // `enroll_bundle` names the identity `state_dir/identity.key`, and the
-    // control client keeps its receipt alongside as `identity.key.enrolled`.
-    let receipt = state_dir.join("identity.key.enrolled");
-    let receipt_backup = state_dir.join("identity.key.enrolled.re-enroll-bak");
-    let had_receipt = receipt.symlink_metadata().is_ok();
-    if had_receipt {
-        if let Err(error) = fs::rename(&receipt, &receipt_backup) {
-            if had_existing {
-                let _ = fs::rename(&backup, config_path);
-            }
-            return Err(error.to_string());
-        }
-    }
+    let mut replaced = vec![config_path.to_path_buf()];
+    replaced.extend(IDENTITY_FILES.iter().map(|name| state_dir.join(name)));
+    let aside = SetAside::new(&replaced)?;
     match enroll_bundle(bundle, config_path, state_dir) {
         Ok(()) => {
-            if had_existing {
-                let _ = fs::remove_file(&backup);
-            }
-            if had_receipt {
-                let _ = fs::remove_file(&receipt_backup);
-            }
+            aside.discard();
             Ok(())
         }
         Err(error) => {
-            if had_existing {
-                let _ = fs::rename(&backup, config_path);
-            }
-            if had_receipt {
-                let _ = fs::rename(&receipt_backup, &receipt);
-            }
+            aside.restore();
             Err(error)
+        }
+    }
+}
+
+/// The state-directory files bound to this device's identity, which
+/// [`re_enroll_invitation`] replaces. Names match what [`enroll_bundle`]
+/// configures and what `control::Client` derives from `identity.key`.
+const IDENTITY_FILES: [&str; 5] = [
+    "node.key",
+    "identity.key",
+    "identity.key.enrolled",
+    "identity.key.dns_name",
+    "netmap.cache",
+];
+
+/// Files renamed to `<name>.re-enroll-bak`, to be put back or dropped.
+struct SetAside(Vec<(PathBuf, PathBuf)>);
+
+impl SetAside {
+    /// Moves aside each path that exists. On a failure, restores those
+    /// already moved before returning the error.
+    fn new(paths: &[PathBuf]) -> Result<Self, String> {
+        let mut moved = Self(Vec::new());
+        for path in paths {
+            if path.symlink_metadata().is_err() {
+                continue;
+            }
+            let mut backup = path.clone().into_os_string();
+            backup.push(".re-enroll-bak");
+            let backup = PathBuf::from(backup);
+            if let Err(error) = fs::rename(path, &backup) {
+                moved.restore();
+                return Err(error.to_string());
+            }
+            moved.0.push((path.clone(), backup));
+        }
+        Ok(moved)
+    }
+
+    /// Puts every file back, replacing whatever a failed attempt created.
+    fn restore(self) {
+        for (path, backup) in self.0.into_iter().rev() {
+            let _ = fs::rename(backup, path);
+        }
+    }
+
+    fn discard(self) {
+        for (_, backup) in self.0 {
+            let _ = fs::remove_file(backup);
         }
     }
 }
@@ -590,6 +625,29 @@ mod tests {
         assert!(!state_dir
             .join("identity.key.enrolled.re-enroll-bak")
             .exists());
+    }
+
+    /// Re-enrollment sets the device identity aside to register afresh, but
+    /// a failed attempt must put back exactly the keys the restored config
+    /// and the control plane still know this device by — not the fresh ones
+    /// the attempt generated.
+    #[test]
+    fn re_enroll_restores_the_device_identity_when_enrollment_fails() {
+        let dir = Scratch::new("re-enroll-identity");
+        let config_path = dir.join("config.toml");
+        let state_dir = dir.join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        publish_config(&config_path, "existing = true").unwrap();
+        for name in IDENTITY_FILES {
+            publish_config(&state_dir.join(name), name).unwrap();
+        }
+
+        re_enroll_invitation(&unreachable_server_invitation(), &config_path, &state_dir)
+            .unwrap_err();
+        for name in IDENTITY_FILES {
+            assert_eq!(fs::read_to_string(state_dir.join(name)).unwrap(), name);
+            assert!(!state_dir.join(format!("{name}.re-enroll-bak")).exists());
+        }
     }
 
     /// The actual point of `re_enroll_invitation` over deleting and calling
