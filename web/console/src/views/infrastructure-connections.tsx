@@ -315,7 +315,7 @@ export function InfrastructureConnections() {
       <p>The Nomad job an estavelle allocated against {nomadLaunchDefaultsFor?.label || nomadLaunchDefaultsFor?.type} on the Estavelle allocations page actually dispatches — set once here, not on the allocation itself.</p>
       {nomadLaunchDefaultsDraft && <form onSubmit={(event) => { event.preventDefault(); void saveNomadLaunchDefaults(); }}>
         <label>Job ID<input aria-label="Launch Nomad job ID" placeholder="karst-estavelle" required value={nomadLaunchDefaultsDraft.jobId} onChange={(event) => setNomadLaunchDefaultsDraft((current) => current && { ...current, jobId: event.target.value })} /></label>
-        <p className="lede">A parameterized job already registered against this connection's Nomad cluster. This dialog does not register or validate it.</p>
+        <p className="lede">A parameterized job already registered against this connection's Nomad cluster. This dialog does not register or validate it. Its estavelle task must publish TCP 443 and UDP 3478 (the reflector that lets nodes behind NAT find a direct path), or use host networking.</p>
         <label>Datacenter<input aria-label="Launch Nomad datacenter" placeholder="dc1" required value={nomadLaunchDefaultsDraft.datacenter} onChange={(event) => setNomadLaunchDefaultsDraft((current) => current && { ...current, datacenter: event.target.value })} /></label>
         <div className="actions"><button type="button" onClick={() => setNomadLaunchDefaultsFor(undefined)}>Cancel</button><button className="primary" type="submit">Save launch defaults</button></div>
       </form>}
