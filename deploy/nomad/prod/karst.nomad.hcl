@@ -109,6 +109,12 @@ variable "karst_overlay_ipv4_pool" {
   description = "Comma-separated IPv4 CIDRs (each /16 or wider) new accounts draw their overlay network from. Sets KARST_OVERLAY_IPV4_POOL; empty means 100.64.0.0/10. Set a range outside 100.64.0.0/10 before the first account exists if hosts also run Tailscale or another CGNAT-range VPN (#585). Existing accounts are never moved."
 }
 
+variable "karst_overlay_ipv4_allowed" {
+  type        = string
+  default     = ""
+  description = "Comma-separated IPv4 CIDRs an account admin may move their account's overlay network into (console first-run step or Settings). Sets KARST_OVERLAY_IPV4_ALLOWED; empty means karst_overlay_ipv4_pool, or 100.64.0.0/10 if that is empty too (#586)."
+}
+
 variable "karst_aquifer" {
   type    = string
   default = ""
@@ -187,6 +193,7 @@ job "karst" {
         KARST_POLICY_FILE              = "/var/lib/karst/policy.json"
         KARST_BOOTSTRAP_SETUP_KEY_FILE = "/var/lib/karst/bootstrap.key"
         KARST_OVERLAY_IPV4_POOL        = var.karst_overlay_ipv4_pool
+        KARST_OVERLAY_IPV4_ALLOWED     = var.karst_overlay_ipv4_allowed
         KARST_COMPONENT_VERSIONS_FILE  = "/run/karst-versions/components.json"
         # ADR-0045's 2026-11-04 addendum (ADR-0063): the in-process estavelle-
         # allocation allocate worker always runs inside this task; these two

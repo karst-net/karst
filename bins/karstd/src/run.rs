@@ -135,6 +135,60 @@ impl NetworkDevice {
         }
     }
 
+    /// Add an address alongside those already assigned, with its on-link
+    /// route, or remove one — how a node follows the control server moving
+    /// it to a new overlay address (#586) without a restart. No-ops under
+    /// `network-extension` for the reason [`Self::set_address`] gives: there
+    /// the extension re-derives `NEPacketTunnelNetworkSettings` from
+    /// `status_json()`'s `addresses`, which report the live config.
+    #[cfg(all(target_os = "macos", feature = "network-extension"))]
+    fn add_address(
+        &self,
+        address: std::net::IpAddr,
+        prefix_len: u8,
+    ) -> Result<(), karst_tun::TunError> {
+        match self {
+            Self::Tun(_) => Ok(()),
+            Self::Userspace(stack) => stack.add_address(address, prefix_len),
+        }
+    }
+
+    #[cfg(not(all(target_os = "macos", feature = "network-extension")))]
+    fn add_address(
+        &self,
+        address: std::net::IpAddr,
+        prefix_len: u8,
+    ) -> Result<(), karst_tun::TunError> {
+        match self {
+            Self::Tun(tun) => tun.add_address(address, prefix_len),
+            Self::Userspace(stack) => stack.add_address(address, prefix_len),
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "network-extension"))]
+    fn remove_address(
+        &self,
+        address: std::net::IpAddr,
+        prefix_len: u8,
+    ) -> Result<(), karst_tun::TunError> {
+        match self {
+            Self::Tun(_) => Ok(()),
+            Self::Userspace(stack) => stack.remove_address(address, prefix_len),
+        }
+    }
+
+    #[cfg(not(all(target_os = "macos", feature = "network-extension")))]
+    fn remove_address(
+        &self,
+        address: std::net::IpAddr,
+        prefix_len: u8,
+    ) -> Result<(), karst_tun::TunError> {
+        match self {
+            Self::Tun(tun) => tun.remove_address(address, prefix_len),
+            Self::Userspace(stack) => stack.remove_address(address, prefix_len),
+        }
+    }
+
     /// Add a route. A no-op under `network-extension` for the same reason
     /// [`Self::set_address`] is — see that method's doc comment.
     ///
@@ -1559,7 +1613,7 @@ fn run_engine(
                 let moved = disco
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .set_interfaces(&gather_interfaces(config), listen_port);
+                    .set_interfaces(&gather_interfaces(&engine.config()), listen_port);
                 // **The relay is a path too.** A roam leaves every latency
                 // measured so far describing a network this node is no longer
                 // on, and without this the rotation would come round to a
@@ -3768,6 +3822,74 @@ impl Routes {
     }
 }
 
+/// The node's overlay addresses as the engine holds them now — not the
+/// startup `Config`'s, which go stale once the control server re-addresses
+/// the node (#586). The macOS extension re-derives its tunnel settings from
+/// these, so reporting stale ones would keep it on the old address.
+fn live_addresses(engine: &Engine) -> Vec<String> {
+    engine
+        .config()
+        .addresses
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Move the interface from `old` to `new` overlay addresses — the control
+/// server re-addressed this node, e.g. because an admin changed the account's
+/// network range (#586). Until this existed the TUN kept the address it was
+/// created with, so a re-addressed node sent every packet from an address no
+/// peer accepted until `karstd` restarted.
+///
+/// **New before old.** Adding first means there is never a moment with no
+/// overlay address at all, and on Linux it keeps the old primary from taking
+/// the new address down with it as a secondary of the same subnet.
+///
+/// Failures are logged, not fatal: the rest of the netmap still applies, and
+/// the next refresh that changes addresses tries again. Returns whether
+/// anything changed.
+fn reconcile_addresses(
+    tun: &NetworkDevice,
+    old: &[crate::routing::InterfaceAddress],
+    new: &[crate::routing::InterfaceAddress],
+) -> bool {
+    let (added, removed) = address_changes(old, new);
+    if added.is_empty() && removed.is_empty() {
+        return false;
+    }
+    tracing::info!(
+        old = ?old.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        new = ?new.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "karstd: the control server moved this node to new overlay addresses"
+    );
+    for address in added {
+        if let Err(error) = tun.add_address(address.addr, address.prefix_len) {
+            tracing::warn!("karstd: cannot add overlay address {address}: {error}");
+        }
+    }
+    for address in removed {
+        if let Err(error) = tun.remove_address(address.addr, address.prefix_len) {
+            tracing::warn!("karstd: cannot remove old overlay address {address}: {error}");
+        }
+    }
+    true
+}
+
+/// Which addresses `new` adds to `old`, and which it drops, by address *and*
+/// prefix length: the same host address on a wider network is a different
+/// assignment, and the kernel matches removals on both.
+fn address_changes(
+    old: &[crate::routing::InterfaceAddress],
+    new: &[crate::routing::InterfaceAddress],
+) -> (
+    Vec<crate::routing::InterfaceAddress>,
+    Vec<crate::routing::InterfaceAddress>,
+) {
+    let added = new.iter().filter(|a| !old.contains(a)).copied().collect();
+    let removed = old.iter().filter(|a| !new.contains(a)).copied().collect();
+    (added, removed)
+}
+
 /// Create the TUN device and give it its addresses.
 /// The running kernel's release string, for `karst status`.
 ///
@@ -4617,7 +4739,7 @@ fn report(
             let _ = writeln!(out, "mtu = {}", device.mtu);
             let _ = writeln!(out, "listen = \"{}\"", config.listen);
             let _ = writeln!(out, "uptime_seconds = {}", started.elapsed().as_secs());
-            let addrs: Vec<String> = config.addresses.iter().map(ToString::to_string).collect();
+            let addrs: Vec<String> = live_addresses(engine);
             let _ = writeln!(out, "addresses = {addrs:?}");
             // The engine's live config, not the startup `config`: a netmap
             // push can rotate the epoch while the daemon is running.
@@ -5047,7 +5169,7 @@ fn status_json(
         mtu: device.mtu,
         listen: config.listen.to_string(),
         uptime_seconds: started.elapsed().as_secs(),
-        addresses: config.addresses.iter().map(ToString::to_string).collect(),
+        addresses: live_addresses(engine),
         psk_epoch: engine.config().psk_epoch,
         userspace_sockets: device.sockets,
         ipv6_candidates_refused: device.unreachable_family,
@@ -5961,6 +6083,10 @@ fn refresh_netmap(
                 }
             }
         }
+        // Addresses before routes: whether a peer's range is on-link, and so
+        // needs no route of its own, is decided against the new addresses.
+        reconcile_addresses(tun, &engine.config().addresses, &updated.addresses);
+
         // Routes before the roster: a peer that becomes reachable should have
         // somewhere for its packets to go by the time the datapath will accept
         // them.
@@ -6146,7 +6272,7 @@ fn bug_report(
     let _ = writeln!(out, "name = \"{}\"", device.name);
     let _ = writeln!(out, "mtu = {}", device.mtu);
     let _ = writeln!(out, "listen = \"{}\"", config.listen);
-    let addrs: Vec<String> = config.addresses.iter().map(ToString::to_string).collect();
+    let addrs: Vec<String> = live_addresses(engine);
     let _ = writeln!(out, "addresses = {addrs:?}");
 
     let _ = writeln!(out, "\n[control]");
@@ -8169,3 +8295,66 @@ fn write_bedrock(
 
 #[cfg(test)]
 mod rehome_tests;
+
+#[cfg(test)]
+mod readdress_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use crate::routing::InterfaceAddress;
+
+    fn addr(s: &str, prefix_len: u8) -> InterfaceAddress {
+        InterfaceAddress {
+            addr: s.parse().expect("address"),
+            prefix_len,
+        }
+    }
+
+    #[test]
+    fn an_unchanged_netmap_changes_no_addresses() {
+        let same = [addr("100.73.0.2", 16), addr("fd00::2", 64)];
+        assert_eq!(address_changes(&same, &same), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_new_range_adds_the_new_address_and_drops_the_old_one() {
+        let old = [addr("100.73.0.2", 16), addr("fd00::2", 64)];
+        let new = [addr("10.16.0.2", 16), addr("fd00::2", 64)];
+        assert_eq!(
+            address_changes(&old, &new),
+            (vec![addr("10.16.0.2", 16)], vec![addr("100.73.0.2", 16)])
+        );
+    }
+
+    /// The kernel matches a removal on prefix length too, so the same host
+    /// address on a wider network is a remove-and-add, not a no-op.
+    #[test]
+    fn a_wider_prefix_for_the_same_host_is_a_change() {
+        let old = [addr("10.16.0.2", 16)];
+        let new = [addr("10.16.0.2", 15)];
+        assert_eq!(address_changes(&old, &new), (new.to_vec(), old.to_vec()));
+    }
+
+    #[test]
+    fn a_userspace_device_follows_a_readdress_and_keeps_unrelated_addresses() {
+        let stack = karst_tun::Userspace::create(&karst_tun::TunConfig::default()).expect("stack");
+        let device = NetworkDevice::Userspace(stack);
+        let old = [addr("100.73.0.2", 16), addr("fd00::2", 64)];
+        for a in &old {
+            device.set_address(a.addr, a.prefix_len).expect("assign");
+        }
+        let new = [addr("10.16.0.2", 16), addr("fd00::2", 64)];
+
+        assert!(reconcile_addresses(&device, &old, &new));
+        assert!(!reconcile_addresses(&device, &new, &new));
+
+        let NetworkDevice::Userspace(stack) = &device else {
+            unreachable!("built as userspace above");
+        };
+        let mut have = stack.addresses();
+        have.sort();
+        let mut want: Vec<_> = new.iter().map(|a| (a.addr, a.prefix_len)).collect();
+        want.sort();
+        assert_eq!(have, want);
+    }
+}

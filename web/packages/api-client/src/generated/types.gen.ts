@@ -953,6 +953,36 @@ export type FirstRunState = {
     completed_at?: string;
 };
 
+export type OverlayNetwork = {
+    /**
+     * The account's IPv4 overlay network in CIDR form, e.g. 100.73.0.0/16.
+     */
+    ipv4_network: string;
+    /**
+     * IPv4 ranges a new overlay network must lie inside, in CIDR form.
+     */
+    allowed_ranges: Array<string>;
+    /**
+     * The shortest prefix length any allowed range permits.
+     */
+    widest_prefix_length: number;
+    /**
+     * The longest prefix length the server accepts.
+     */
+    narrowest_prefix_length: number;
+    /**
+     * Devices currently holding an address in this network; each is re-addressed if it moves.
+     */
+    peer_count: number;
+};
+
+export type OverlayNetworkRequest = {
+    /**
+     * The new IPv4 overlay network in CIDR form, with no host bits set.
+     */
+    ipv4_network: string;
+};
+
 export type TutorialMode = {
     /**
      * Whether per-page "what is this" guidance text is shown across the console. Defaults to true.
@@ -4489,6 +4519,56 @@ export type CompleteFirstRunResponses = {
 };
 
 export type CompleteFirstRunResponse = CompleteFirstRunResponses[keyof CompleteFirstRunResponses];
+
+export type GetOverlayNetworkData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/overlay-network';
+};
+
+export type GetOverlayNetworkErrors = {
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type GetOverlayNetworkError = GetOverlayNetworkErrors[keyof GetOverlayNetworkErrors];
+
+export type GetOverlayNetworkResponses = {
+    /**
+     * The account's overlay network
+     */
+    200: OverlayNetwork;
+};
+
+export type GetOverlayNetworkResponse = GetOverlayNetworkResponses[keyof GetOverlayNetworkResponses];
+
+export type SetOverlayNetworkData = {
+    body: OverlayNetworkRequest;
+    path?: never;
+    query?: never;
+    url: '/overlay-network';
+};
+
+export type SetOverlayNetworkErrors = {
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type SetOverlayNetworkError = SetOverlayNetworkErrors[keyof SetOverlayNetworkErrors];
+
+export type SetOverlayNetworkResponses = {
+    /**
+     * The account's new overlay network
+     */
+    200: OverlayNetwork;
+};
+
+export type SetOverlayNetworkResponse = SetOverlayNetworkResponses[keyof SetOverlayNetworkResponses];
 
 export type GetTutorialModeData = {
     body?: never;

@@ -359,6 +359,36 @@ impl Tun {
         self.create_address(addr, prefix_len)
     }
 
+    /// Add `addr/prefix_len` alongside the addresses already assigned, with
+    /// its on-link prefix route. Identical to [`Tun::set_address`] on Windows,
+    /// where address creation is always additive; kept so `karstd` can call
+    /// the same method on every platform.
+    ///
+    /// # Errors
+    /// As [`Tun::set_address`].
+    pub fn add_address(&self, addr: IpAddr, prefix_len: u8) -> Result<(), TunError> {
+        self.set_address(addr, prefix_len)
+    }
+
+    /// Remove `addr/prefix_len` and its on-link prefix route — the inverse of
+    /// [`Tun::set_address`]. An address or route that is already absent is
+    /// **not** an error.
+    ///
+    /// # Errors
+    /// [`TunError::Ioctl`] if `DeleteIpForwardEntry2` or
+    /// `DeleteUnicastIpAddressEntry` refuses for any other reason.
+    pub fn remove_address(&self, addr: IpAddr, prefix_len: u8) -> Result<(), TunError> {
+        let network = match addr {
+            IpAddr::V4(a) => IpAddr::V4(network_address_v4(a, prefix_len)),
+            IpAddr::V6(a) => IpAddr::V6(network_address_v6(a, prefix_len)),
+        };
+        self.remove_route(network, prefix_len)?;
+        sys::delete_unicast_address(self.luid, addr, prefix_len).map_err(|source| TunError::Ioctl {
+            op: "DeleteUnicastIpAddressEntry",
+            source,
+        })
+    }
+
     fn create_address(&self, addr: IpAddr, prefix_len: u8) -> Result<(), TunError> {
         sys::create_unicast_address(self.luid, addr, prefix_len).map_err(|source| TunError::Ioctl {
             op: "CreateUnicastIpAddressEntry",
