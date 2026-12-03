@@ -7,8 +7,9 @@ import { Failure } from "../common";
 import { RootRenameDialog } from "./domains";
 import { InfrastructureConnections } from "./infrastructure-connections";
 import { Locations } from "./locations";
+import { OverlayNetworkForm } from "./overlay-network";
 
-type Step = "domain" | "groups" | "locations";
+type Step = "domain" | "network" | "groups" | "locations";
 
 /** The console's actual first-run onboarding gate -- not to be confused
  *  with the Machines enrollment tab (the old "setup" route), which is the
@@ -32,7 +33,7 @@ export function FirstRunWizard({ onComplete }: { onComplete: () => void }) {
   return <div className="shell">
     <main>
       <h1>Welcome to Karst</h1>
-      <p className="lede">Before anything else, let's set this account's default domain and a few starting groups. Both can be changed later from Domains and Groups — this is just enough to get a usable account.</p>
+      <p className="lede">Before anything else, let's set this account's default domain, its address range and a few starting groups. All of them can be changed later — this is just enough to get a usable account.</p>
 
       <ol className="steps">
         <li aria-current={step === "domain" ? "step" : undefined}>
@@ -41,17 +42,28 @@ export function FirstRunWizard({ onComplete }: { onComplete: () => void }) {
           {step === "domain" && (domainSet
             ? <>
               <p role="status">Default domain set.</p>
-              <div className="actions"><button className="primary" onClick={() => setStep("groups")}>Continue</button></div>
+              <div className="actions"><button className="primary" onClick={() => setStep("network")}>Continue</button></div>
             </>
             : <div className="actions">
               <button className="primary" onClick={() => setRenaming(true)}>Set default domain</button>
-              <button onClick={() => setStep("groups")}>Skip for now</button>
+              <button onClick={() => setStep("network")}>Skip for now</button>
             </div>)}
-          {step === "groups" && domainSet && <p role="status">Default domain set.</p>}
+          {step !== "domain" && domainSet && <p role="status">Default domain set.</p>}
         </li>
 
+        {step !== "domain" && <li aria-current={step === "network" ? "step" : undefined}>
+          <h2>2. Overlay address range</h2>
+          <p className="lede">Every device in this account gets an address from one private range. The default is inside <code>100.64.0.0/10</code>, which works unless your devices also run Tailscale, Headscale, NetBird or another VPN that uses that range — then pick one outside it. Choose now, before any device enrolls; it can be changed later from Settings, but every device is re-addressed when it is.</p>
+          {step === "network" && <>
+            <OverlayNetworkForm canEdit />
+            <div className="actions">
+              <button className="primary" onClick={() => setStep("groups")}>Continue</button>
+            </div>
+          </>}
+        </li>}
+
         {(step === "groups" || step === "locations") && <li aria-current={step === "groups" ? "step" : undefined}>
-          <h2>2. Initial groups</h2>
+          <h2>3. Initial groups</h2>
           <p className="lede">Groups are how access policy, routes, and DNS settings target a set of devices or users. Create a few to start with — "Admins" and "Engineering" are common choices, but name them however your organization thinks about itself.</p>
           {step === "groups" && <>
             <InitialGroups />
@@ -62,7 +74,7 @@ export function FirstRunWizard({ onComplete }: { onComplete: () => void }) {
         </li>}
 
         {step === "locations" && <li aria-current="step">
-          <h2>3. Authorized locations</h2>
+          <h2>4. Authorized locations</h2>
           <p className="lede">Estavelles are placed at an authorized location, so little else is useful until at least one exists. Add an infrastructure connection below (an AWS, Azure, or GCP account, a Kubernetes cluster, or a Nomad cluster) and at least one location from it — or finish setup now and do this later from Infrastructure Connections and Authorized Locations in the sidebar.</p>
           <InfrastructureConnections />
           <Locations />

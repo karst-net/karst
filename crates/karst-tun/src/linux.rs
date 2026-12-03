@@ -475,6 +475,51 @@ impl Tun {
         })
     }
 
+    /// Add `addr/prefix_len` alongside the addresses already assigned — how a
+    /// node takes a new overlay address before dropping the old one. The
+    /// kernel adds the connected prefix route itself.
+    ///
+    /// # Errors
+    /// As [`Tun::add_secondary_address`].
+    pub fn add_address(&self, addr: IpAddr, prefix_len: u8) -> Result<(), TunError> {
+        self.add_secondary_address(addr, prefix_len)
+    }
+
+    /// Remove `addr/prefix_len` from this interface — the inverse of
+    /// [`Tun::add_secondary_address`], used when the control server moves this
+    /// node to a new overlay address. The kernel withdraws the address's
+    /// connected route with it.
+    ///
+    /// `prefix_len` must be the one the address was assigned with: the kernel
+    /// matches on it. An address that is already gone is **not** an error.
+    ///
+    /// # Errors
+    /// [`TunError::Netlink`] if the kernel refuses for any other reason.
+    pub fn remove_address(&self, addr: IpAddr, prefix_len: u8) -> Result<(), TunError> {
+        let ctl = sys::control_socket().map_err(|source| TunError::Ioctl {
+            op: "socket(AF_INET)",
+            source,
+        })?;
+        let index = sys::interface_index(ctl.as_fd(), self.encoded_name()?).map_err(|source| {
+            TunError::Ioctl {
+                op: "SIOCGIFINDEX",
+                source,
+            }
+        })?;
+        let nl = sys::netlink_socket().map_err(|source| TunError::Netlink {
+            op: "RTM_DELADDR",
+            source,
+        })?;
+        let seq = self.next_seq();
+        match sys::del_address(nl.as_fd(), seq, addr, prefix_len, index) {
+            Err(source) if sys::is_absent_address(&source) => Ok(()),
+            other => other.map_err(|source| TunError::Netlink {
+                op: "RTM_DELADDR",
+                source,
+            }),
+        }
+    }
+
     /// Read one outbound IP packet from the host.
     ///
     /// Returns the packet length. `buf` must be at least [`Tun::mtu`] bytes: a
