@@ -258,6 +258,87 @@ func OverlayIPv4Pool() []netip.Prefix {
 	return slices.Clone(overlayPool)
 }
 
+var (
+	overlayAllowedMu sync.RWMutex
+	// overlayAllowed bounds the IPv4 range an account admin may move their
+	// account to (Settings.NetworkRange). It defaults to the pool new
+	// accounts draw from.
+	overlayAllowed = mustCIDRList(DefaultOverlayIPv4Pool)
+)
+
+// ParseIPv4CIDRList parses a comma-separated list of IPv4 CIDRs, keeping each
+// as written (masked). Empty entries are skipped; an empty list is an error.
+func ParseIPv4CIDRList(raw string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, field := range strings.Split(raw, ",") {
+		field = strings.TrimSpace(field)
+		if field == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(field)
+		if err != nil {
+			return nil, fmt.Errorf("IPv4 range %q: %w", field, err)
+		}
+		if !prefix.Addr().Is4() {
+			return nil, fmt.Errorf("IPv4 range %q is not IPv4", field)
+		}
+		if prefix.Masked() != prefix {
+			return nil, fmt.Errorf("IPv4 range %q has host bits set (did you mean %s?)", field, prefix.Masked())
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	if len(prefixes) == 0 {
+		return nil, fmt.Errorf("IPv4 range list %q is empty", raw)
+	}
+	return prefixes, nil
+}
+
+func mustCIDRList(raw string) []netip.Prefix {
+	prefixes, err := ParseIPv4CIDRList(raw)
+	if err != nil {
+		panic(err)
+	}
+	return prefixes
+}
+
+// SetOverlayIPv4Allowed replaces the ranges an account's IPv4 overlay
+// network may be moved into.
+func SetOverlayIPv4Allowed(prefixes []netip.Prefix) {
+	overlayAllowedMu.Lock()
+	defer overlayAllowedMu.Unlock()
+	overlayAllowed = slices.Clone(prefixes)
+}
+
+// OverlayIPv4Allowed returns the ranges an account's IPv4 overlay network
+// may be moved into.
+func OverlayIPv4Allowed() []netip.Prefix {
+	overlayAllowedMu.RLock()
+	defer overlayAllowedMu.RUnlock()
+	return slices.Clone(overlayAllowed)
+}
+
+// CheckOverlayIPv4Range reports whether an account may use prefix as its IPv4
+// overlay network: it must be IPv4 and lie entirely inside one allowed range.
+// Without this an account admin could pick public address space and shadow
+// real internet hosts for every one of their devices.
+func CheckOverlayIPv4Range(prefix netip.Prefix) error {
+	if !prefix.IsValid() || !prefix.Addr().Is4() {
+		return status.Errorf(status.InvalidArgument, "overlay network %s is not an IPv4 range", prefix)
+	}
+	prefix = prefix.Masked()
+	allowed := OverlayIPv4Allowed()
+	for _, r := range allowed {
+		if r.Bits() <= prefix.Bits() && r.Contains(prefix.Addr()) {
+			return nil
+		}
+	}
+	names := make([]string, 0, len(allowed))
+	for _, r := range allowed {
+		names = append(names, r.String())
+	}
+	return status.Errorf(status.InvalidArgument, "overlay network %s is outside the ranges this server allows (%s)", prefix, strings.Join(names, ", "))
+}
+
 // NewNetwork creates a new Network initializing it with a Serial=0
 // It takes a random /16 from the overlay IPv4 pool (DefaultOverlayIPv4Pool
 // unless SetOverlayIPv4Pool changed it) and a random /64 subnet from
