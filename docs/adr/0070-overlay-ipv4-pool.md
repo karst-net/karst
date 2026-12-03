@@ -40,9 +40,14 @@ No range is free of conflicts:
 | `198.18.0.0/15` | Clash/Surge fake-IP mode; only two /16s |
 | Public space (e.g. `100.0.0.0/10`) | real internet hosts, which the overlay would shadow |
 
-A conflict is permanent for the account involved. `Network.Net` is persisted
-and baked into ACLs, DNS and routes, so moving an account means re-addressing
-every peer.
+A conflict is hard to undo for the account involved. `Network.Net` is
+persisted and baked into ACLs, DNS and routes, so moving an account means
+re-addressing every peer. The inherited NetBird account settings API
+(`PUT /api/accounts/{id}`, `settings.network_range`) can already do that
+server-side, but `karstd` sets its interface address only when it starts. A
+node re-addressed by the server keeps sending from its old address, and
+breaks until `karstd` restarts. That makes the API unsafe on a live account
+today; #586 tracks fixing it.
 
 ## Decision
 
@@ -98,14 +103,14 @@ first-run view, within operator-set limits) is #586.
 - With the default, coexistence with Tailscale still fails out of the box. The
   troubleshooting table (GETTING-STARTED §12) and the deployment templates
   point at the variable.
-- **Irreversible per account:** an account created under the wrong pool keeps
-  that network until a re-addressing migration exists. Neither this ADR nor
-  #586 provides one.
+- **Hard to undo per account:** an account created under the wrong pool can
+  only move through the inherited settings API, which leaves every enrolled
+  node broken until `karstd` restarts. Making that move safe is #586.
 - Pool entries narrower than /16 are rejected; per-account size stays /16.
 
 ### Reconsider if
 
 - Most deployments end up setting the variable, which would justify a
   different default.
-- A safe re-addressing migration exists. Then the default matters less,
-  because a wrong pick can be fixed.
+- Re-addressing a live account becomes safe (#586). Then the default matters
+  less, because a wrong pick can be fixed.
