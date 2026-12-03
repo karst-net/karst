@@ -182,6 +182,13 @@ job "karst" {
       env {
         NB_DISABLE_GEOLOCATION         = "true"
         KARST_ESTAVELLE_ROSTER_FILE    = "/var/lib/karst/roster.toml"
+        # Binds the roster writer to the co-located estavelle's identity
+        # (bootstrap.sh writes this file). Without it the estavelle has no
+        # live identity-bound admission writer, so in "services" publication
+        # mode it can't be published as an estavelle service at all, and
+        # nodes behind NAT get no relay and no reflexive address. A missing
+        # file is ignored, leaving admission exactly as before.
+        KARST_ESTAVELLE_ROSTER_ID_FILE = "/var/lib/karst/estavelle-roster.id"
         KARST_AQUIFER                  = var.karst_aquifer
         KARST_ESTAVELLE_REGISTRY_FILE  = "/var/lib/karst/estavelles.json"
         KARST_POLICY_FILE              = "/var/lib/karst/policy.json"

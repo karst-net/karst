@@ -28,6 +28,9 @@ services:
     restart: unless-stopped
     environment:
       KARST_ESTAVELLE_ROSTER_FILE: /var/lib/karst/roster.toml
+      # As ../docker-compose.yml: binds admission to this estavelle's identity
+      # so it can be published as an estavelle service.
+      KARST_ESTAVELLE_ROSTER_ID_FILE: /var/lib/karst/estavelle-roster.id
       # Optional deployment-namespace prefix on top of the per-account aquifer
       # ADR-0033 now derives automatically — see deploy/compose/README.md.
       KARST_AQUIFER: ${KARST_AQUIFER:-}
