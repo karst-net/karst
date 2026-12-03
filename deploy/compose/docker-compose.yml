@@ -68,6 +68,12 @@ services:
       # It is a standing credential for the whole deployment: revoke it from
       # the console once authentication works.
       KARST_BOOTSTRAP_SETUP_KEY_FILE: /var/lib/karst/bootstrap.key
+      # Where new accounts' overlay networks come from: comma-separated IPv4
+      # CIDRs, each /16 or wider. Unset means 100.64.0.0/10. If these hosts
+      # also run Tailscale, Headscale, NetBird or another CGNAT-range VPN, set
+      # a range outside 100.64.0.0/10 (e.g. 10.16.0.0/12) BEFORE first start:
+      # the bootstrap account is created then, and its network is permanent.
+      KARST_OVERLAY_IPV4_POOL: ${KARST_OVERLAY_IPV4_POOL:-}
     volumes:
       - ./state:/var/lib/karst
       - ./state/netbird:/var/lib/netbird

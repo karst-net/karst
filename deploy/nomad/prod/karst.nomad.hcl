@@ -103,6 +103,12 @@ variable "karst_console_host" {
   description = "Public hostname or IP, no scheme/port -- Caddy's TLS SNI identity and Keycloak's issuer URL both depend on this."
 }
 
+variable "karst_overlay_ipv4_pool" {
+  type        = string
+  default     = ""
+  description = "Comma-separated IPv4 CIDRs (each /16 or wider) new accounts draw their overlay network from. Sets KARST_OVERLAY_IPV4_POOL; empty means 100.64.0.0/10. Set a range outside 100.64.0.0/10 before the first account exists if hosts also run Tailscale or another CGNAT-range VPN (#585). Existing accounts are never moved."
+}
+
 variable "karst_aquifer" {
   type    = string
   default = ""
@@ -180,6 +186,7 @@ job "karst" {
         KARST_ESTAVELLE_REGISTRY_FILE  = "/var/lib/karst/estavelles.json"
         KARST_POLICY_FILE              = "/var/lib/karst/policy.json"
         KARST_BOOTSTRAP_SETUP_KEY_FILE = "/var/lib/karst/bootstrap.key"
+        KARST_OVERLAY_IPV4_POOL        = var.karst_overlay_ipv4_pool
         KARST_COMPONENT_VERSIONS_FILE  = "/run/karst-versions/components.json"
         # ADR-0045's 2026-11-04 addendum (ADR-0063): the in-process estavelle-
         # allocation allocate worker always runs inside this task; these two

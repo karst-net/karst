@@ -7,10 +7,10 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/c-robinson/iplib"
 	"github.com/rs/xid"
 	"golang.org/x/exp/maps"
 
@@ -23,7 +23,7 @@ import (
 const (
 	// SubnetSize is a size of the subnet of the global network, e.g.  100.77.0.0/16
 	SubnetSize = 16
-	// NetSize is a global network size 100.64.0.0/10
+	// NetSize is the prefix length of DefaultOverlayIPv4Pool (100.64.0.0/10)
 	NetSize = 10
 
 	// AllowedIPsFormat generates Wireguard AllowedIPs format (e.g. 100.64.30.1/32)
@@ -168,29 +168,117 @@ type Network struct {
 // be handed to a peer, or that peer would shadow the stub for its own account.
 var karstDNSStubAddress = netip.MustParseAddr("100.100.100.100")
 
-// NewNetwork creates a new Network initializing it with a Serial=0
-// It takes a random /16 subnet from 100.64.0.0/10 (64 different subnets)
-// and a random /64 subnet from fd00:4e42::/32 for IPv6.
-func NewNetwork() *Network {
-	n := iplib.NewNet4(net.ParseIP("100.64.0.0"), NetSize)
-	sub, _ := n.Subnet(SubnetSize)
+// DefaultOverlayIPv4Pool is where new accounts' IPv4 overlay networks come
+// from unless the operator configures otherwise (KARST_OVERLAY_IPV4_POOL).
+// Tailscale, Headscale, NetBird and several zero-trust clients claim the same
+// RFC 6598 range, and Tailscale's default netfilter mode drops CGNAT-source
+// traffic arriving on any other interface (#585). It stays the default
+// because most hosts run one overlay; ADR-0070 records the trade-off.
+const DefaultOverlayIPv4Pool = "100.64.0.0/10"
 
+var (
+	overlayPoolMu sync.RWMutex
+	// overlayPool holds every /16 a new account may be given, already
+	// excluding the one that holds the DNS stub.
+	overlayPool = mustOverlaySubnets(DefaultOverlayIPv4Pool)
+)
+
+// ParseOverlayIPv4Pool parses a comma-separated list of IPv4 CIDRs, each no
+// narrower than /16, into the /16s a new account's network may be drawn from.
+// Overlapping entries are merged. The /16 holding the DNS stub
+// (100.100.100.100) is never offered, so a pool made only of it is an error.
+func ParseOverlayIPv4Pool(raw string) ([]netip.Prefix, error) {
+	seen := map[netip.Prefix]struct{}{}
+	var subnets []netip.Prefix
+	for _, field := range strings.Split(raw, ",") {
+		field = strings.TrimSpace(field)
+		if field == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(field)
+		if err != nil {
+			return nil, fmt.Errorf("overlay IPv4 pool entry %q: %w", field, err)
+		}
+		if !prefix.Addr().Is4() {
+			return nil, fmt.Errorf("overlay IPv4 pool entry %q is not IPv4", field)
+		}
+		if prefix.Masked() != prefix {
+			return nil, fmt.Errorf("overlay IPv4 pool entry %q has host bits set (did you mean %s?)", field, prefix.Masked())
+		}
+		if prefix.Bits() > SubnetSize {
+			return nil, fmt.Errorf("overlay IPv4 pool entry %q is narrower than the /%d each account needs", field, SubnetSize)
+		}
+		base := binary.BigEndian.Uint32(prefix.Addr().AsSlice())
+		count := uint32(1) << (SubnetSize - prefix.Bits())
+		for i := uint32(0); i < count; i++ {
+			var b [4]byte
+			binary.BigEndian.PutUint32(b[:], base+i<<(32-SubnetSize))
+			sub := netip.PrefixFrom(netip.AddrFrom4(b), SubnetSize)
+			// Keeping an entire /16 out of allocation is intentionally coarser
+			// than a single reserved host. A hole inside an account's otherwise
+			// contiguous prefix becomes a trap for every feature that later
+			// iterates that prefix.
+			if sub.Contains(karstDNSStubAddress) {
+				continue
+			}
+			if _, dup := seen[sub]; dup {
+				continue
+			}
+			seen[sub] = struct{}{}
+			subnets = append(subnets, sub)
+		}
+	}
+	if len(subnets) == 0 {
+		return nil, fmt.Errorf("overlay IPv4 pool %q leaves no /%d to allocate", raw, SubnetSize)
+	}
+	return subnets, nil
+}
+
+func mustOverlaySubnets(raw string) []netip.Prefix {
+	subnets, err := ParseOverlayIPv4Pool(raw)
+	if err != nil {
+		panic(err)
+	}
+	return subnets
+}
+
+// SetOverlayIPv4Pool replaces the pool new accounts draw from. Existing
+// accounts keep the network they were created with: Network.Net is persisted
+// and baked into ACLs, DNS and routes, so re-addressing needs a migration.
+func SetOverlayIPv4Pool(subnets []netip.Prefix) {
+	overlayPoolMu.Lock()
+	defer overlayPoolMu.Unlock()
+	overlayPool = slices.Clone(subnets)
+}
+
+// OverlayIPv4Pool returns the /16s new accounts currently draw from.
+func OverlayIPv4Pool() []netip.Prefix {
+	overlayPoolMu.RLock()
+	defer overlayPoolMu.RUnlock()
+	return slices.Clone(overlayPool)
+}
+
+// NewNetwork creates a new Network initializing it with a Serial=0
+// It takes a random /16 from the overlay IPv4 pool (DefaultOverlayIPv4Pool
+// unless SetOverlayIPv4Pool changed it) and a random /64 subnet from
+// fd00:4e42::/32 for IPv6.
+func NewNetwork() *Network {
 	s := rand.NewSource(time.Now().UnixNano())
 	r := rand.New(s)
-	intn := r.Intn(len(sub))
-	// Keeping an entire /16 out of allocation is intentionally coarser than a
-	// single reserved host. A hole inside an account's otherwise contiguous
-	// prefix becomes a trap for every feature that later iterates that prefix.
-	for subnetContainsKarstDNSStub(sub[intn].IPNet) {
-		intn = r.Intn(len(sub))
-	}
+
+	overlayPoolMu.RLock()
+	sub := overlayPool[r.Intn(len(overlayPool))]
+	overlayPoolMu.RUnlock()
 
 	return &Network{
 		Identifier: xid.New().String(),
-		Net:        sub[intn].IPNet,
-		NetV6:      AllocateIPv6Subnet(r),
-		Dns:        "",
-		Serial:     0,
+		Net: net.IPNet{
+			IP:   net.IP(sub.Addr().AsSlice()),
+			Mask: net.CIDRMask(sub.Bits(), 32),
+		},
+		NetV6:  AllocateIPv6Subnet(r),
+		Dns:    "",
+		Serial: 0,
 	}
 }
 
