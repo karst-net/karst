@@ -226,6 +226,12 @@ func main() {
 		fmt.Println("managed-roster-v1")
 		return
 	}
+	// Before anything can create an account: writeBootstrapKey below makes
+	// the first one, and its network is permanent.
+	if err := loadOverlayIPv4Pool(); err != nil {
+		fmt.Fprintf(os.Stderr, "karst: %v\n", err)
+		os.Exit(1)
+	}
 	pol, err := loadPolicy()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "karst: %v\n", err)

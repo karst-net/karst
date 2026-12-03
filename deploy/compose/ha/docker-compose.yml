@@ -51,6 +51,10 @@ services:
       # Setting it on more than one replica mints one extra, functionally
       # harmless but unnecessary, key per replica that races to start first.
       KARST_BOOTSTRAP_SETUP_KEY_FILE: ${KARST_BOOTSTRAP_SETUP_KEY_FILE:-}
+      # New accounts' overlay pool; unset means 100.64.0.0/10 (see
+      # ../docker-compose.yml). Set it identically on every replica: any of
+      # them may create the next account.
+      KARST_OVERLAY_IPV4_POOL: ${KARST_OVERLAY_IPV4_POOL:-}
     volumes:
       - ${KARST_SHARED_STATE_DIR:?bootstrap state}:/var/lib/karst:ro
       - ${KARST_ROSTER_DIR:?writable path shared with the estavelle}:/var/lib/karst-roster

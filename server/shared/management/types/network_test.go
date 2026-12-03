@@ -17,6 +17,71 @@ func TestNewNetwork(t *testing.T) {
 	ipNet := net.IPNet{IP: net.ParseIP("100.64.0.0"), Mask: net.IPMask{255, 192, 0, 0}}
 	assert.Equal(t, ipNet.Contains(network.Net.IP), true)
 	assert.False(t, subnetContainsKarstDNSStub(network.Net))
+	ones, bits := network.Net.Mask.Size()
+	assert.Equal(t, SubnetSize, ones)
+	assert.Equal(t, 32, bits)
+}
+
+func TestTheDefaultPoolOffersEveryCGNATSlashSixteenButTheStubs(t *testing.T) {
+	pool := OverlayIPv4Pool()
+	assert.Len(t, pool, 63)
+	assert.NotContains(t, pool, netip.MustParsePrefix("100.100.0.0/16"))
+}
+
+func TestNewNetworkDrawsFromTheConfiguredPool(t *testing.T) {
+	subnets, err := ParseOverlayIPv4Pool("10.20.0.0/15, 172.29.0.0/16")
+	require.NoError(t, err)
+	restore := OverlayIPv4Pool()
+	SetOverlayIPv4Pool(subnets)
+	t.Cleanup(func() { SetOverlayIPv4Pool(restore) })
+
+	want := map[string]bool{"10.20.0.0/16": false, "10.21.0.0/16": false, "172.29.0.0/16": false}
+	for i := 0; i < 500; i++ {
+		network := NewNetwork()
+		key := network.Net.String()
+		_, ok := want[key]
+		require.True(t, ok, "allocated %s outside the configured pool", key)
+		want[key] = true
+		assert.Len(t, network.Net.IP, 4, "IPv4 overlay must serialize as a 4-byte address")
+	}
+	for subnet, hit := range want {
+		assert.True(t, hit, "%s was never allocated", subnet)
+	}
+}
+
+func TestParseOverlayIPv4Pool(t *testing.T) {
+	t.Run("splits wide prefixes into account-sized subnets and merges overlaps", func(t *testing.T) {
+		subnets, err := ParseOverlayIPv4Pool("10.0.0.0/14,10.2.0.0/16,,  10.9.0.0/16 ")
+		require.NoError(t, err)
+		assert.Equal(t, []netip.Prefix{
+			netip.MustParsePrefix("10.0.0.0/16"),
+			netip.MustParsePrefix("10.1.0.0/16"),
+			netip.MustParsePrefix("10.2.0.0/16"),
+			netip.MustParsePrefix("10.3.0.0/16"),
+			netip.MustParsePrefix("10.9.0.0/16"),
+		}, subnets)
+	})
+
+	t.Run("never offers the DNS stub's subnet", func(t *testing.T) {
+		subnets, err := ParseOverlayIPv4Pool("100.100.0.0/15")
+		require.NoError(t, err)
+		assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("100.101.0.0/16")}, subnets)
+	})
+
+	for name, raw := range map[string]string{
+		"empty":                 "",
+		"only the stub":         "100.100.0.0/16",
+		"narrower than /16":     "10.0.0.0/24",
+		"host bits set":         "100.60.0.0/10",
+		"IPv6":                  "fd00::/8",
+		"not a prefix":          "10.0.0.0",
+		"garbage after a comma": "10.0.0.0/16,nope",
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			_, err := ParseOverlayIPv4Pool(raw)
+			assert.Error(t, err)
+		})
+	}
 }
 
 func TestAllocatePeerIPReservesKarstDNSStub(t *testing.T) {

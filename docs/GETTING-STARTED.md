@@ -727,6 +727,12 @@ KARST_AQUIFER=
 # The first enrollment key, minted at startup and written here (§8.1). Without
 # it, a deployment with no identity provider can enroll nothing at all.
 KARST_BOOTSTRAP_SETUP_KEY_FILE=/var/lib/karst/bootstrap.key
+# Where new accounts' overlay networks come from (comma-separated IPv4 CIDRs,
+# each /16 or wider). Empty means 100.64.0.0/10. If these hosts also run
+# Tailscale or another CGNAT-range VPN, set a range outside it -- e.g.
+# 10.16.0.0/12 -- before first start: the first account is created then and
+# keeps its network for good (§12).
+KARST_OVERLAY_IPV4_POOL=
 ```
 
 Start it:
@@ -1315,7 +1321,7 @@ The failure modes below are the ones that do not announce themselves.
 | Estavelle TLS handshake fails on a node | self-signed estavelle certificate | point `estavelle_ca_file` at `estavelle.crt`, or add it to the invitation as `relay_ca` (PEM) so enrollment sets that up |
 | Estavelle TLS fails with `CaUsedAsEndEntity` | the estavelle certificate has `CA:TRUE` | regenerate a server leaf using §6.1's explicit `CA:FALSE` extensions, copy the new certificate to clients and restart the estavelle and clients |
 | Peers are established but traffic fails on a multihomed host | the selected peer address can differ from the source address used for return UDP traffic ([#508](https://github.com/karst-net/karst/issues/508)) | compare `karst status` endpoints with a UDP packet capture; bind `[node] listen` to the reachable interface address, restart both nodes and verify traffic in both directions |
-| Karst traffic fails while Tailscale is also running | Tailscale may drop CGNAT-source packets arriving on `karst0`; Karst uses addresses in that range too | inspect `ip route get PEER_ADDRESS`, `ip rule`, and the host INPUT rules; add an explicit rule for the actual Karst interface and assigned network before the conflicting drop, following the host firewall's configuration method |
+| Karst traffic fails while Tailscale is also running | the account's overlay network is inside `100.64.0.0/10` (the default), and Tailscale's default netfilter mode drops CGNAT-source packets arriving on any interface but `tailscale0` ([#585](https://github.com/karst-net/karst/issues/585)) | for a new deployment, set `KARST_OVERLAY_IPV4_POOL` to a range outside `100.64.0.0/10` (e.g. `10.16.0.0/12`) before first start (§6, [ADR-0070](adr/0070-overlay-ipv4-pool.md)); new accounts are then never affected. An existing account keeps its network: inspect `ip route get PEER_ADDRESS`, `ip rule`, and the host INPUT rules, and add an explicit accept for `karst0` and the account network before the conflicting drop, following the host firewall's configuration method |
 | DNS listener reports `Address already in use` | another resolver, including Tailscale or a wildcard listener, already owns the configured address and port | inspect `sudo ss -lntup`; choose a free DNS listener using [the annotated node configuration](karstd-example.toml), or set `[dns] enabled = false` if this node does not need KarstDNS |
 | `karstd` refuses to start over a key file | key is readable by group or other | `chmod 600` — a key readable by anyone is not a key |
 | Coordination server exits with "read-only file system" | `management.json` mounted `:ro` | it writes a generated store key back on first boot |
