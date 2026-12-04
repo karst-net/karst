@@ -3631,6 +3631,7 @@ fn exit_node_command(
             // node's traffic to the wrong exit. The refresh loop rebuilds the
             // config for the new selection on its next tick and applies it.
             if !exit_owned_by(config, route_id) {
+                state.request_apply();
                 return format!("selected = {route_id:?}\napplying = true\n");
             }
             if let Err(error) = reconcile_exit(
@@ -3655,6 +3656,12 @@ fn exit_node_command(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Err(error) = state.disable() {
                 return format!("error = {:?}\n", error.to_string());
+            }
+            // #591: with nothing selected the default prefix belongs to the
+            // deterministic owner again. Rebuild only if a previous choice
+            // had moved it elsewhere; otherwise there is nothing to undo.
+            if !default_exit_owners_in_place(config) {
+                state.request_apply();
             }
             if let Err(error) = reconcile_exit(
                 routes,
@@ -3690,6 +3697,15 @@ fn exit_owned_by(config: &Config, route_id: &str) -> bool {
                 peer.node_id == offer.aven_id && peer.allowed_ips.contains(&offer.prefix)
             })
         })
+}
+
+/// Whether every default prefix is owned by the gateway it would have with no
+/// exit selected (#591), i.e. whether withdrawing a selection needs no
+/// config rebuild.
+fn default_exit_owners_in_place(config: &Config) -> bool {
+    crate::route_offer::exit_owners(&config.route_offers, None)
+        .iter()
+        .all(|route_id| exit_owned_by(config, route_id))
 }
 
 /// The routes this node has installed, so a reconfiguration can diff them.
