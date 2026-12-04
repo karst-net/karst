@@ -289,7 +289,7 @@ fn command_enroll(args: &[&str]) -> ExitCode {
         }
     };
     match rt.block_on(enroll_bundle(&cfg, &bundle)) {
-        Ok(identity_key) => {
+        Ok((identity_key, _)) => {
             println!("karst-estavelle: enrolled (identity_pk {identity_key})");
             ExitCode::SUCCESS
         }
@@ -305,10 +305,14 @@ fn command_enroll(args: &[&str]) -> ExitCode {
 /// cloud instance metadata when absent -- see `EnrollBundle::address`'s own
 /// doc comment for why a bundle can omit it), build the registry entry, and
 /// POST it. Returns the enrolled identity's own public key (base64), for
-/// each caller's own success message. Async only because cloud-metadata
+/// each caller's own success message, and the address it enrolled with,
+/// which `command_run` uses to advertise the reflector (#590). Async only because cloud-metadata
 /// resolution is; callers `block_on` it from whichever runtime they already
 /// hold rather than each building their own.
-async fn enroll_bundle(cfg: &Config, bundle: &EnrollBundle) -> Result<String, String> {
+async fn enroll_bundle(
+    cfg: &Config,
+    bundle: &EnrollBundle,
+) -> Result<(String, std::net::SocketAddr), String> {
     // Same identity every other subcommand uses -- created on first run if
     // this is a genuinely new instance, loaded unchanged if enrollment ever
     // runs again against the same `identity_key` path.
@@ -334,8 +338,16 @@ async fn enroll_bundle(cfg: &Config, bundle: &EnrollBundle) -> Result<String, St
         region: &cfg.region,
     };
     enroll(&bundle.control_api_base, &bundle.token, &entry)?;
-    Ok(entry.identity_key)
+    let enrolled = address
+        .parse()
+        .map_err(|e| format!("enrolled address {address:?}: {e}"))?;
+    Ok((entry.identity_key, enrolled))
 }
+
+/// The Resurgence reflector's UDP port on a self-enrolled relay. Every
+/// infrastructure driver publishes it (the `CloudFormation` port mapping and
+/// launch-defaults security group, the Nomad job and Kubernetes pod specs).
+const REFLECT_PORT: u16 = 3478;
 
 const ENV_CONTROL_API_BASE: &str = "KARST_CONTROL_API_BASE";
 const ENV_ENROLL_TOKEN: &str = "KARST_ENROLL_TOKEN";
@@ -516,6 +528,10 @@ fn bootstrap_config(
     // the identical trust anchor this periodic pull also needs.
     if let Some(base) = control_api_base {
         use std::fmt::Write as _;
+        // The Resurgence reflector, on by default for a console-allocated
+        // relay (#590). No `advertise`: command_run fills it from the public
+        // IP enrollment learns, and every driver publishes UDP REFLECT_PORT.
+        let _ = write!(text, "\n[reflect]\nlisten = \"0.0.0.0:{REFLECT_PORT}\"\n");
         let _ = write!(text, "\n[roster_pull]\ncontrol_url = \"{base}\"\n");
         if let Some(pem) = ca_pem {
             if !pem.is_empty() {
@@ -547,14 +563,26 @@ fn command_run(args: &[&str]) -> ExitCode {
             }
         }
     }
-    let cfg = match Config::load(&path) {
+    let mut cfg = match Config::load(&path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("karst-estavelle: {e}");
             return ExitCode::FAILURE;
         }
     };
-    if let Err(e) = cfg.validate() {
+    // A self-enrolling relay's reflector is written as `listen =
+    // "0.0.0.0:3478"` with no `advertise`, because its public IP is only
+    // learned below (#590). Validate everything else now, so a broken
+    // config still fails before enrolling, and the reflector once its
+    // address is known.
+    let reflector_awaits_address = cfg
+        .reflect
+        .is_some_and(|r| r.advertise.is_none() && r.listen.ip().is_unspecified());
+    let mut early = cfg.clone();
+    if reflector_awaits_address {
+        early.reflect = None;
+    }
+    if let Err(e) = early.validate() {
         eprintln!("karst-estavelle: {e}");
         return ExitCode::FAILURE;
     }
@@ -579,10 +607,12 @@ fn command_run(args: &[&str]) -> ExitCode {
     // misconfigured container fails fast at startup -- surfaced by whatever
     // orchestrator launched it -- rather than serving traffic no client was
     // ever told to admit through.
+    let mut enrolled = None;
     match bundle {
         Some(Ok(bundle)) => match runtime.block_on(enroll_bundle(&cfg, &bundle)) {
-            Ok(identity_key) => {
+            Ok((identity_key, address)) => {
                 println!("karst-estavelle: enrolled via {ENV_CONTROL_API_BASE} (identity_pk {identity_key})");
+                enrolled = Some(address.ip());
             }
             Err(e) => {
                 eprintln!("karst-estavelle: enroll: {e}");
@@ -594,6 +624,30 @@ fn command_run(args: &[&str]) -> ExitCode {
             return ExitCode::FAILURE;
         }
         None => {}
+    }
+
+    if reflector_awaits_address {
+        // A relay enrolled out of band (`karst-estavelle enroll` from an
+        // instance's boot script) has no bundle at run time; the same cloud
+        // metadata enrollment used answers the same question.
+        let public = enrolled.or_else(|| {
+            runtime
+                .block_on(cloud_location::self_address())
+                .and_then(|ip| ip.parse().ok())
+        });
+        if let (Some(ip), Some(reflect)) = (public, cfg.reflect.as_mut()) {
+            reflect.advertise_from_enrollment(std::net::SocketAddr::new(ip, 0));
+            println!(
+                "karst-estavelle: reflector advertised at {}",
+                reflect.advertised()
+            );
+        }
+        // Still unaddressed means no address could be learned: refuse rather
+        // than advertise 0.0.0.0 and send every client's Reflect nowhere.
+        if let Err(e) = cfg.validate() {
+            eprintln!("karst-estavelle: {e}");
+            return ExitCode::FAILURE;
+        }
     }
 
     match runtime.block_on(karst_estavelle::server::run(&cfg)) {
@@ -690,6 +744,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What `command_run` does once enrollment has resolved the public IP.
+    fn enrolled_at(cfg: &mut Config, address: &str) {
+        if let Some(r) = cfg.reflect.as_mut() {
+            r.advertise_from_enrollment(address.parse().expect("address"));
+        }
+    }
+
+    /// #590: a console-allocated relay runs the reflector by default, on
+    /// `REFLECT_PORT`, advertised at the IP enrollment learns. Until then its
+    /// config must not validate: advertising 0.0.0.0 would send every
+    /// client's Reflect nowhere.
+    #[test]
+    fn a_self_enrolling_relay_runs_the_reflector_once_its_address_is_known() {
+        let dir = std::env::temp_dir().join(format!(
+            "karst-estavelle-bootstrap-reflect-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("estavelle.toml");
+
+        bootstrap_config(&path, Some("https://control.example.test/api"), None).expect("bootstrap");
+        let mut cfg = Config::load(&path).expect("load");
+        let reflect = cfg.reflect.expect("the reflector is configured");
+        assert_eq!(
+            reflect.listen,
+            format!("0.0.0.0:{REFLECT_PORT}").parse().unwrap()
+        );
+        assert!(reflect.advertise.is_none());
+        assert!(
+            cfg.validate().is_err(),
+            "an unaddressed reflector must not validate"
+        );
+
+        enrolled_at(&mut cfg, "198.51.100.4:443");
+        cfg.validate().expect("validate once addressed");
+        assert_eq!(
+            cfg.reflect.expect("reflect").advertised(),
+            format!("198.51.100.4:{REFLECT_PORT}").parse().unwrap()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_operator_bootstrapped_relay_gets_no_reflector_it_did_not_ask_for() {
+        let dir = std::env::temp_dir().join(format!(
+            "karst-estavelle-bootstrap-noreflect-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("estavelle.toml");
+        bootstrap_config(&path, None, None).expect("bootstrap");
+        assert!(Config::load(&path).expect("load").reflect.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn bootstrap_config_enables_roster_pull_for_a_self_enrolling_container() {
         let dir = std::env::temp_dir().join(format!(
@@ -700,7 +810,8 @@ mod tests {
         let path = dir.join("estavelle.toml");
 
         bootstrap_config(&path, Some("https://control.example.test/api"), None).expect("bootstrap");
-        let cfg = Config::load(&path).expect("load");
+        let mut cfg = Config::load(&path).expect("load");
+        enrolled_at(&mut cfg, "198.51.100.4:443");
         cfg.validate().expect("validate");
         let rp = cfg.roster_pull.expect("roster_pull is configured");
         assert_eq!(rp.control_url, "https://control.example.test/api");
@@ -729,7 +840,8 @@ mod tests {
             Some(&cert.cert.pem()),
         )
         .expect("bootstrap");
-        let cfg = Config::load(&path).expect("load");
+        let mut cfg = Config::load(&path).expect("load");
+        enrolled_at(&mut cfg, "198.51.100.4:443");
         cfg.validate().expect("validate");
         let rp = cfg.roster_pull.expect("roster_pull is configured");
         assert_eq!(rp.ca_pem.as_deref(), Some(cert.cert.pem().as_str()));

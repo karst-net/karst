@@ -124,6 +124,7 @@ PLAN.md §4.3.
 | `KARST_CONTROL_PORT` | `33073` | Host port for the coordination server |
 | `KARST_AQUIFER` | *(unset)* | Optional deployment-namespace prefix on the per-account forwarding scope (§5.4, ADR-0033) — not required for isolation itself |
 | `KARST_REGION` | `default` | Estavelle region (§8, §9) |
+| `KARST_REFLECT_PORT` | `3478` | Host UDP port for the estavelle's Resurgence reflector, written into `estavelle.toml` as `reflect.advertise` and published by compose. Open it upstream too: without it nodes behind NAT never learn their public address and every session between them stays relayed ([#590](https://github.com/karst-net/karst/issues/590)). `off` disables it |
 | `KARST_OVERLAY_IPV4_POOL` | `100.64.0.0/10` | Comma-separated IPv4 CIDRs (each /16 or wider) new accounts' overlay networks are drawn from. Set a range outside `100.64.0.0/10` (e.g. `10.16.0.0/12`) **before first `up`** if hosts also run Tailscale or another CGNAT-range VPN — the bootstrap account is created on first start ([ADR-0070](../../docs/adr/0070-overlay-ipv4-pool.md)) |
 | `KARST_OVERLAY_IPV4_ALLOWED` | *(the pool)* | Comma-separated IPv4 CIDRs an account admin may move their account's overlay into from the console. A chosen range must lie inside one of them |
 

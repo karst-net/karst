@@ -321,6 +321,23 @@ impl Reflect {
     pub fn advertised(&self) -> SocketAddr {
         self.advertise.unwrap_or(self.listen)
     }
+
+    /// Fill `advertise` from this relay's enrolled public address, if it is
+    /// still needed: unset, with `listen` on the unspecified address.
+    ///
+    /// For a self-enrolling relay (a console-allocated container or
+    /// instance), the public IP is unknown when its config is written and is
+    /// only learned at enrollment, from cloud metadata, for the registry
+    /// entry. The reflector runs on the same host, so it is advertised at
+    /// that IP on its own `listen` port (#590). An operator-set `advertise`,
+    /// or a `listen` bound to a specific address, is never overridden.
+    pub fn advertise_from_enrollment(&mut self, enrolled: SocketAddr) -> bool {
+        if self.advertise.is_some() || !self.listen.ip().is_unspecified() {
+            return false;
+        }
+        self.advertise = Some(SocketAddr::new(enrolled.ip(), self.listen.port()));
+        true
+    }
 }
 
 /// §7.3 and §7.4.
@@ -952,6 +969,33 @@ tls_key = "/etc/karst/relay.key"
         let c = Config::parse(&text).expect("parses");
         let err = c.validate().expect_err("files are missing");
         assert!(format!("{err}").contains("roster"), "{err}");
+    }
+
+    #[test]
+    fn an_enrolled_address_fills_an_unset_advertise_for_an_unspecified_listen() {
+        let mut r = Reflect {
+            listen: "0.0.0.0:3478".parse().unwrap(),
+            advertise: None,
+        };
+        assert!(r.advertise_from_enrollment("198.51.100.4:443".parse().unwrap()));
+        assert_eq!(r.advertised(), "198.51.100.4:3478".parse().unwrap());
+    }
+
+    #[test]
+    fn an_enrolled_address_never_overrides_an_explicit_advertise_or_bound_listen() {
+        let mut explicit = Reflect {
+            listen: "0.0.0.0:3478".parse().unwrap(),
+            advertise: Some("203.0.113.7:3478".parse().unwrap()),
+        };
+        assert!(!explicit.advertise_from_enrollment("198.51.100.4:443".parse().unwrap()));
+        assert_eq!(explicit.advertised(), "203.0.113.7:3478".parse().unwrap());
+
+        let mut bound = Reflect {
+            listen: "192.0.2.9:3478".parse().unwrap(),
+            advertise: None,
+        };
+        assert!(!bound.advertise_from_enrollment("198.51.100.4:443".parse().unwrap()));
+        assert_eq!(bound.advertised(), "192.0.2.9:3478".parse().unwrap());
     }
 
     #[test]

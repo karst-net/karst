@@ -334,6 +334,14 @@ impl Disco {
         self.reflectors.len()
     }
 
+    /// The public addresses reflectors have reported, most-reported first,
+    /// for `karst status` (#590): empty with no reflector means this node
+    /// cannot learn its own public address at all.
+    #[must_use]
+    pub fn reflected_addresses(&self) -> Vec<SocketAddr> {
+        self.reflected()
+    }
+
     /// The addresses reflectors have reported, most-reported first — §7.2.
     fn reflected(&self) -> Vec<SocketAddr> {
         let mut votes: HashMap<SocketAddr, usize> = HashMap::new();

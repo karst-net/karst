@@ -102,6 +102,11 @@ services:
       # address in estavelles.json — nodes dial what the registry says, not
       # what compose maps.
       - "${KARST_ESTAVELLE_PORT:-443}:443"
+      # The Resurgence reflector (UDP). Must match reflect.advertise in
+      # estavelle.toml, which bootstrap.sh writes from the same variable.
+      # Open it in the host and upstream firewalls too: without it nodes
+      # behind NAT never learn their public address and never go direct.
+      - "${KARST_REFLECT_PORT:-3478}:3478/udp"
     depends_on:
       # Ordering only, not readiness: compose does not wait for the first
       # roster to be written. The estavelle is built for that — it starts on

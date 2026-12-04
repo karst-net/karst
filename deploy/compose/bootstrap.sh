@@ -23,6 +23,10 @@ aquifer=${KARST_AQUIFER:-default}
 region=${KARST_REGION:-default}
 server_name=${KARST_ESTAVELLE_SERVER_NAME:-estavelle.karst.local}
 estavelle_port=${KARST_ESTAVELLE_PORT:-443}
+# The Resurgence reflector's UDP port (host side; docker-compose.yml maps it
+# to 3478 in the container). "off" leaves the reflector unconfigured, which
+# keeps every NAT-to-NAT session on the estavelle relay (#590).
+reflect_port=${KARST_REFLECT_PORT:-3478}
 
 if [ "$#" -gt 0 ]; then
     echo "bootstrap: unrecognized argument: $1" >&2
@@ -97,6 +101,23 @@ tls_cert = "/var/lib/karst/tls/estavelle.crt"
 tls_key = "/var/lib/karst/tls/estavelle.key"
 region = "$region"
 EOF
+fi
+
+# The reflector tells each node the public address it is seen from, the one
+# piece two NAT-bound nodes need before they can try a direct path. Without
+# it every such pair stays relayed for good (#590). Added to an existing
+# estavelle.toml too, once: a deployment bootstrapped before this needs it
+# just as much, and the section is only ever appended, never rewritten.
+if [ "$reflect_port" != "off" ] && ! grep -q '^\[reflect\]' "$state/estavelle.toml"; then
+    cat >> "$state/estavelle.toml" <<EOF
+
+# Added by bootstrap.sh: the Resurgence reflector (UDP). advertise must be
+# what nodes can reach: the public IP and the host port compose publishes.
+[reflect]
+listen = "0.0.0.0:3478"
+advertise = "$KARST_ESTAVELLE_IP:$reflect_port"
+EOF
+    echo "bootstrap: reflector enabled, advertised at $KARST_ESTAVELLE_IP:$reflect_port (UDP)"
 fi
 
 # A roster the estavelle can start on. Empty is a legitimate state — it admits

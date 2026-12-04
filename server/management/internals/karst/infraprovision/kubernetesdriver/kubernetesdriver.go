@@ -167,6 +167,16 @@ func (d *Driver) buildPod(name, allocationID, tlsServerName string, req infrapro
 				Image:     d.defaults.Image,
 				Env:       env,
 				Resources: resources,
+				// Declared so the cluster's own exposure (a Service,
+				// hostPort policy, or a CNI that routes pod IPs) can find
+				// them: Ponor on TCP 443, QUIC on UDP 443, and the
+				// Resurgence reflector on UDP 3478, which karst-estavelle's
+				// self-enroll bootstrap turns on (#590).
+				Ports: []corev1.ContainerPort{
+					{Name: "ponor", ContainerPort: 443, Protocol: corev1.ProtocolTCP},
+					{Name: "quic", ContainerPort: 443, Protocol: corev1.ProtocolUDP},
+					{Name: "reflect", ContainerPort: 3478, Protocol: corev1.ProtocolUDP},
+				},
 			}},
 		},
 	}, nil

@@ -415,6 +415,12 @@ jobs:
   images:
     name: Container images (${{ matrix.name }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    # Normal runs take 3-10 minutes; a cold-cache release build takes longer.
+    # Without a limit, a hung runner or buildx build sits for GitHub's 6-hour
+    # default and holds the whole run open (seen on run 47240033417, where
+    # control/arm64 hung for 2h25m on its build step, then passed in 4
+    # minutes on rerun).
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
