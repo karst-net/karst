@@ -240,6 +240,40 @@ func (h *NetmapHandler) refuseIfUncovered(ctx context.Context, accountID, self s
 	return nil
 }
 
+// expiredNetmapWarnEvery bounds warnIfLoginExpired to one line per node per
+// interval: an expired node keeps polling at its normal cadence.
+const expiredNetmapWarnEvery = time.Hour
+
+// expiredNetmapWarned maps a node handle to when it was last warned about.
+var expiredNetmapWarned sync.Map
+
+// warnIfLoginExpired records that a login-expired node is still polling.
+//
+// Such a node is served a netmap as usual, but the account's netmap builder
+// leaves it out of every other peer's map, and it reaches none of them: its
+// own tunnel stays up and nothing on the device reports an error. That is
+// what "the device lost its enrollment" looks like from the outside, and
+// without this line nothing on the server records it while it is happening.
+func warnIfLoginExpired(self string, p *nbpeer.Peer) {
+	if p == nil || p.Status == nil || !p.Status.LoginExpired {
+		expiredNetmapWarned.Delete(self)
+		return
+	}
+	now := time.Now()
+	if last, ok := expiredNetmapWarned.Load(self); ok && now.Sub(last.(time.Time)) < expiredNetmapWarnEvery {
+		return
+	}
+	expiredNetmapWarned.Store(self, now)
+	log.WithFields(log.Fields{
+		"node":                     self,
+		"peer_id":                  p.ID,
+		"peer_name":                p.Name,
+		"owner":                    p.UserID,
+		"last_login":               p.GetLastLogin().UTC().Format(time.RFC3339),
+		"login_expiration_enabled": p.LoginExpirationEnabled,
+	}).Warn("login-expired Karst node is still polling for a netmap; peers no longer see it")
+}
+
 // policyCacheKey identifies an immutable stored revision. Policy versions are
 // append-only per account, so a parsed document can be shared safely across
 // netmap refreshes without delaying a newly written revision.
@@ -308,6 +342,7 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 	if err != nil {
 		return nil, status.Error(codes.NotFound, "node is not registered")
 	}
+	warnIfLoginExpired(self, selfPeer)
 	// Software telemetry is independent of compliance collection and applies to
 	// gateway and desktop/mobile agents alike. Never let advisory metadata deny
 	// a netmap; invalid input must not refresh an older observation's timestamp.

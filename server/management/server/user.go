@@ -1190,6 +1190,21 @@ func (am *DefaultAccountManager) expireAndUpdatePeers(ctx context.Context, accou
 			continue
 		}
 		peerIDs = append(peerIDs, peer.ID)
+		// Info, not Debug: expiry silently drops the device from every other
+		// peer's netmap while its own tunnel still reports connected, so this
+		// line is often the only server-side record of why a device "lost
+		// its enrollment". A Karst node never presents a JWT after enrolling,
+		// so nothing it does on its own can clear this flag again.
+		log.WithContext(ctx).WithFields(log.Fields{
+			"peer_id":                  peer.ID,
+			"peer_key":                 peer.Key,
+			"peer_name":                peer.Name,
+			"owner":                    peer.UserID,
+			"reason":                   string(reason),
+			"last_login":               peer.GetLastLogin().UTC().Format(time.RFC3339),
+			"login_expiration_enabled": peer.LoginExpirationEnabled,
+			"account_expiration":       settings.PeerLoginExpiration.String(),
+		}).Info("marking peer login expired")
 		peer.MarkLoginExpired(true)
 
 		if err := am.Store.SavePeerStatus(ctx, accountID, peer.ID, *peer.Status); err != nil {

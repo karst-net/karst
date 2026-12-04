@@ -1811,6 +1811,20 @@ func (am *DefaultAccountManager) checkIFPeerNeedsLoginWithoutLock(ctx context.Co
 	}
 
 	if peerLoginExpired(ctx, peer, settings) {
+		// Logged at Warn because a login without a JWT is how a Karst client
+		// re-enrolls, and a fresh invitation does not get past this check for
+		// an identity the server already knows: without this line the only
+		// trace is the client's "peer login has expired" error.
+		log.WithContext(ctx).WithFields(log.Fields{
+			"peer_id":                  peer.ID,
+			"peer_key":                 peer.Key,
+			"peer_name":                peer.Name,
+			"owner":                    peer.UserID,
+			"expired_flag":             peer.Status.LoginExpired,
+			"last_login":               peer.GetLastLogin().UTC().Format(time.RFC3339),
+			"login_expiration_enabled": peer.LoginExpirationEnabled,
+			"with_setup_key":           login.SetupKey != "",
+		}).Warn("refusing login: peer login has expired")
 		return status.NewPeerLoginExpiredError()
 	}
 
