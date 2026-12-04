@@ -114,6 +114,11 @@ fn create_temp_file(path: &Path) -> io::Result<TempFile> {
 pub struct Selection {
     path: PathBuf,
     active: Option<String>,
+    /// Set by every committed change and taken by the netmap refresh loop,
+    /// which rebuilds the config so the chosen exit's gateway owns the
+    /// default prefix in cryptokey routing (#591). Not persisted: a restart
+    /// builds its first config from the persisted selection anyway.
+    pending_apply: bool,
 }
 
 impl Selection {
@@ -128,7 +133,11 @@ impl Selection {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        Ok(Self { path, active })
+        Ok(Self {
+            path,
+            active,
+            pending_apply: false,
+        })
     }
 
     #[must_use]
@@ -163,6 +172,7 @@ impl Selection {
         }
         result?;
         self.active = Some(route_id.to_owned());
+        self.pending_apply = true;
         Ok(())
     }
 
@@ -177,7 +187,14 @@ impl Selection {
             Err(error) => return Err(error),
         }
         self.active = None;
+        self.pending_apply = true;
         Ok(())
+    }
+
+    /// Whether a selection change still has to be applied to the running
+    /// config, clearing the mark. See `pending_apply`.
+    pub fn take_pending_apply(&mut self) -> bool {
+        std::mem::take(&mut self.pending_apply)
     }
 }
 

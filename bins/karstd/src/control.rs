@@ -1566,6 +1566,7 @@ pub fn load_config(path: &Path) -> Result<(Config, Source, Option<Client>), Erro
         // a relative one means what an operator editing the file expects.
         estavelle_ca_file: section.estavelle_ca_file.as_ref().map(|p| resolve(p, dir)),
         prefer_quic_estavelle: section.prefer_quic_estavelle,
+        selected_exit: None,
         exit_node_state_file: Some(aven_exit_state_path),
         aven_forwarding: file.aven.forwarding,
     };

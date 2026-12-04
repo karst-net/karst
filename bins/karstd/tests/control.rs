@@ -267,6 +267,7 @@ fn local(seed: u8) -> LocalSettings {
     LocalSettings {
         estavelle_ca_file: None,
         prefer_quic_estavelle: false,
+        selected_exit: None,
         exit_node_state_file: None,
         aven_forwarding: true,
         keys: keys(seed),

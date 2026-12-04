@@ -1336,8 +1336,21 @@ impl Config {
         // zone-scoped offer's overlapping `prefix` is allowed to have.
         // Collected separately and built into its own table after this loop.
         let mut zone_triples: Vec<(String, usize, Prefix)> = Vec::new();
+        // #591: every distinct exit route stays in `route_offers`, so a node
+        // can list and choose any of them, but only one gateway may own a
+        // default prefix in cryptokey routing. That owner is the locally
+        // selected exit when there is one, and otherwise the same
+        // deterministic winner the HA reduction has always picked.
+        let exit_owners =
+            crate::route_offer::exit_owners(&effective_routes, local.selected_exit.as_deref());
         for offer in &effective_routes {
             if offer.role != crate::route_offer::Role::Recipient {
+                continue;
+            }
+            if offer.kind == crate::route_offer::Kind::Exit
+                && offer.dns_zone.is_none()
+                && !exit_owners.contains(&offer.route_id)
+            {
                 continue;
             }
             let Some(index) = handles
@@ -1501,6 +1514,12 @@ pub struct LocalSettings {
     pub prefer_quic_estavelle: bool,
     /// Root-owned durable exit-route selection.
     pub exit_node_state_file: Option<PathBuf>,
+    /// The exit route this node has locally consented to, if any (#591).
+    /// Decides which exit gateway owns `0.0.0.0/0`/`::/0` in cryptokey
+    /// routing when the netmap offers more than one exit. `None` keeps the
+    /// deterministic owner (lowest metric, then smallest gateway id), which
+    /// is what a single-exit account has always had.
+    pub selected_exit: Option<String>,
     /// Host permission to forward both specific and default prefixes.
     pub aven_forwarding: bool,
     /// See [`NodeSection::datapath_workers`] — a local performance tuning
@@ -1529,6 +1548,7 @@ impl fmt::Debug for LocalSettings {
             .field("datapath_workers", &self.datapath_workers)
             .field("prefer_quic_estavelle", &self.prefer_quic_estavelle)
             .field("anchor_probe_enabled", &self.anchor_probe_enabled)
+            .field("selected_exit", &self.selected_exit)
             .finish_non_exhaustive()
     }
 }
@@ -2774,6 +2794,7 @@ mod netmap_tests {
             tracing_collector: None,
             tracing_collector_server_name: None,
             tracing_collector_pin_hex: None,
+            selected_exit: None,
             exit_node_state_file: None,
             aven_forwarding: true,
             keys: Arc::new(StaticKeys::from_seed(&[0x11; 64])),
@@ -3290,6 +3311,65 @@ mod skip_tests {
 
         assert_eq!(cfg.routes.route("203.0.113.9".parse().unwrap()), Some(0));
         assert_eq!(cfg.route_offers[0].route_id, "exit");
+    }
+
+    fn two_exits() -> crate::netmap::Netmap {
+        let mut map = netmap(
+            vec!["100.64.0.1/16".to_owned()],
+            vec![
+                wire_peer("aaa", "denver", "100.64.0.2"),
+                wire_peer("bbb", "oregon", "100.64.0.3"),
+            ],
+            vec![],
+        );
+        map.routes.push(route_offer(
+            "exit-denver",
+            "0.0.0.0/0",
+            "aaa",
+            pb::KarstRouteKind::Exit,
+        ));
+        map.routes.push(route_offer(
+            "exit-oregon",
+            "0.0.0.0/0",
+            "bbb",
+            pb::KarstRouteKind::Exit,
+        ));
+        map
+    }
+
+    /// #591: two exit routes are two choices, not one HA family. Both stay
+    /// listed; with no selection the default prefix keeps the same
+    /// deterministic owner as before (lowest metric, then smallest gateway).
+    #[test]
+    fn distinct_exit_routes_are_all_offered_and_one_owns_the_default_prefix() {
+        let cfg = Config::from_netmap(local(), &two_exits()).expect("load");
+        let ids: Vec<&str> = cfg
+            .route_offers
+            .iter()
+            .map(|o| o.route_id.as_str())
+            .collect();
+        assert_eq!(ids, ["exit-denver", "exit-oregon"]);
+        assert_eq!(cfg.routes.route("203.0.113.9".parse().unwrap()), Some(0));
+        assert!(!cfg.peers[1].allowed_ips.iter().any(|p| p.len() == 0));
+    }
+
+    #[test]
+    fn the_selected_exit_owns_the_default_prefix() {
+        let mut settings = local();
+        settings.selected_exit = Some("exit-oregon".to_owned());
+        let cfg = Config::from_netmap(settings, &two_exits()).expect("load");
+        assert_eq!(cfg.routes.route("203.0.113.9".parse().unwrap()), Some(1));
+        assert!(cfg.routes.permits(1, "203.0.113.9".parse().unwrap()));
+        assert!(!cfg.routes.permits(0, "203.0.113.9".parse().unwrap()));
+        assert_eq!(cfg.route_offers.len(), 2, "the other exit is still listed");
+    }
+
+    #[test]
+    fn a_selection_naming_no_offered_exit_keeps_the_default_owner() {
+        let mut settings = local();
+        settings.selected_exit = Some("exit-gone".to_owned());
+        let cfg = Config::from_netmap(settings, &two_exits()).expect("load");
+        assert_eq!(cfg.routes.route("203.0.113.9".parse().unwrap()), Some(0));
     }
 
     #[test]

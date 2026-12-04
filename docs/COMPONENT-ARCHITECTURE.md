@@ -48,7 +48,7 @@ control transports the signed Bedrock chain and consumers verify it locally.
 | Admission | Enrolled aven, approved route/group distribution and packet policy | Same, plus local recipient consent |
 | Forwarding | Aven decrypts the overlay session and forwards inner packets | Same; general egress exposes destination metadata and unencrypted payloads |
 | Return path | Masquerade, or explicit return routes to the overlay | Same requirement |
-| Selection | Distributed candidates, lowest metric and aven-ID tie break | Same candidates, constrained by the locally selected route ID |
+| Selection | Distributed candidates, lowest metric and aven-ID tie break | Each exit route is its own choice; HA (lowest metric, aven-ID tie break) applies only among one route's gateways. The locally selected route's gateway owns the default prefix ([#591](https://github.com/karst-net/karst/issues/591)) |
 | DNS | Mesh/split DNS from client configuration | Must preserve intended mesh/split DNS and disclose which resolver handles Internet queries; choosing an exit alone is not a guarantee against DNS leakage |
 
 One node can serve both behaviors. More-specific routes must retain precedence;
