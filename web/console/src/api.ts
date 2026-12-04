@@ -3,7 +3,7 @@
 
 import type { EnrollmentMetadata, EnrollmentGrant } from "@karst-net/ui";
 
-import type { AllowedRegion, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
+import type { AllowedRegion, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
 import { authenticatedFetch } from "./auth";
 
 const base = "/api/karst/v1";
@@ -413,6 +413,10 @@ export const api = {
   // ── first-run setup wizard ───────────────────────────────────────────────────
   firstRunState: () => request<FirstRunState>("/firstrun"),
   completeFirstRun: () => request<FirstRunState>("/firstrun/complete", { method: "POST" }),
+
+  // ── account overlay network (#586) ─────────────────────────────────────────
+  overlayNetwork: () => request<OverlayNetwork>("/overlay-network"),
+  setOverlayNetwork: (ipv4_network: string) => request<OverlayNetwork>("/overlay-network", { method: "PUT", body: body({ ipv4_network }) }),
 
   // ── guidance-text ("tutorial mode") setting ─────────────────────────────────
   tutorialMode: () => request<TutorialMode>("/tutorial-mode"),

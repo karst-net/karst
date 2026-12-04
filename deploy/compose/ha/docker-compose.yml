@@ -55,6 +55,7 @@ services:
       # ../docker-compose.yml). Set it identically on every replica: any of
       # them may create the next account.
       KARST_OVERLAY_IPV4_POOL: ${KARST_OVERLAY_IPV4_POOL:-}
+      KARST_OVERLAY_IPV4_ALLOWED: ${KARST_OVERLAY_IPV4_ALLOWED:-}
     volumes:
       - ${KARST_SHARED_STATE_DIR:?bootstrap state}:/var/lib/karst:ro
       - ${KARST_ROSTER_DIR:?writable path shared with the estavelle}:/var/lib/karst-roster

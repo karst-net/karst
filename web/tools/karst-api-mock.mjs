@@ -108,6 +108,20 @@ let avenAllocations = [];
 // unchanged -- flip this to false (and restart the mock) to exercise the
 // actual wizard.
 let firstRunCompleted = true;
+// The account's IPv4 overlay network (GET/PUT /overlay-network, #586). The
+// allowed ranges stand in for KARST_OVERLAY_IPV4_ALLOWED; a PUT must lie
+// inside one of them, as the real server requires.
+let overlayNetwork = "100.73.0.0/16";
+const overlayAllowed = ["100.64.0.0/10", "10.16.0.0/12"];
+const ipv4Number = (address) => address.split(".").reduce((n, octet) => n * 256 + Number(octet), 0);
+const overlayInside = (cidr, range) => {
+  const [address, bits] = cidr.split("/");
+  const [base, rangeBits] = range.split("/");
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(address ?? "") || Number(bits) < Number(rangeBits) || Number(bits) > 28) return false;
+  const size = 2 ** (32 - Number(rangeBits));
+  return Math.floor(ipv4Number(address) / size) === Math.floor(ipv4Number(base) / size);
+};
+const overlayView = () => ({ ipv4_network: overlayNetwork, allowed_ranges: overlayAllowed, widest_prefix_length: 10, narrowest_prefix_length: 28, peer_count: 0 });
 // Per-page "what is this" guidance text (GET/PUT /tutorial-mode). Defaults
 // to true, matching the real server's own default.
 let tutorialModeEnabled = true;
@@ -875,6 +889,19 @@ const server = http.createServer((request, response) => {
   if (method === "POST" && karst === "/firstrun/complete") {
     firstRunCompleted = true;
     return json(response, 200, { completed: true, completed_at: new Date().toISOString() });
+  }
+
+  // Account overlay network.
+  if (method === "GET" && karst === "/overlay-network") return json(response, 200, overlayView());
+  if (method === "PUT" && karst === "/overlay-network") {
+    return readBody(request).then((entry) => {
+      const wanted = String(entry.ipv4_network ?? "");
+      if (!overlayAllowed.some((range) => overlayInside(wanted, range))) {
+        return json(response, 422, { message: `overlay network ${wanted} is outside the ranges this server allows (${overlayAllowed.join(", ")})`, code: 422 });
+      }
+      overlayNetwork = wanted;
+      return json(response, 200, overlayView());
+    });
   }
 
   // Per-page guidance-text setting.

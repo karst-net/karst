@@ -369,8 +369,16 @@ impl Userspace {
 
     /// Add an address to the stack's local IP configuration.
     ///
+    /// The stack holds at most four addresses (smoltcp's
+    /// `iface-max-addr-count-4`): one per family, plus room for each family's
+    /// replacement while a node moves to a new overlay address, which adds
+    /// the new address before dropping the old.
+    ///
     /// # Errors
-    /// Returns an I/O error for a prefix longer than its address family allows.
+    /// Returns an I/O error for a prefix longer than its address family
+    /// allows, or when the stack's address list is already full. A full list
+    /// used to drop the address silently, leaving a node without the address
+    /// it was told to use.
     pub fn set_address(&self, addr: IpAddr, prefix_len: u8) -> Result<(), TunError> {
         let max = if addr.is_ipv4() { 32 } else { 128 };
         if prefix_len > max {
@@ -384,11 +392,61 @@ impl Userspace {
             .stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut full = false;
         stack.interface.update_ip_addrs(|addrs| {
             if !addrs.contains(&cidr) {
-                let _ = addrs.push(cidr);
+                full = addrs.push(cidr).is_err();
             }
         });
+        if full {
+            return Err(TunError::Io(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                format!(
+                    "the userspace stack has no room for another address ({addr}/{prefix_len})"
+                ),
+            )));
+        }
+        Ok(())
+    }
+
+    /// The stack's configured addresses, as `(address, prefix length)`.
+    #[must_use]
+    pub fn addresses(&self) -> Vec<(IpAddr, u8)> {
+        let stack = self
+            .stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stack
+            .interface
+            .ip_addrs()
+            .iter()
+            .map(|cidr| (IpAddr::from(cidr.address()), cidr.prefix_len()))
+            .collect()
+    }
+
+    /// As [`Userspace::set_address`]; the stack's address list is always
+    /// additive. Kept so `karstd` can call the same method on every device.
+    ///
+    /// # Errors
+    /// As [`Userspace::set_address`].
+    pub fn add_address(&self, addr: IpAddr, prefix_len: u8) -> Result<(), TunError> {
+        self.set_address(addr, prefix_len)
+    }
+
+    /// Remove an address from the stack's local IP configuration. An address
+    /// that is not configured is **not** an error.
+    ///
+    /// # Errors
+    /// This implementation does not fail.
+    pub fn remove_address(&self, addr: IpAddr, prefix_len: u8) -> Result<(), TunError> {
+        let cidr = IpCidr::new(IpAddress::from(addr), prefix_len);
+        let mut stack = self
+            .stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stack
+            .interface
+            .update_ip_addrs(|addrs| addrs.retain(|a| *a != cidr));
         Ok(())
     }
 

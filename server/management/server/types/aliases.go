@@ -94,6 +94,14 @@ func NewNetwork() *Network {
 	return sharedtypes.NewNetwork()
 }
 
+func CheckOverlayIPv4Range(prefix netip.Prefix) error {
+	return sharedtypes.CheckOverlayIPv4Range(prefix)
+}
+
+func OverlayIPv4AllowedRanges() []netip.Prefix {
+	return sharedtypes.OverlayIPv4Allowed()
+}
+
 func AllocatePeerIP(prefix netip.Prefix, takenIps []netip.Addr) (netip.Addr, error) {
 	return sharedtypes.AllocatePeerIP(prefix, takenIps)
 }

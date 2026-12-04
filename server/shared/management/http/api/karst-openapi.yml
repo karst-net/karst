@@ -1344,6 +1344,34 @@ paths:
       responses:
         '200': {description: First-run completion state, content: {application/json: {schema: {$ref: '#/components/schemas/FirstRunState'}}}}
         default: {$ref: '#/components/responses/Error'}
+  /overlay-network:
+    get:
+      operationId: getOverlayNetwork
+      tags: [settings]
+      description: >-
+        This account's IPv4 overlay network, how many devices hold an address
+        in it, and the ranges the server operator allows it to move into
+        (KARST_OVERLAY_IPV4_ALLOWED; by default the pool new accounts draw
+        from, 100.64.0.0/10 unless configured).
+      responses:
+        '200': {description: The account's overlay network, content: {application/json: {schema: {$ref: '#/components/schemas/OverlayNetwork'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: setOverlayNetwork
+      tags: [settings]
+      description: >-
+        Moves the account into a new IPv4 overlay range. Owner or
+        administrator only. The range must lie inside one of allowed_ranges
+        and have room for every enrolled device; each device is re-addressed
+        and picks up its new address on its next netmap, without a restart.
+        Use a range outside 100.64.0.0/10 when devices also run Tailscale or
+        another CGNAT-range VPN.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/OverlayNetworkRequest'}}}
+      responses:
+        '200': {description: The account's new overlay network, content: {application/json: {schema: {$ref: '#/components/schemas/OverlayNetwork'}}}}
+        default: {$ref: '#/components/responses/Error'}
   /tutorial-mode:
     get:
       operationId: getTutorialMode
@@ -2377,6 +2405,22 @@ components:
       type: object
       required: [completed]
       properties: {completed: {type: boolean, description: 'Whether the account has finished the console''s first-run setup wizard (default domain + initial groups). A brand-new account defaults to false; an account that existed before this feature shipped defaults to true.'}, completed_at: {type: string, format: date-time}}
+    OverlayNetwork:
+      type: object
+      required: [ipv4_network, allowed_ranges, widest_prefix_length, narrowest_prefix_length, peer_count]
+      additionalProperties: false
+      properties:
+        ipv4_network: {type: string, description: 'The account''s IPv4 overlay network in CIDR form, e.g. 100.73.0.0/16.', example: 100.73.0.0/16}
+        allowed_ranges: {type: array, items: {type: string}, description: 'IPv4 ranges a new overlay network must lie inside, in CIDR form.', example: ['100.64.0.0/10']}
+        widest_prefix_length: {type: integer, description: 'The shortest prefix length any allowed range permits.', example: 10}
+        narrowest_prefix_length: {type: integer, description: 'The longest prefix length the server accepts.', example: 28}
+        peer_count: {type: integer, description: 'Devices currently holding an address in this network; each is re-addressed if it moves.', example: 0}
+    OverlayNetworkRequest:
+      type: object
+      required: [ipv4_network]
+      additionalProperties: false
+      properties:
+        ipv4_network: {type: string, description: 'The new IPv4 overlay network in CIDR form, with no host bits set.', example: 10.16.0.0/16}
     TutorialMode:
       type: object
       required: [enabled]

@@ -365,6 +365,13 @@ func (am *DefaultAccountManager) UpdateAccountSettings(ctx context.Context, acco
 		}
 
 		if newSettings.NetworkRange.IsValid() && newSettings.NetworkRange != effectiveOldNetworkRange {
+			// Karst (#586): the operator bounds which ranges an account may
+			// move into, so an account admin can't pick public space or a
+			// range the operator reserved. Checked here, not in the HTTP
+			// handler, so every caller of UpdateAccountSettings is bound.
+			if err = types.CheckOverlayIPv4Range(newSettings.NetworkRange); err != nil {
+				return err
+			}
 			if err = am.reallocateAccountPeerIPs(ctx, transaction, accountID, newSettings.NetworkRange); err != nil {
 				return err
 			}

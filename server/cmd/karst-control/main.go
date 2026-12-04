@@ -237,7 +237,7 @@ func main() {
 		return
 	}
 	// Before anything can create an account: writeBootstrapKey below makes
-	// the first one, and its network is permanent.
+	// the first one, and its network comes from this pool.
 	if err := loadOverlayIPv4Pool(); err != nil {
 		fmt.Fprintf(os.Stderr, "karst: %v\n", err)
 		os.Exit(1)

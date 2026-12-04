@@ -115,6 +115,12 @@ variable "enrollment_relay_ca_file" {
   description = "The co-located estavelle's self-signed certificate, inside the control task. Control hands it out as relay_ca in console invitations and aven allocation invitations (#592) so enrolled nodes can complete TLS to the estavelle. Sets KARST_ENROLLMENT_RELAY_CA_FILE; a missing file is logged and skipped. Empty disables it (an estavelle with a publicly trusted certificate needs none)."
 }
 
+variable "karst_overlay_ipv4_allowed" {
+  type        = string
+  default     = ""
+  description = "Comma-separated IPv4 CIDRs an account admin may move their account's overlay network into (console first-run step or Settings). Sets KARST_OVERLAY_IPV4_ALLOWED; empty means karst_overlay_ipv4_pool, or 100.64.0.0/10 if that is empty too (#586)."
+}
+
 variable "karst_aquifer" {
   type    = string
   default = ""
@@ -200,6 +206,7 @@ job "karst" {
         KARST_POLICY_FILE              = "/var/lib/karst/policy.json"
         KARST_BOOTSTRAP_SETUP_KEY_FILE = "/var/lib/karst/bootstrap.key"
         KARST_OVERLAY_IPV4_POOL        = var.karst_overlay_ipv4_pool
+        KARST_OVERLAY_IPV4_ALLOWED     = var.karst_overlay_ipv4_allowed
         KARST_ENROLLMENT_RELAY_CA_FILE = var.enrollment_relay_ca_file
         KARST_COMPONENT_VERSIONS_FILE  = "/run/karst-versions/components.json"
         # ADR-0045's 2026-11-04 addendum (ADR-0063): the in-process estavelle-

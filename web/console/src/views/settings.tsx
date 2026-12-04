@@ -3,6 +3,7 @@
 
 import { SoftwareVersions } from "./software-versions";
 import { Rollouts } from "./rollouts";
+import { OverlayNetworkForm } from "./overlay-network";
 import { useState } from "react";
 import { Dialog, EmptyState, Observed } from "@karst-net/ui";
 import { api, type Token } from "../api";
@@ -101,6 +102,10 @@ export function Settings() {
         <tr><td><code>{account.value.id}</code></td><td>{account.value.domain || "—"}</td><td><Observed at={account.value.created_at} /></td></tr>
       </Rows>}
     <p className="lede">SCIM provisioning and webhooks are configured on the coordination server rather than here — they are server startup configuration, and a console that pretended to own them would be editing a file it cannot read. See <code>management.json</code> and the getting-started guide. {(account.value?.settings.identity_provider_management_enabled ?? account.value?.settings.embedded_idp_enabled) ? "Single sign-on connectors for this deployment's identity provider are managed on the Identity providers page." : "Single sign-on is likewise server startup configuration here, since this deployment authenticates against a single external identity provider."}</p>
+
+    <h3>Overlay address range</h3>
+    <p className="lede">The private IPv4 range every device in this account is addressed from. Move it out of <code>100.64.0.0/10</code> if devices also run Tailscale or another CGNAT-range VPN. Enrolled devices are re-addressed in place.</p>
+    <OverlayNetworkForm canEdit={user?.role === "admin" || user?.role === "owner"} />
 
     <h3>Control plane location</h3>
     <p className="lede">Where this account's control plane is, shown on the NOC map. Optional, operator-declared — never inferred. There is no per-replica placement registry yet (see ADR-0054), so this is one declared point for the account, not one per replica.</p>

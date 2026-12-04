@@ -586,6 +586,44 @@ pub(crate) fn new_address_message(
     prefix_len: u8,
     if_index: u32,
 ) -> Vec<u8> {
+    address_message(
+        RTM_NEWADDR,
+        NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE,
+        seq,
+        addr,
+        prefix_len,
+        if_index,
+    )
+}
+
+/// Build the rtnetlink request that removes one address from an interface —
+/// `ip addr del`. The kernel matches on family, prefix length and
+/// `IFA_LOCAL`, so the prefix length must be the one the address was added
+/// with.
+pub(crate) fn del_address_message(
+    seq: u32,
+    addr: IpAddr,
+    prefix_len: u8,
+    if_index: u32,
+) -> Vec<u8> {
+    address_message(
+        RTM_DELADDR,
+        NLM_F_REQUEST | NLM_F_ACK,
+        seq,
+        addr,
+        prefix_len,
+        if_index,
+    )
+}
+
+fn address_message(
+    kind: u16,
+    flags: u16,
+    seq: u32,
+    addr: IpAddr,
+    prefix_len: u8,
+    if_index: u32,
+) -> Vec<u8> {
     let (family, bytes): (u8, Vec<u8>) = match addr {
         IpAddr::V4(a) => (AF_INET_U8, a.octets().to_vec()),
         IpAddr::V6(a) => (AF_INET6_U8, a.octets().to_vec()),
@@ -593,8 +631,8 @@ pub(crate) fn new_address_message(
 
     let mut msg = Vec::with_capacity(NLMSG_HDR_LEN + IFADDRMSG_LEN + 16);
     msg.extend_from_slice(&0u32.to_ne_bytes());
-    msg.extend_from_slice(&RTM_NEWADDR.to_ne_bytes());
-    msg.extend_from_slice(&(NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE).to_ne_bytes());
+    msg.extend_from_slice(&kind.to_ne_bytes());
+    msg.extend_from_slice(&flags.to_ne_bytes());
     msg.extend_from_slice(&seq.to_ne_bytes());
     msg.extend_from_slice(&0u32.to_ne_bytes());
 
@@ -634,6 +672,30 @@ pub(crate) fn new_address(
 ) -> io::Result<()> {
     let msg = new_address_message(seq, addr, prefix_len, if_index);
     send_netlink_request(sock, &msg, seq)
+}
+
+/// Send an address-removal request and wait for its acknowledgment.
+///
+/// # Errors
+/// The kernel's refusal. An address that is not present comes back as
+/// `EADDRNOTAVAIL`; see [`is_absent_address`].
+pub(crate) fn del_address(
+    sock: BorrowedFd<'_>,
+    seq: u32,
+    addr: IpAddr,
+    prefix_len: u8,
+    if_index: u32,
+) -> io::Result<()> {
+    let msg = del_address_message(seq, addr, prefix_len, if_index);
+    send_netlink_request(sock, &msg, seq)
+}
+
+/// Whether an `RTM_DELADDR` failed only because the address was already gone.
+pub(crate) fn is_absent_address(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EADDRNOTAVAIL | libc::ESRCH | libc::ENOENT)
+    )
 }
 
 /// Send one already-built netlink request and wait for its `NLMSG_ERROR` ack.
@@ -688,6 +750,7 @@ pub(crate) fn interface_index(sock: BorrowedFd<'_>, name: [u8; IF_NAME_SIZE]) ->
 /// rtnetlink address-dump message types.
 const RTM_GETADDR: u16 = 22;
 const RTM_NEWADDR: u16 = 20;
+const RTM_DELADDR: u16 = 21;
 const RTM_GETROUTE: u16 = 26;
 const NLM_F_DUMP: u16 = 0x0300;
 const NLMSG_DONE: u16 = 3;
@@ -1276,6 +1339,38 @@ mod new_address_tests {
         assert_ne!(flags & NLM_F_CREATE, 0, "must create");
         assert_eq!(flags & NLM_F_REPLACE, 0, "must never replace");
         assert_ne!(flags & NLM_F_ACK, 0, "every request must be acknowledged");
+    }
+
+    /// Removal must never carry `CREATE`/`REPLACE`/`EXCL`: those are
+    /// creation flags, and the kernel would read the request as something
+    /// other than a plain delete.
+    #[test]
+    fn removing_an_address_is_a_plain_acknowledged_delete() {
+        let msg = del_address_message(5, IpAddr::V4(Ipv4Addr::new(10, 16, 0, 7)), 16, 4);
+        assert_eq!(u16_at(&msg, 4), RTM_DELADDR);
+        assert_eq!(u16_at(&msg, 6), NLM_F_REQUEST | NLM_F_ACK);
+        assert_eq!(u32_at(&msg, 8), 5);
+        let ifa = NLMSG_HDR_LEN;
+        assert_eq!(msg[ifa], AF_INET_U8);
+        assert_eq!(
+            msg[ifa + 1],
+            16,
+            "the prefix length the address was added with"
+        );
+        assert_eq!(u32_at(&msg, ifa + 4), 4, "ifa_index");
+        let a1 = ifa + IFADDRMSG_LEN;
+        assert_eq!(u16_at(&msg, a1 + 2), IFA_LOCAL);
+        assert_eq!(&msg[a1 + 4..a1 + 8], &[10, 16, 0, 7]);
+    }
+
+    #[test]
+    fn an_already_removed_address_is_not_a_failure() {
+        assert!(is_absent_address(&io::Error::from_raw_os_error(
+            libc::EADDRNOTAVAIL
+        )));
+        assert!(!is_absent_address(&io::Error::from_raw_os_error(
+            libc::EPERM
+        )));
     }
 
     #[test]

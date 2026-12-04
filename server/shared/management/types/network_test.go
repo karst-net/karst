@@ -338,3 +338,39 @@ func TestAllocateRandomPeerIPv6_NonByteBoundary(t *testing.T) {
 		assert.Equal(t, prefixBytes[7]&0xf0, b[7]&0xf0, "partial byte network bits should be preserved for /60")
 	}
 }
+
+func TestCheckOverlayIPv4Range(t *testing.T) {
+	restore := OverlayIPv4Allowed()
+	t.Cleanup(func() { SetOverlayIPv4Allowed(restore) })
+
+	t.Run("the default allows ranges inside CGNAT and nothing else", func(t *testing.T) {
+		SetOverlayIPv4Allowed(restore)
+		assert.NoError(t, CheckOverlayIPv4Range(netip.MustParsePrefix("100.73.0.0/16")))
+		assert.NoError(t, CheckOverlayIPv4Range(netip.MustParsePrefix("100.64.0.0/10")))
+		assert.Error(t, CheckOverlayIPv4Range(netip.MustParsePrefix("10.16.0.0/16")))
+		assert.Error(t, CheckOverlayIPv4Range(netip.MustParsePrefix("100.0.0.0/8")), "wider than every allowed range")
+		assert.Error(t, CheckOverlayIPv4Range(netip.MustParsePrefix("8.8.0.0/16")), "public space")
+		assert.Error(t, CheckOverlayIPv4Range(netip.MustParsePrefix("fd00::/64")))
+	})
+
+	t.Run("a configured list is checked by containment, not by /16", func(t *testing.T) {
+		allowed, err := ParseIPv4CIDRList("10.16.0.0/12, 172.29.0.0/16")
+		require.NoError(t, err)
+		SetOverlayIPv4Allowed(allowed)
+		assert.NoError(t, CheckOverlayIPv4Range(netip.MustParsePrefix("10.16.0.0/14")))
+		assert.NoError(t, CheckOverlayIPv4Range(netip.MustParsePrefix("10.31.255.0/24")))
+		assert.NoError(t, CheckOverlayIPv4Range(netip.MustParsePrefix("172.29.4.0/24")))
+		assert.Error(t, CheckOverlayIPv4Range(netip.MustParsePrefix("10.32.0.0/16")))
+		assert.Error(t, CheckOverlayIPv4Range(netip.MustParsePrefix("100.73.0.0/16")))
+	})
+}
+
+func TestParseIPv4CIDRList(t *testing.T) {
+	got, err := ParseIPv4CIDRList(" 10.16.0.0/12,,100.64.0.0/10 ")
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.16.0.0/12"), netip.MustParsePrefix("100.64.0.0/10")}, got)
+	for _, raw := range []string{"", "10.16.0.1/12", "fd00::/8", "nope"} {
+		_, err := ParseIPv4CIDRList(raw)
+		assert.Error(t, err, raw)
+	}
+}

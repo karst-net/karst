@@ -3117,6 +3117,30 @@ type NodeUpdate struct {
 	Tags      *[]string  `json:"tags,omitempty"`
 }
 
+// OverlayNetwork defines model for OverlayNetwork.
+type OverlayNetwork struct {
+	// AllowedRanges IPv4 ranges a new overlay network must lie inside, in CIDR form.
+	AllowedRanges []string `json:"allowed_ranges"`
+
+	// Ipv4Network The account's IPv4 overlay network in CIDR form, e.g. 100.73.0.0/16.
+	Ipv4Network string `json:"ipv4_network"`
+
+	// NarrowestPrefixLength The longest prefix length the server accepts.
+	NarrowestPrefixLength int `json:"narrowest_prefix_length"`
+
+	// PeerCount Devices currently holding an address in this network; each is re-addressed if it moves.
+	PeerCount int `json:"peer_count"`
+
+	// WidestPrefixLength The shortest prefix length any allowed range permits.
+	WidestPrefixLength int `json:"widest_prefix_length"`
+}
+
+// OverlayNetworkRequest defines model for OverlayNetworkRequest.
+type OverlayNetworkRequest struct {
+	// Ipv4Network The new IPv4 overlay network in CIDR form, with no host bits set.
+	Ipv4Network string `json:"ipv4_network"`
+}
+
 // Page defines model for Page.
 type Page struct {
 	NextCursor *string `json:"next_cursor"`
@@ -3905,6 +3929,9 @@ type RenameMyDeviceJSONRequestBody = DeviceRename
 
 // UpdateNodeJSONRequestBody defines body for UpdateNode for application/json ContentType.
 type UpdateNodeJSONRequestBody = NodeUpdate
+
+// SetOverlayNetworkJSONRequestBody defines body for SetOverlayNetwork for application/json ContentType.
+type SetOverlayNetworkJSONRequestBody = OverlayNetworkRequest
 
 // WritePolicyJSONRequestBody defines body for WritePolicy for application/json ContentType.
 type WritePolicyJSONRequestBody = PolicyWrite
