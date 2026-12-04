@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the Karst contributors.
+#
+# One aven -- karstd as an exit or subnet node -- as an ECS service on EC2
+# capacity, for exactly one aven allocation (ADR-0071, issue #592).
+# Launched and torn down only by server/management/internals/karst/
+# infraprovision/cloudformationdriver, which embeds this template (minus
+# comments) as its avenTemplate constant; keep the two in step by hand, as
+# estavelle-instance.yaml already is. Never run this by hand.
+#
+# Why EC2 capacity and never Fargate: an aven owns a TUN device and
+# rewrites routes and nftables rules, so it needs CAP_NET_ADMIN,
+# /dev/net/tun and IP forwarding. Fargate grants none of them. The
+# connection's launch defaults must therefore name an EC2 capacity provider
+# (estavelle-launch-defaults.yaml with ComputeType=ec2); the driver refuses an
+# aven allocation on a Fargate-only connection up front.
+#
+# Bridge networking, as estavelle-instance.yaml's EC2 path uses: the task's
+# own network namespace takes the forwarding sysctls (SystemControls is not
+# supported in host mode), karstd's masquerade rule applies to that
+# namespace's eth0, and Docker's own NAT carries the result out of the
+# instance. WireGuard's UDP 51820 is published on the host so peers can
+# reach the aven directly; the launch-defaults security group opens it.
+#
+# Enrollment is in-binary, as for the estavelle: karstd sees
+# KARST_INVITATION on first start, enrolls with that single-use aven-enroll
+# key (server.MintAvenEnrollKey), and writes its configuration and keys to
+# /data/karst on the task's volume. That volume is a Docker volume scoped
+# "shared", so an ECS restart of the task on the same instance comes back
+# already enrolled instead of presenting the spent invitation again. A task
+# rescheduled onto a different instance cannot, and stays down until the
+# allocation is replaced; the volume left on the old instance holds only a
+# revoked peer's keys once the allocation is torn down.
+
+AWSTemplateFormatVersion: "2010-09-09"
+
+Description: >
+  One aven (karstd exit/subnet node) ECS service on EC2 capacity for one
+  aven allocation -- driven only by cloudformationdriver, never deployed by
+  hand.
+
+Parameters:
+  ClusterArn:
+    Type: String
+  ExecutionRoleArn:
+    Type: String
+  Cpu:
+    Type: String
+  Memory:
+    Type: String
+  LogGroup:
+    Type: String
+  Image:
+    Type: String
+    Description: ghcr.io/karst-net/karstd:<release tag>, the allocation's own image.
+  PoolId:
+    Type: String
+    Description: The aven allocation's id -- the karst:pool tag value.
+  Invitation:
+    Type: String
+    NoEcho: true
+    Description: >
+      karst-invite-v1 invitation around a single-use, minutes-scoped
+      aven-enroll key. NoEcho keeps it out of DescribeStacks; the task
+      definition's environment still holds it, so anyone who can read task
+      definitions in this account can see a key that is spent within
+      minutes of launch.
+  PullCredentialsSecretArn:
+    Type: String
+    Default: ""
+  Ec2CapacityProviderName:
+    Type: String
+
+Conditions:
+  HasPullCredentials: !Not [!Equals [!Ref PullCredentialsSecretArn, ""]]
+
+Resources:
+  AvenTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      # karst-aven-*, matching estavelle-launch-defaults.yaml's
+      # AllocatorPolicy and cloudformationdriver's avenStackNamePrefix.
+      Family: !Sub "karst-aven-${PoolId}"
+      RequiresCompatibilities: [EC2]
+      NetworkMode: bridge
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      ExecutionRoleArn: !Ref ExecutionRoleArn
+      # Named per allocation: a "shared" Docker volume outlives the task on
+      # its host, so a fixed name would hand a later aven landing on the
+      # same instance a torn-down aven's identity.
+      Volumes:
+        - Name: !Sub "karst-aven-${PoolId}"
+          DockerVolumeConfiguration:
+            Scope: shared
+            Autoprovision: true
+            Driver: local
+      ContainerDefinitions:
+        - Name: karstd
+          Image: !Ref Image
+          Essential: true
+          # Configuration and keys on the one persistent volume, in a
+          # directory karstd creates itself (mode 0700): enrollment refuses a
+          # directory others can write.
+          Command: ["--config", "/data/karst/karstd.toml"]
+          RepositoryCredentials: !If
+            - HasPullCredentials
+            - CredentialsParameter: !Ref PullCredentialsSecretArn
+            - !Ref "AWS::NoValue"
+          PortMappings:
+            - ContainerPort: 51820
+              HostPort: 51820
+              Protocol: udp
+          LinuxParameters:
+            Capabilities:
+              Add: [NET_ADMIN]
+            Devices:
+              - HostPath: /dev/net/tun
+                ContainerPath: /dev/net/tun
+                Permissions: [read, write]
+          SystemControls:
+            - Namespace: net.ipv4.ip_forward
+              Value: "1"
+            - Namespace: net.ipv6.conf.all.forwarding
+              Value: "1"
+          MountPoints:
+            - SourceVolume: !Sub "karst-aven-${PoolId}"
+              ContainerPath: /data
+          Environment:
+            - Name: KARST_INVITATION
+              Value: !Ref Invitation
+            - Name: KARST_STATE_DIR
+              Value: /data/karst
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: aven
+
+  AvenService:
+    Type: AWS::ECS::Service
+    Properties:
+      # Named after the stack so cloudformationdriver's describeService
+      # finds it by name, as for the estavelle.
+      ServiceName: !Ref "AWS::StackName"
+      Cluster: !Ref ClusterArn
+      TaskDefinition: !Ref AvenTaskDefinition
+      DesiredCount: 1
+      CapacityProviderStrategy:
+        - CapacityProvider: !Ref Ec2CapacityProviderName
+          Weight: 1
+      EnableECSManagedTags: true
+      PropagateTags: SERVICE
+      Tags:
+        - Key: "karst:pool"
+          Value: !Ref PoolId
+
+Outputs:
+  ServiceArn:
+    Value: !Ref AvenService

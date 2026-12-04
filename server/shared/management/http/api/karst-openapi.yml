@@ -705,6 +705,58 @@ paths:
       responses:
         '200': {description: Updated mode configuration, content: {application/json: {schema: {$ref: '#/components/schemas/EstavelleService'}}}}
         default: {$ref: '#/components/responses/Error'}
+  /aven-allocations:
+    get:
+      operationId: listAvenAllocations
+      tags: [estavelles]
+      description: ADR-0071 aven (exit/subnet node) allocation records, in every lifecycle state.
+      responses:
+        '200': {description: Aven allocations, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/AvenAllocation'}}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createAvenAllocation
+      tags: [estavelles]
+      description: Persist the request as requested, with no provider call inside the transaction. Control's in-process worker launches karstd on the connection, binds the node it enrolls, and offers its routes.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AvenAllocationRequest'}}}}
+      responses:
+        '201': {description: Allocation requested, content: {application/json: {schema: {$ref: '#/components/schemas/AvenAllocation'}}}}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
+  /aven-allocations/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: revision, in: query, required: true, schema: {type: integer, minimum: 0}}
+    delete:
+      operationId: deleteAvenAllocation
+      tags: [estavelles]
+      description: Remove the row outright. Only legal while requested (nothing created yet) or once deprovisioned; anything else goes through /deprovision first.
+      responses:
+        '204': {description: Allocation removed}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
+  /aven-allocations/{id}/deprovision:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      operationId: deprovisionAvenAllocation
+      tags: [estavelles]
+      description: Move a ready or failed allocation into revoking. The worker withdraws its routes, deletes its enroll key and peer, then destroys the instance and its group.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, acknowledge_deprovision]
+              properties:
+                revision: {type: integer, minimum: 0}
+                acknowledge_deprovision: {type: boolean, enum: [true]}
+      responses:
+        '200': {description: Deprovision requested, content: {application/json: {schema: {$ref: '#/components/schemas/AvenAllocation'}}}}
+        '409': {description: Allocation revision changed.}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
   /estavelle-allocations:
     get:
       operationId: listEstavelleAllocations
@@ -1998,6 +2050,7 @@ components:
         server_kem_pin: {type: string, description: Hex ML-KEM-1024 public key}
         server_verify_pin: {type: string, description: Hex ML-DSA-87 verification key}
         control_minimum_version: {type: integer, enum: [1]}
+        relay_ca: {type: string, description: 'PEM trust anchor for a self-signed estavelle (KARST_ENROLLMENT_RELAY_CA_FILE), to carry in invitations as relay_ca. Absent when the estavelle has a publicly trusted certificate.'}
     DeviceEnrollment:
       type: object
       required: [key, expires_at]
@@ -2161,6 +2214,44 @@ components:
           required: [ponor_present]
           properties:
             ponor_present: {type: boolean, description: Referenced Ponor registry entry exists in this account; not a health result.}
+    AvenAllocationRequest:
+      type: object
+      required: [name, infra_connection_id, location, permitted_groups, image]
+      additionalProperties: false
+      description: At least one of exit_v4, exit_v6 or subnets.
+      properties:
+        name: {type: string, minLength: 1, maxLength: 64}
+        infra_connection_id: {type: string, minLength: 1, description: Existing account-local infrastructure connection ID.}
+        location: {type: string, minLength: 1, description: Region/zone/namespace code from that connection's own discovery; must be an authorized location.}
+        exit_v4: {type: boolean, default: false, description: Offer 0.0.0.0/0 (an internet exit). Clients still opt in locally.}
+        exit_v6: {type: boolean, default: false, description: Offer ::/0.}
+        subnets: {type: array, maxItems: 16, items: {type: string}, description: Specific CIDRs reachable through the aven. Default routes are refused here; use exit_v4/exit_v6.}
+        permitted_groups: {type: array, minItems: 1, items: {type: string}, description: Group IDs the routes are offered to.}
+        image: {type: string, minLength: 1, description: 'ghcr.io/karst-net/karstd:<tag> to launch.'}
+    AvenAllocation:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string, readOnly: true}
+        name: {type: string}
+        infra_connection_id: {type: string}
+        location: {type: string}
+        exit_v4: {type: boolean}
+        exit_v6: {type: boolean}
+        subnets: {type: array, items: {type: string}}
+        permitted_groups: {type: array, items: {type: string}}
+        image: {type: string}
+        state: {type: string, readOnly: true, enum: [requested, provisioning, routing, ready, revoking, deprovisioning, deprovisioned, failed], description: 'provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created.'}
+        failed_step: {type: string, readOnly: true, enum: [requested, provisioning, routing, revoking, deprovisioning], description: Only meaningful while state is failed.}
+        failure_reason: {type: string, readOnly: true}
+        group_id: {type: string, readOnly: true, description: The aven's system-managed group -- its routes' peer group and its enroll key's only auto-group.}
+        enroll_key_id: {type: string, readOnly: true, description: The single-use aven-enroll setup key minted for the instance.}
+        instance_id: {type: string, readOnly: true, description: The driver-reported instance (stack, pod or dispatched job).}
+        peer_id: {type: string, readOnly: true, description: The peer the instance enrolled as, once bound.}
+        route_ids: {type: array, readOnly: true, items: {type: string}, description: The routes the aven offers, once ready.}
+        revision: {type: integer, minimum: 0, readOnly: true}
+        created_at: {type: string, format: date-time, readOnly: true}
+        updated_at: {type: string, format: date-time, readOnly: true}
     EstavelleAllocation:
       type: object
       required: [name, infra_connection_id, location, permitted_groups]
@@ -2434,6 +2525,7 @@ components:
         launch_ec2_capacity_provider: {type: string, description: Required when launch_compute_type is ec2, meaningless (and left empty) for the default, fargate, path.}
         launch_nomad_job_id: {type: string, description: 'ADR-0067. The Nomad launch shape an ADR-0063 relay allocation actuates against -- meaningful only for a read-write Nomad connection, set via PUT .../nomad-launch-defaults.'}
         launch_nomad_datacenter: {type: string}
+        launch_nomad_aven_job_id: {type: string, description: ADR-0071. The parameterized job aven allocations dispatch on this connection.}
         launch_kubernetes_namespace: {type: string, description: 'ADR-0067. The Kubernetes launch shape an ADR-0063 relay allocation actuates against -- meaningful only for a read-write Kubernetes connection, set via PUT .../kubernetes-launch-defaults.'}
         launch_kubernetes_image: {type: string}
         launch_kubernetes_cpu: {type: string}
@@ -2477,6 +2569,7 @@ components:
       properties:
         job_id: {type: string}
         datacenter: {type: string}
+        aven_job_id: {type: string, description: 'ADR-0071. A second parameterized job aven allocations dispatch -- ghcr.io/karst-net/karstd with NET_ADMIN and /dev/net/tun, reading NOMAD_META_invitation and NOMAD_META_image. Empty means this connection launches no avens.'}
     InfrastructureConnectionKubernetesLaunchDefaults:
       type: object
       additionalProperties: false

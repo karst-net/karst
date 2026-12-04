@@ -41,6 +41,9 @@ services:
       # first start to avoid other CGNAT-range VPNs — see ../docker-compose.yml.
       KARST_OVERLAY_IPV4_POOL: ${KARST_OVERLAY_IPV4_POOL:-}
       KARST_OVERLAY_IPV4_ALLOWED: ${KARST_OVERLAY_IPV4_ALLOWED:-}
+      # bootstrap.sh's self-signed estavelle certificate, handed out as relay_ca
+      # in invitations so enrolled nodes trust it for the relay hop (#592).
+      KARST_ENROLLMENT_RELAY_CA_FILE: /var/lib/karst/tls/estavelle.crt
     volumes:
       - ../state:/var/lib/karst
       - ../state/netbird:/var/lib/netbird

@@ -229,6 +229,134 @@ Outputs:
     Value: !Ref EstavelleService
 `
 
+// avenStackNamePrefix names an aven allocation's stack (ADR-0071) --
+// distinct from stackNamePrefix so an estavelle and an aven allocation can
+// never resolve to each other's stack, and matched by
+// estavelle-launch-defaults.yaml's AllocatorPolicy.
+const avenStackNamePrefix = "karst-aven-"
+
+// avenTemplate is deploy/aws/scaler/aven-instance.yaml without its comments
+// -- see that file for why an aven runs on EC2 capacity in bridge mode with
+// NET_ADMIN, /dev/net/tun and the forwarding sysctls.
+const avenTemplate = `AWSTemplateFormatVersion: "2010-09-09"
+
+Description: >
+  One aven (karstd exit/subnet node) ECS service on EC2 capacity for one
+  aven allocation -- driven only by cloudformationdriver, never deployed by
+  hand.
+
+Parameters:
+  ClusterArn:
+    Type: String
+  ExecutionRoleArn:
+    Type: String
+  Cpu:
+    Type: String
+  Memory:
+    Type: String
+  LogGroup:
+    Type: String
+  Image:
+    Type: String
+    Description: ghcr.io/karst-net/karstd:<release tag>, the allocation's own image.
+  PoolId:
+    Type: String
+    Description: The aven allocation's id -- the karst:pool tag value.
+  Invitation:
+    Type: String
+    NoEcho: true
+    Description: >
+      karst-invite-v1 invitation around a single-use, minutes-scoped
+      aven-enroll key. NoEcho keeps it out of DescribeStacks; the task
+      definition's environment still holds it, so anyone who can read task
+      definitions in this account can see a key that is spent within
+      minutes of launch.
+  PullCredentialsSecretArn:
+    Type: String
+    Default: ""
+  Ec2CapacityProviderName:
+    Type: String
+
+Conditions:
+  HasPullCredentials: !Not [!Equals [!Ref PullCredentialsSecretArn, ""]]
+
+Resources:
+  AvenTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub "karst-aven-${PoolId}"
+      RequiresCompatibilities: [EC2]
+      NetworkMode: bridge
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      ExecutionRoleArn: !Ref ExecutionRoleArn
+      Volumes:
+        - Name: !Sub "karst-aven-${PoolId}"
+          DockerVolumeConfiguration:
+            Scope: shared
+            Autoprovision: true
+            Driver: local
+      ContainerDefinitions:
+        - Name: karstd
+          Image: !Ref Image
+          Essential: true
+          Command: ["--config", "/data/karst/karstd.toml"]
+          RepositoryCredentials: !If
+            - HasPullCredentials
+            - CredentialsParameter: !Ref PullCredentialsSecretArn
+            - !Ref "AWS::NoValue"
+          PortMappings:
+            - ContainerPort: 51820
+              HostPort: 51820
+              Protocol: udp
+          LinuxParameters:
+            Capabilities:
+              Add: [NET_ADMIN]
+            Devices:
+              - HostPath: /dev/net/tun
+                ContainerPath: /dev/net/tun
+                Permissions: [read, write]
+          SystemControls:
+            - Namespace: net.ipv4.ip_forward
+              Value: "1"
+            - Namespace: net.ipv6.conf.all.forwarding
+              Value: "1"
+          MountPoints:
+            - SourceVolume: !Sub "karst-aven-${PoolId}"
+              ContainerPath: /data
+          Environment:
+            - Name: KARST_INVITATION
+              Value: !Ref Invitation
+            - Name: KARST_STATE_DIR
+              Value: /data/karst
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: aven
+
+  AvenService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: !Ref "AWS::StackName"
+      Cluster: !Ref ClusterArn
+      TaskDefinition: !Ref AvenTaskDefinition
+      DesiredCount: 1
+      CapacityProviderStrategy:
+        - CapacityProvider: !Ref Ec2CapacityProviderName
+          Weight: 1
+      EnableECSManagedTags: true
+      PropagateTags: SERVICE
+      Tags:
+        - Key: "karst:pool"
+          Value: !Ref PoolId
+
+Outputs:
+  ServiceArn:
+    Value: !Ref AvenService
+`
+
 // LaunchDefaults is the AWS launch shape this driver actuates every Create
 // against; infraconnections converts its own Account fields into this
 // directly -- every AWS connection's launch defaults, unconditionally.
@@ -407,6 +535,9 @@ func (d *Driver) resolveInstance(ctx context.Context, stackName string) (service
 // is accepted; it does not wait for CREATE_COMPLETE -- TLSServerName's own
 // "" retry convention is what the caller already polls for that.
 func (d *Driver) Create(ctx context.Context, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
+	if req.Workload == infraprovision.WorkloadAven {
+		return d.createAven(ctx, allocationID, req)
+	}
 	stackName := stackNameFor(allocationID)
 	stack, err := describeStack(ctx, d.cfn, stackName)
 	if err != nil && !errors.Is(err, errStackNotFound) {
@@ -448,6 +579,55 @@ func (d *Driver) Create(ctx context.Context, allocationID string, req infraprovi
 			{ParameterKey: aws.String("ControlApiCaPem"), ParameterValue: aws.String(req.ControlAPICACertPEM)},
 			{ParameterKey: aws.String("PullCredentialsSecretArn"), ParameterValue: aws.String(d.defaults.PullCredentialsSecretARN)},
 			{ParameterKey: aws.String("ComputeType"), ParameterValue: aws.String(d.defaults.computeType())},
+			{ParameterKey: aws.String("Ec2CapacityProviderName"), ParameterValue: aws.String(d.defaults.Ec2CapacityProviderName)},
+		},
+		Tags: []cftypes.Tag{{Key: aws.String(poolTagKey), Value: aws.String(allocationID)}},
+	})
+	if err != nil {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("create stack: %s", err)}
+	}
+	return infraprovision.Instance{ID: stackName}, nil
+}
+
+// createAven launches avenTemplate for an aven allocation (ADR-0071), with
+// Create's own look-before-create crash safety. Refused on a connection with
+// no EC2 capacity provider: Fargate cannot give a task NET_ADMIN or
+// /dev/net/tun, so a stack there would create cleanly and its task would
+// never run an aven.
+func (d *Driver) createAven(ctx context.Context, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
+	if d.defaults.computeType() != "ec2" || d.defaults.Ec2CapacityProviderName == "" {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs EC2 capacity (NET_ADMIN, /dev/net/tun), which Fargate cannot provide -- deploy estavelle-launch-defaults.yaml with ComputeType=ec2 and set compute_type=ec2 and ec2_capacity_provider in this connection's launch defaults"}
+	}
+	if req.Image == "" {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs an image (ghcr.io/karst-net/karstd:<tag>)"}
+	}
+	if req.Invitation == "" {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs an invitation"}
+	}
+	stackName := avenStackNamePrefix + allocationID
+	stack, err := describeStack(ctx, d.cfn, stackName)
+	if err != nil && !errors.Is(err, errStackNotFound) {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}
+	}
+	if err == nil {
+		if isFailedStatus(stack.StackStatus) {
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s is %s", stackName, stack.StackStatus)}
+		}
+		return infraprovision.Instance{ID: stackName}, nil
+	}
+	_, err = d.cfn.CreateStack(ctx, &cloudformation.CreateStackInput{
+		StackName:    aws.String(stackName),
+		TemplateBody: aws.String(avenTemplate),
+		Parameters: []cftypes.Parameter{
+			{ParameterKey: aws.String("ClusterArn"), ParameterValue: aws.String(d.defaults.ClusterARN)},
+			{ParameterKey: aws.String("ExecutionRoleArn"), ParameterValue: aws.String(d.defaults.ExecutionRoleARN)},
+			{ParameterKey: aws.String("Cpu"), ParameterValue: aws.String(d.defaults.CPU)},
+			{ParameterKey: aws.String("Memory"), ParameterValue: aws.String(d.defaults.Memory)},
+			{ParameterKey: aws.String("LogGroup"), ParameterValue: aws.String(d.defaults.LogGroup)},
+			{ParameterKey: aws.String("Image"), ParameterValue: aws.String(req.Image)},
+			{ParameterKey: aws.String("PoolId"), ParameterValue: aws.String(allocationID)},
+			{ParameterKey: aws.String("Invitation"), ParameterValue: aws.String(req.Invitation)},
+			{ParameterKey: aws.String("PullCredentialsSecretArn"), ParameterValue: aws.String(d.defaults.PullCredentialsSecretARN)},
 			{ParameterKey: aws.String("Ec2CapacityProviderName"), ParameterValue: aws.String(d.defaults.Ec2CapacityProviderName)},
 		},
 		Tags: []cftypes.Tag{{Key: aws.String(poolTagKey), Value: aws.String(allocationID)}},

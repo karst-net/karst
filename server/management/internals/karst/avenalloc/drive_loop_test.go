@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright the Karst contributors.
+
+package avenalloc
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/netbirdio/netbird/management/internals/karst/infraprovision"
+	"github.com/netbirdio/netbird/management/server/activity"
+	nbpeer "github.com/netbirdio/netbird/management/server/peer"
+	"github.com/netbirdio/netbird/management/server/types"
+	"github.com/netbirdio/netbird/route"
+	"github.com/netbirdio/netbird/shared/management/domain"
+	"github.com/netbirdio/netbird/shared/management/status"
+)
+
+// fakeAccounts is an in-memory account manager: groups with members, peers,
+// routes and aven keys, enough to watch the worker create and remove each.
+type fakeAccounts struct {
+	groups      map[string]*types.Group
+	peers       map[string]*nbpeer.Peer
+	routes      map[route.ID]*route.Route
+	keys        map[string]string // key id -> group id
+	nextID      int
+	mintErr     error
+	createdRtes []*route.Route
+	initiators  map[string]bool
+}
+
+func newFakeAccounts() *fakeAccounts {
+	return &fakeAccounts{groups: map[string]*types.Group{}, peers: map[string]*nbpeer.Peer{}, routes: map[route.ID]*route.Route{}, keys: map[string]string{}, initiators: map[string]bool{}}
+}
+
+func (f *fakeAccounts) id(prefix string) string {
+	f.nextID++
+	return fmt.Sprintf("%s%d", prefix, f.nextID)
+}
+
+func (f *fakeAccounts) seen(userID string) { f.initiators[userID] = true }
+
+func (f *fakeAccounts) GetGroup(_ context.Context, _, groupID, userID string) (*types.Group, error) {
+	f.seen(userID)
+	g, ok := f.groups[groupID]
+	if !ok {
+		return nil, status.Errorf(status.NotFound, "group not found")
+	}
+	return g, nil
+}
+
+func (f *fakeAccounts) CreateGroup(_ context.Context, _, userID string, g *types.Group) error {
+	f.seen(userID)
+	f.groups[g.ID] = g
+	return nil
+}
+
+func (f *fakeAccounts) DeleteGroup(_ context.Context, _, userID, groupID string) error {
+	f.seen(userID)
+	if _, ok := f.groups[groupID]; !ok {
+		return status.Errorf(status.NotFound, "group not found")
+	}
+	for _, r := range f.routes {
+		for _, g := range r.PeerGroups {
+			if g == groupID {
+				return errors.New("group is linked to a route")
+			}
+		}
+	}
+	delete(f.groups, groupID)
+	return nil
+}
+
+func (f *fakeAccounts) GetPeer(_ context.Context, _, peerID, userID string) (*nbpeer.Peer, error) {
+	f.seen(userID)
+	p, ok := f.peers[peerID]
+	if !ok {
+		return nil, status.Errorf(status.NotFound, "peer not found")
+	}
+	return p, nil
+}
+
+func (f *fakeAccounts) DeletePeer(_ context.Context, _, peerID, userID string) error {
+	f.seen(userID)
+	if _, ok := f.peers[peerID]; !ok {
+		return status.Errorf(status.NotFound, "peer not found")
+	}
+	delete(f.peers, peerID)
+	for _, g := range f.groups {
+		kept := g.Peers[:0]
+		for _, id := range g.Peers {
+			if id != peerID {
+				kept = append(kept, id)
+			}
+		}
+		g.Peers = kept
+	}
+	return nil
+}
+
+func (f *fakeAccounts) ListRoutes(_ context.Context, _, userID string) ([]*route.Route, error) {
+	f.seen(userID)
+	var out []*route.Route
+	for _, r := range f.routes {
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (f *fakeAccounts) CreateRoute(_ context.Context, _ string, prefix netip.Prefix, networkType route.NetworkType, _ domain.List, peerID string, peerGroupIDs []string, description string, netID route.NetID, masquerade bool, metric int, groups, acgs []string, enabled bool, userID string, keepRoute bool, skipAutoApply bool, _ string, _ string) (*route.Route, error) {
+	f.seen(userID)
+	r := &route.Route{ID: route.ID(f.id("route-")), Network: prefix, NetworkType: networkType, Peer: peerID, PeerGroups: peerGroupIDs, Description: description, NetID: netID, Masquerade: masquerade, Metric: metric, Groups: groups, AccessControlGroups: acgs, Enabled: enabled, KeepRoute: keepRoute, SkipAutoApply: skipAutoApply}
+	f.routes[r.ID] = r
+	f.createdRtes = append(f.createdRtes, r)
+	return r, nil
+}
+
+func (f *fakeAccounts) DeleteRoute(_ context.Context, _ string, routeID route.ID, userID string) error {
+	f.seen(userID)
+	if _, ok := f.routes[routeID]; !ok {
+		return status.Errorf(status.NotFound, "route not found")
+	}
+	delete(f.routes, routeID)
+	return nil
+}
+
+func (f *fakeAccounts) MintAvenEnrollKey(_ context.Context, _, _, groupID string, _ time.Duration) (string, string, error) {
+	if f.mintErr != nil {
+		return "", "", f.mintErr
+	}
+	if _, ok := f.groups[groupID]; !ok {
+		return "", "", errors.New("group must exist before its key")
+	}
+	id := f.id("key-")
+	f.keys[id] = groupID
+	return "SECRET-" + id, id, nil
+}
+
+func (f *fakeAccounts) DeleteAvenEnrollKey(_ context.Context, _, keyID string) error {
+	delete(f.keys, keyID)
+	return nil
+}
+
+// enroll simulates the launched node redeeming its key: one Linux peer joins
+// the allocation's group.
+func (f *fakeAccounts) enroll(groupID string) string {
+	id := f.id("peer-")
+	f.peers[id] = &nbpeer.Peer{ID: id, Meta: nbpeer.PeerSystemMeta{GoOS: "linux"}, CreatedAt: time.Now().UTC()}
+	f.groups[groupID].Peers = append(f.groups[groupID].Peers, id)
+	return id
+}
+
+type fakeDriver struct {
+	createErr  error
+	nameErr    error
+	requests   []infraprovision.CreateRequest
+	drained    []string
+	destroyed  []string
+	instanceID string
+}
+
+func (d *fakeDriver) Create(_ context.Context, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
+	d.requests = append(d.requests, req)
+	if d.createErr != nil {
+		return infraprovision.Instance{}, d.createErr
+	}
+	d.instanceID = "karst-aven-" + allocationID
+	return infraprovision.Instance{ID: d.instanceID}, nil
+}
+
+func (d *fakeDriver) TLSServerName(context.Context, string) (string, error) { return "", d.nameErr }
+
+func (d *fakeDriver) Drain(_ context.Context, id string) error {
+	d.drained = append(d.drained, id)
+	return nil
+}
+
+func (d *fakeDriver) Destroy(_ context.Context, id string) (string, error) {
+	d.destroyed = append(d.destroyed, id)
+	return "", nil
+}
+
+type fakeConnections struct{ driver infraprovision.Driver }
+
+func (c fakeConnections) ActuationDriver(context.Context, string) (infraprovision.Driver, error) {
+	return c.driver, nil
+}
+
+func testDeps(accounts *fakeAccounts, driver *fakeDriver) Deps {
+	return Deps{
+		InfraConnections: fakeConnections{driver: driver},
+		Accounts:         accounts,
+		ControlAPIBase:   "https://control.example:33073/api",
+		ServerKEMPin:     []byte{0xaa, 0xbb},
+		ServerVerifyPin:  []byte{0xcc},
+		RelayCAPEM:       "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n",
+	}
+}
+
+func current(t *testing.T, e env, id string) Allocation {
+	t.Helper()
+	a, err := e.store.Get(scoped(), id)
+	require.NoError(t, err)
+	return *a
+}
+
+func tick(t *testing.T, e env, deps Deps) {
+	t.Helper()
+	require.NoError(t, Tick(context.Background(), e.store, deps))
+}
+
+func decodeInvitation(t *testing.T, invitation string) map[string]any {
+	t.Helper()
+	encoded, ok := strings.CutPrefix(invitation, "karst-invite-v1:")
+	require.True(t, ok, "invitation has the karst-invite-v1 prefix")
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	require.NoError(t, err)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(raw, &payload))
+	return payload
+}
+
+// The whole lifecycle the issue's exit criteria describe: create, enroll,
+// offer routes; then destroy, leaving no group, key, peer, route or instance.
+func TestLifecycle_ExitAndSubnetAvenComesUpAndTearsDownCleanly(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	draft := e.draft()
+	draft.Subnets = []string{"10.20.0.0/16"}
+	created, err := e.store.Create(scoped(), draft)
+	require.NoError(t, err)
+
+	tick(t, e, deps)
+	a := current(t, e, created.ID)
+	require.Equal(t, StateProvisioning, a.State, a.FailureReason)
+	require.Contains(t, accounts.groups, a.GroupID, "the aven's group exists")
+	require.Equal(t, map[string]string{a.EnrollKeyID: a.GroupID}, accounts.keys, "one key, bound to that group")
+	require.Equal(t, driver.instanceID, a.InstanceID)
+	require.Len(t, driver.requests, 1)
+	req := driver.requests[0]
+	require.Equal(t, infraprovision.WorkloadAven, req.Workload)
+	require.Equal(t, draft.Image, req.Image)
+	payload := decodeInvitation(t, req.Invitation)
+	require.Equal(t, "https://control.example:33073", payload["server"])
+	require.Equal(t, "aabb", payload["server_kem_pin"])
+	require.Equal(t, "SECRET-"+a.EnrollKeyID, payload["setup_key"])
+	require.Equal(t, deps.RelayCAPEM, payload["relay_ca"])
+
+	tick(t, e, deps)
+	require.Equal(t, StateProvisioning, current(t, e, created.ID).State, "nothing enrolled yet: keep waiting")
+
+	peerID := accounts.enroll(a.GroupID)
+	tick(t, e, deps)
+	a = current(t, e, created.ID)
+	require.Equal(t, StateRouting, a.State, a.FailureReason)
+	require.Equal(t, peerID, a.PeerID)
+
+	tick(t, e, deps)
+	a = current(t, e, created.ID)
+	require.Equal(t, StateReady, a.State, a.FailureReason)
+	require.Len(t, a.RouteIDs, 2)
+	require.Len(t, accounts.createdRtes, 2)
+	byPrefix := map[string]*route.Route{}
+	for _, r := range accounts.createdRtes {
+		byPrefix[r.Network.String()] = r
+		require.Equal(t, []string{a.GroupID}, r.PeerGroups)
+		require.Equal(t, []string{e.groupID}, r.Groups, "offered to the permitted groups")
+		require.Equal(t, []string{e.groupID}, r.AccessControlGroups)
+		require.True(t, r.Masquerade)
+		require.True(t, r.Enabled)
+	}
+	require.True(t, byPrefix["0.0.0.0/0"].SkipAutoApply, "an exit always waits for client consent")
+	require.False(t, byPrefix["10.20.0.0/16"].SkipAutoApply, "a subnet route applies when offered")
+
+	_, err = e.store.RequestDeprovision(scoped(), a.ID, a.Revision)
+	require.NoError(t, err)
+	tick(t, e, deps)
+	a = current(t, e, created.ID)
+	require.Equal(t, StateDeprovisioning, a.State, a.FailureReason)
+	require.Empty(t, accounts.routes, "routes are withdrawn first")
+	require.Empty(t, accounts.keys)
+	require.Empty(t, accounts.peers)
+	require.Empty(t, driver.destroyed, "compute is not touched until the routes and peer are gone")
+
+	tick(t, e, deps)
+	a = current(t, e, created.ID)
+	require.Equal(t, StateDeprovisioned, a.State, a.FailureReason)
+	require.Equal(t, []string{driver.instanceID}, driver.drained)
+	require.Equal(t, []string{driver.instanceID}, driver.destroyed)
+	require.Empty(t, accounts.groups, "nothing left behind")
+	require.Equal(t, map[string]bool{activity.SystemInitiator: true}, accounts.initiators, "every call is system-initiated")
+}
+
+func TestProvision_ALaunchFailureDeletesTheMintedKey(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{createErr: errors.New("an aven needs EC2 capacity")}
+	created, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+
+	tick(t, e, testDeps(accounts, driver))
+	a := current(t, e, created.ID)
+	require.Equal(t, StateFailed, a.State)
+	require.Equal(t, StateRequested, a.FailedStep)
+	require.Contains(t, a.FailureReason, "EC2 capacity")
+	require.Empty(t, accounts.keys, "no live credential outlives a failed launch")
+
+	// Teardown of the failed allocation still removes the group.
+	_, err = e.store.RequestDeprovision(scoped(), a.ID, a.Revision)
+	require.NoError(t, err)
+	tick(t, e, testDeps(accounts, driver))
+	tick(t, e, testDeps(accounts, driver))
+	require.Equal(t, StateDeprovisioned, current(t, e, created.ID).State)
+	require.Empty(t, accounts.groups)
+	require.Empty(t, driver.destroyed, "nothing was launched, so nothing is destroyed")
+}
+
+func TestProvision_FailsClosedWithoutAControlAPIBase(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	deps.ControlAPIBase = ""
+	created, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+
+	tick(t, e, deps)
+	a := current(t, e, created.ID)
+	require.Equal(t, StateFailed, a.State)
+	require.Contains(t, a.FailureReason, "CONTROL_API_BASE")
+	require.Empty(t, driver.requests, "no instance launched without a server to enroll against")
+	require.Empty(t, accounts.keys)
+}
+
+func TestEnroll_FailsFastOnADriverReportedLaunchFailure(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	created, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+	tick(t, e, deps)
+
+	driver.nameErr = errors.New("stack karst-aven-x is ROLLBACK_COMPLETE")
+	tick(t, e, deps)
+	a := current(t, e, created.ID)
+	require.Equal(t, StateFailed, a.State)
+	require.Equal(t, StateProvisioning, a.FailedStep)
+	require.Contains(t, a.FailureReason, "ROLLBACK_COMPLETE")
+}
+
+func TestEnroll_RefusesAGroupWithMoreThanOnePeer(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	created, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+	tick(t, e, deps)
+	a := current(t, e, created.ID)
+
+	accounts.enroll(a.GroupID)
+	accounts.enroll(a.GroupID)
+	tick(t, e, deps)
+	a = current(t, e, created.ID)
+	require.Equal(t, StateFailed, a.State)
+	require.Contains(t, a.FailureReason, "2 peers")
+	require.Empty(t, accounts.createdRtes, "no route is offered through an ambiguous identity")
+
+	// An administrator's own device, added to the group by hand, survives
+	// teardown; the instance's enrollments do not.
+	adminDevice := "laptop"
+	accounts.peers[adminDevice] = &nbpeer.Peer{ID: adminDevice, UserID: "alice", CreatedAt: time.Now().Add(-time.Hour)}
+	accounts.groups[a.GroupID].Peers = append(accounts.groups[a.GroupID].Peers, adminDevice)
+
+	_, err = e.store.RequestDeprovision(scoped(), a.ID, a.Revision)
+	require.NoError(t, err)
+	tick(t, e, deps)
+	require.Len(t, accounts.peers, 1)
+	require.Contains(t, accounts.peers, adminDevice)
+}
+
+func TestEnroll_TimesOutAnInstanceThatNeverEnrolls(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	created, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+	tick(t, e, deps)
+
+	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", created.ID).Update("updated_at", time.Now().Add(-enrollTimeout-time.Minute)).Error)
+	tick(t, e, deps)
+	a := current(t, e, created.ID)
+	require.Equal(t, StateFailed, a.State)
+	require.Contains(t, a.FailureReason, "did not enroll")
+}
+
+func TestRoute_IsIdempotentAcrossACrashBeforeTheTransition(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	created, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+	tick(t, e, deps)
+	accounts.enroll(current(t, e, created.ID).GroupID)
+	tick(t, e, deps)
+
+	a := current(t, e, created.ID)
+	// A previous attempt created the route, then crashed before recording it.
+	_, err = accounts.CreateRoute(context.Background(), "a", netip.MustParsePrefix("0.0.0.0/0"), route.IPv4Network, nil, "", []string{a.GroupID}, "", "x", true, routeMetric, nil, nil, true, activity.SystemInitiator, false, true, "", "")
+	require.NoError(t, err)
+	tick(t, e, deps)
+	a = current(t, e, created.ID)
+	require.Equal(t, StateReady, a.State)
+	require.Len(t, accounts.routes, 1, "the existing route is adopted, not duplicated")
+}
+
+func TestNetIDIsBoundedAndClientFriendly(t *testing.T) {
+	require.Equal(t, route.NetID("aven-us-west"), netID(Allocation{Name: "US West"}))
+	require.Equal(t, route.NetID("aven-denver-co"), netID(Allocation{Name: "Denver / CO!"}))
+	long := netID(Allocation{Name: strings.Repeat("x", 80)})
+	require.Len(t, string(long), route.MaxNetIDChar)
+}

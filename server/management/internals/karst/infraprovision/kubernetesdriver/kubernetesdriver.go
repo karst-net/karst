@@ -110,25 +110,130 @@ func podName(allocationID string) string {
 	return "karst-estavelle-" + allocationID
 }
 
-func (d *Driver) buildPod(name, allocationID, tlsServerName string, req infraprovision.CreateRequest) (*corev1.Pod, error) {
+// avenPodName is podName for an aven (ADR-0071): a distinct prefix, so an
+// estavelle allocation and an aven allocation can never resolve to each
+// other's pod even if their IDs collided.
+func avenPodName(allocationID string) string {
+	return "karst-aven-" + allocationID
+}
+
+// avenVolumePath is where an aven pod's emptyDir is mounted, and
+// avenStateDir the directory inside it karstd creates for its configuration
+// and keys.
+const (
+	avenVolumePath = "/data"
+	avenStateDir   = avenVolumePath + "/karst"
+)
+
+// avenListenPort is karstd's WireGuard UDP port as enrollment writes it
+// (bins/karstd/src/enrollment.rs's `listen = "0.0.0.0:51820"`).
+const avenListenPort = 51820
+
+// buildAvenPod is buildPod for WorkloadAven: karstd, enrolling from
+// KARST_INVITATION on first start, with what an aven needs to forward
+// traffic -- CAP_NET_ADMIN for its TUN device, routes and nftables rules, the
+// host's /dev/net/tun, and IP forwarding switched on in the pod's own network
+// namespace. net.ipv4.ip_forward is not on Kubernetes's safe-sysctl list, so
+// rather than requiring every cluster to allow it as an unsafe sysctl, a
+// privileged init container sets it inside the pod's namespace (the pattern
+// other VPN gateways document); the long-running container itself is not
+// privileged.
+func (d *Driver) buildAvenPod(name, allocationID string, req infraprovision.CreateRequest) (*corev1.Pod, error) {
+	if req.Image == "" {
+		return nil, fmt.Errorf("an aven needs an image (ghcr.io/karst-net/karstd:<tag>)")
+	}
+	if req.Invitation == "" {
+		return nil, fmt.Errorf("an aven needs an invitation")
+	}
+	resources, err := d.resources()
+	if err != nil {
+		return nil, err
+	}
+	privileged := true
+	charDevice := corev1.HostPathCharDev
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   name,
+			Labels: map[string]string{poolLabelKey: allocationID},
+		},
+		Spec: corev1.PodSpec{
+			// The invitation is single-use, so a restart must come back
+			// already enrolled: the state emptyDir outlives a
+			// container restart (karstd then skips enrollment), though not
+			// the pod -- a deleted pod is gone for good, and the
+			// allocation is torn down and created again, not resurrected.
+			RestartPolicy:      corev1.RestartPolicyOnFailure,
+			ServiceAccountName: d.defaults.ServiceAccount,
+			InitContainers: []corev1.Container{{
+				Name:  "ip-forward",
+				Image: req.Image,
+				// IPv6 forwarding is best effort: a node without IPv6 has
+				// no such sysctl, and that must not keep an IPv4 aven down.
+				Command: []string{"sh", "-c", "echo 1 > /proc/sys/net/ipv4/ip_forward && { echo 1 > /proc/sys/net/ipv6/conf/all/forwarding || true; }"},
+				SecurityContext: &corev1.SecurityContext{
+					Privileged: &privileged,
+				},
+			}},
+			Containers: []corev1.Container{{
+				Name:  "karstd",
+				Image: req.Image,
+				// Config and keys live in a directory karstd creates itself
+				// (mode 0700) under the emptyDir: enrollment refuses a
+				// directory others can write, and an emptyDir is 0777.
+				Args: []string{"--config", avenStateDir + "/karstd.toml"},
+				Env: []corev1.EnvVar{
+					{Name: "KARST_INVITATION", Value: req.Invitation},
+					{Name: "KARST_STATE_DIR", Value: avenStateDir},
+				},
+				Resources: resources,
+				SecurityContext: &corev1.SecurityContext{
+					Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}},
+				},
+				Ports: []corev1.ContainerPort{
+					{Name: "wireguard", ContainerPort: avenListenPort, Protocol: corev1.ProtocolUDP},
+				},
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: "tun", MountPath: "/dev/net/tun"},
+					{Name: "state", MountPath: avenVolumePath},
+				},
+			}},
+			Volumes: []corev1.Volume{
+				{Name: "tun", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/dev/net/tun", Type: &charDevice}}},
+				{Name: "state", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			},
+		},
+	}, nil
+}
+
+// resources is the connection's CPU/memory as both request and limit --
+// see LaunchDefaults' own doc comment.
+func (d *Driver) resources() (corev1.ResourceRequirements, error) {
 	var resources corev1.ResourceRequirements
 	if d.defaults.CPU != "" || d.defaults.Memory != "" {
 		list := corev1.ResourceList{}
 		if d.defaults.CPU != "" {
 			q, err := resource.ParseQuantity(d.defaults.CPU)
 			if err != nil {
-				return nil, fmt.Errorf("parse cpu %q: %w", d.defaults.CPU, err)
+				return resources, fmt.Errorf("parse cpu %q: %w", d.defaults.CPU, err)
 			}
 			list[corev1.ResourceCPU] = q
 		}
 		if d.defaults.Memory != "" {
 			q, err := resource.ParseQuantity(d.defaults.Memory)
 			if err != nil {
-				return nil, fmt.Errorf("parse memory %q: %w", d.defaults.Memory, err)
+				return resources, fmt.Errorf("parse memory %q: %w", d.defaults.Memory, err)
 			}
 			list[corev1.ResourceMemory] = q
 		}
 		resources.Requests, resources.Limits = list, list
+	}
+	return resources, nil
+}
+
+func (d *Driver) buildPod(name, allocationID, tlsServerName string, req infraprovision.CreateRequest) (*corev1.Pod, error) {
+	resources, err := d.resources()
+	if err != nil {
+		return nil, err
 	}
 	// The three KARST_* env vars are this driver's own enroll-bundle
 	// convention, the Kubernetes analog of awsdriver's UserData TOML and
@@ -190,10 +295,24 @@ func (d *Driver) buildPod(name, allocationID, tlsServerName string, req infrapro
 // free from a deterministic name instead.
 func (d *Driver) Create(ctx context.Context, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
 	name := podName(allocationID)
+	if req.Workload == infraprovision.WorkloadAven {
+		name = avenPodName(allocationID)
+	}
 	if existing, err := d.pods.Get(ctx, name, metav1.GetOptions{}); err == nil {
 		return infraprovision.Instance{ID: existing.Name, TLSServerName: existing.Annotations[tlsServerNameAnnotationKey]}, nil
 	} else if !k8serrors.IsNotFound(err) {
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("get pod: %s", err)}
+	}
+	if req.Workload == infraprovision.WorkloadAven {
+		pod, err := d.buildAvenPod(name, allocationID, req)
+		if err != nil {
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}
+		}
+		created, err := d.pods.Create(ctx, pod, metav1.CreateOptions{})
+		if err != nil {
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("create pod: %s", err)}
+		}
+		return infraprovision.Instance{ID: created.Name}, nil
 	}
 	tlsServerName := infraprovision.TLSServerNameFor(allocationID, req.Token, tlsServerNameSuffix)
 	pod, err := d.buildPod(name, allocationID, tlsServerName, req)

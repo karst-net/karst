@@ -206,3 +206,45 @@ func TestCreatePropagatesADispatchFailure(t *testing.T) {
 		t.Fatal("got nil error, want the underlying Dispatch failure surfaced")
 	}
 }
+
+func TestCreateAven_DispatchesTheAvenJobOnceWithTheInvitation(t *testing.T) {
+	fake := newFakeJobs()
+	d := &Driver{jobs: fake, jobID: "relay-launch", datacenter: "dc1", avenJobID: "aven-launch"}
+	ctx := context.Background()
+	req := infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:secret", Image: "ghcr.io/karst-net/karstd:v2"}
+
+	first, err := d.Create(ctx, "alloc-1", req)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	job := fake.jobs[first.ID]
+	if job == nil || job.parentID != "aven-launch" {
+		t.Fatalf("dispatched %+v, want a child of the aven job", job)
+	}
+	if job.meta[invitationMetaKey] != "karst-invite-v1:secret" || job.meta[imageMetaKey] != "ghcr.io/karst-net/karstd:v2" || job.meta[datacenterMetaKey] != "dc1" {
+		t.Fatalf("meta = %v", job.meta)
+	}
+	if _, leaked := job.meta[tokenMetaKey]; leaked {
+		t.Fatal("an aven dispatch carries no estavelle enroll token")
+	}
+	second, err := d.Create(ctx, "alloc-1", req)
+	if err != nil || second.ID != first.ID || fake.dispatchCalls != 1 {
+		t.Fatalf("retry = %+v, %v after %d dispatches; want the live job found, not a second dispatch", second, err, fake.dispatchCalls)
+	}
+	// An estavelle allocation with the same id is a different job entirely.
+	if _, err := d.Create(ctx, "alloc-1", infraprovision.CreateRequest{ControlAPIBase: "https://control.example", Token: "tok"}); err != nil {
+		t.Fatalf("estavelle create: %v", err)
+	}
+	if fake.dispatchCalls != 2 {
+		t.Fatalf("got %d dispatches, want the estavelle job dispatched separately", fake.dispatchCalls)
+	}
+}
+
+func TestCreateAven_RefusesWithoutAnAvenJob(t *testing.T) {
+	fake := newFakeJobs()
+	d := testDriver(fake)
+	_, err := d.Create(context.Background(), "alloc-1", infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:x"})
+	if err == nil || fake.dispatchCalls != 0 {
+		t.Fatalf("err = %v after %d dispatches; want a refusal and nothing dispatched", err, fake.dispatchCalls)
+	}
+}

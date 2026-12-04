@@ -8,6 +8,7 @@ import { api, type Group, type NetworkRoute, type NetworkRouteDraft } from "../a
 import { Failure, Notice, Rows, useMutation, useResource } from "../common";
 import { TutorialHint } from "../tutorial";
 import { ClientVersionObservation } from "./client-version";
+import { AvenAllocations } from "./aven-allocations";
 
 // Issue #554: ADR-0068's verification half. A route's pinned_egress_ip is
 // an operator declaration (#553); this candidate's observed_egress_ip is
@@ -37,7 +38,7 @@ function GroupSelect({ label, value, groups, onChange }: { label: string; value:
   </select></label>;
 }
 
-export function Routes({ defaultTab = "manage" }: { defaultTab?: "manage" | "metrics" }) {
+export function Routes({ defaultTab = "manage" }: { defaultTab?: "manage" | "metrics" | "provisioned" }) {
   const [tab, setTab] = useState(defaultTab);
   const resource = useResource(api.routes);
   const groupResource = useResource(api.groups);
@@ -90,8 +91,9 @@ export function Routes({ defaultTab = "manage" }: { defaultTab?: "manage" | "met
     <nav aria-label="Avens view" className="actions">
       <button aria-pressed={tab === "manage"} onClick={() => setTab("manage")}>Manage</button>
       <button aria-pressed={tab === "metrics"} onClick={() => setTab("metrics")}>Metrics</button>
+      <button aria-pressed={tab === "provisioned"} onClick={() => setTab("provisioned")}>Provisioned</button>
     </nav>
-    {tab === "metrics" ? <section aria-label="Configured Aven nodes">
+    {tab === "provisioned" ? <AvenAllocations /> : tab === "metrics" ? <section aria-label="Configured Aven nodes">
       <h3>Configured Aven nodes</h3>
       <p className="lede">One enrolled node can serve subnet access and default-route egress together. Control connectivity is shown separately from forwarding readiness. Local exit consent and destination policy still apply.</p>
       <button onClick={() => { inventory.reload(); versions.reload(); }}>Refresh Aven inventory</button>

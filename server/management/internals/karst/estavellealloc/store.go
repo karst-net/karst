@@ -307,6 +307,13 @@ func requireAuthorizedLocation(tx *gorm.DB, accountID string, connection infraco
 	return fmt.Errorf("%w: location %q is not in the authorized locations registry -- add it there first", ErrInvalid, location)
 }
 
+// RequireAuthorizedLocation is requireAuthorizedLocation for the other
+// allocation kind that provisions real hosts -- avenalloc (ADR-0071) -- so
+// both refuse an unauthorized location by exactly the same rule.
+func RequireAuthorizedLocation(tx *gorm.DB, accountID string, connection infraconnections.Account, location string) error {
+	return requireAuthorizedLocation(tx, accountID, connection, location)
+}
+
 // Create validates references in the caller's account and persists the
 // request as StateRequested in one transaction, with no provider call
 // inside it. The caller's own ID/AccountID/State/Revision are never

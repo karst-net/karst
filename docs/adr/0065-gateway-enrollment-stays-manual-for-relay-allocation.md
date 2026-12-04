@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # ADR-0065: Node-agent/Gateway enrollment stays manual for admin-triggered relay allocation
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0071](0071-aven-allocation.md) (2026-12-04)
 - **Date:** 2026-11-02
 - **Deciders:** Project owner (issue #503)
 - **Related:** [#503](https://github.com/karst-net/karst/issues/503), #439 (parent epic), #455, ADR-0056, ADR-0057, ADR-0062, ADR-0063

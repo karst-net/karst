@@ -98,7 +98,7 @@ func (s *Store) nomadActuationDriver(record *Account) (infraprovision.Driver, er
 	if err != nil {
 		return nil, fmt.Errorf("nomad: configure client: %w", err)
 	}
-	return nomaddriver.New(client, record.LaunchNomadJobID, record.LaunchNomadDatacenter), nil
+	return nomaddriver.New(client, record.LaunchNomadJobID, record.LaunchNomadDatacenter, record.LaunchNomadAvenJobID), nil
 }
 
 func (s *Store) kubernetesActuationDriver(record *Account) (infraprovision.Driver, error) {

@@ -1,0 +1,180 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+# ADR-0071: Aven allocation — control mints a scoped enroll key and launches exit/subnet nodes
+
+- **Status:** Accepted
+- **Date:** 2026-12-04
+- **Deciders:** Project owner (issue #592)
+- **Supersedes:** [ADR-0065](0065-gateway-enrollment-stays-manual-for-relay-allocation.md)'s decision that machinery may not mint a node-agent credential
+- **Related:** [#592](https://github.com/karst-net/karst/issues/592), [#591](https://github.com/karst-net/karst/issues/591), [#590](https://github.com/karst-net/karst/issues/590), ADR-0056, ADR-0063, ADR-0067, ADR-0069
+
+---
+
+## Context
+
+The project owner's requirement for the January demo and beyond: **any
+resource that runs in AWS, Azure, GCP or Nomad must be creatable and
+destroyable through the admin UI.** Estavelles meet it (ADR-0063/0067). Avens
+(exit and subnet nodes, ADR-0069) do not. The 2026-12-03 dry run stood up exit
+nodes in Denver, Oregon and Virginia entirely by hand: a group, an invitation
+assembled client-side (with `relay_ca` added by hand), a security group, an EC2
+instance whose user data installed the `.deb` and ran `karst setup`, a route,
+and a matching teardown in reverse.
+
+ADR-0065 declined to automate exactly this, for three reasons:
+
+1. A node-agent credential is the most privileged identity in ADR-0056's
+   model — it terminates and forwards overlay traffic — and no
+   machine-mintable, narrowly scoped primitive existed for it.
+2. The only actor that could have minted one was the external
+   `karst-scaler allocate` process, through a Scaler-role PAT. Handing that
+   process a node-agent credential would have collapsed a trust boundary.
+3. The 2026-09-06 enrollment review showed how subtle this credential's
+   consumption path is; a new consumer deserved its own review.
+
+Two of those premises have changed. The allocate worker now runs inside
+control itself (ADR-0045's 2026-11-04 addendum): nothing outside the control
+process drives an allocation, and no HTTP route or role needs to be able to
+ask for a credential. And ADR-0065's own "reconsider if" names the condition
+this ADR meets: a scoped primitive, designed and reviewed on its own terms.
+
+## Decision
+
+**An aven allocation is a sibling of an estavelle allocation.** The console's
+Avens → Provisioned page creates one: name, infrastructure connection,
+authorized location, what it offers (IPv4 exit, IPv6 exit, subnets), the
+groups it is offered to, and the karstd release to run. Package `avenalloc`
+stores it and drives it through:
+
+```
+requested → provisioning → routing → ready
+ready / failed → revoking → deprovisioning → deprovisioned
+(any in-flight step → failed)
+```
+
+| Step | What control does |
+|---|---|
+| requested | Creates the aven's own system-managed group (ID fixed at create time), mints the aven-enroll key, builds a `karst-invite-v1` invitation around it, and calls `Driver.Create` with `Workload: aven`. A launch failure deletes the just-minted key before failing. |
+| provisioning | Waits for exactly one peer to appear in the group, then binds it by peer ID. Fails fast on a driver-reported launch failure, on more than one peer, on a non-Linux peer, and after 20 minutes. |
+| routing | Creates one route per offered prefix: peer group = the aven's group, distribution and access-control groups = the chosen groups, masquerade on, metric 9999. Exits are `skip_auto_apply` (clients still opt in, #591); subnets apply when offered. Idempotent by peer group and prefix. |
+| revoking | Deletes every route on the group, the enroll key, and every peer in the group. |
+| deprovisioning | Drains and destroys the instance, then deletes the group. |
+
+Every account-manager call is made as `activity.SystemInitiator`: the
+administrator authorized the allocation when they created it (an
+admin-only KarstControl route, audited), and each step touches only the
+group, key, peer and routes that allocation owns.
+
+### The credential: `MintAvenEnrollKey`
+
+This is the primitive ADR-0065 asked for. Each property is part of the scope
+this ADR accepts:
+
+- **Single use, short-lived.** One-off, usage limit 1, 15-minute expiry
+  requested, 20-minute hard cap.
+- **One group, and it is the allocation's own.** The key's only auto-group is
+  the allocation's system-managed group, which nothing references until
+  control binds the peer and creates routes. The key cannot grant membership
+  in a group an administrator chose for people.
+- **No way to ask for one.** It is minted in-process by the allocate worker.
+  There is no HTTP route, PAT or role that can request it — unlike the
+  estavelle-enroll token's Scaler-role endpoint.
+- **An ordinary setup key otherwise.** It is hashed and stored as one, shown
+  in the console's key list, revocable there, and redeemed through the normal
+  `AddPeer` path with every check the 2026-09-06 review hardened. Nothing
+  about redemption is new.
+- **Bound on redemption.** The allocation records the peer that appears in its
+  group by ID. A peer an administrator later adds to the group by hand is
+  never mistaken for the aven; two peers in the group fail the allocation.
+- **Cleaned up on every path.** Teardown deletes the key whether or not it was
+  spent; a failed launch deletes it immediately. `DeleteAvenEnrollKey`
+  refuses any key it did not issue.
+
+### Where the credential travels
+
+The invitation reaches karstd as `KARST_INVITATION`. karstd's
+`enroll_from_env` redeems it on first start (headless: KarstDNS off) and
+ignores it once a configuration exists, so a restart never presents a spent
+key again. In transit it sits in each platform's workload definition:
+
+| Driver | Shape | Where the invitation is visible |
+|---|---|---|
+| AWS (CloudFormation) | ECS service on the connection's **EC2** capacity provider, bridge mode, `NET_ADMIN`, `/dev/net/tun`, forwarding sysctls, UDP 51820 published, per-allocation `shared` Docker volume for state (`deploy/aws/scaler/aven-instance.yaml`). Fargate is refused: it grants neither `NET_ADMIN` nor a TUN device. | `NoEcho` stack parameter; the task definition's environment |
+| Nomad | A second operator-registered parameterized job (`launch_nomad_aven_job_id`) | Dispatch meta (`NOMAD_META_invitation`) |
+| Kubernetes | One Pod: karstd with `NET_ADMIN` and the host's `/dev/net/tun`; a privileged init container sets forwarding in the pod's namespace; the main container is not privileged | The pod spec's environment |
+
+Anyone who can read those definitions already controls the infrastructure
+connection the aven runs on. The key is spent within minutes of launch and is
+useless afterward; an unspent key expires in at most 20 minutes and admits
+only into a group nothing routes through until control binds it. This is the
+same exposure the estavelle-enroll token already accepts on the same
+platforms (ADR-0045 §6).
+
+### Relay trust
+
+A node enrolled from the console could not reach a self-signed estavelle: the
+console never put `relay_ca` in its invitations. Control now reads
+`KARST_ENROLLMENT_RELAY_CA_FILE` (the deployments point it at the bootstrap's
+`tls/estavelle.crt`) and returns it as `relay_ca` from
+`/karst/v1/me/enrollment`, which the console's invitation builder already
+spreads into its payload, and puts it in every aven invitation. The operator
+sets it, not the netmap, so the control plane still cannot add TLS roots
+through a channel nodes trust for other purposes; karstd trusts it for the
+relay hop only, alongside the system roots.
+
+### Deferred
+
+- **Version replacement** (#560's zero-downtime pattern) for avens: bring up
+  the new aven, move the routes, drain the old one.
+- **Co-location** of an estavelle and an aven on one instance.
+- **Azure and GCP** drivers (#527/#528); avens follow them.
+
+## Alternatives rejected
+
+- **Extend estavelle allocations with egress.** Their granting step is
+  estavelleservice access with an aven handle that must already exist; an
+  aven's is a peer identity plus routes. Folding both into one state machine
+  would give every estavelle allocation states it never uses.
+- **Plain EC2 instances with user data**, as the dry run did. It needs a
+  separate AMI choice, its own security group per allocation, and a different
+  teardown path, where ECS on the connection's EC2 capacity reuses the
+  cluster, logs, pull credentials and stack lifecycle estavelles already use.
+- **Bind by a new column on the peer** recording which setup key enrolled it.
+  Stronger in principle, but it touches the peer schema every store layer
+  reads; the dedicated group, single-use key and bind-by-ID give the same
+  guarantee for this flow.
+- **Have the console mint an ordinary invitation and pass it to the
+  allocation.** That puts a node-agent credential in the browser and in the
+  request body of an API call, for no gain: control can mint it where it is
+  used.
+
+## Consequences
+
+### Positive
+
+The issue's exit criteria are reachable from the UI: an admin creates an exit
+aven in a chosen location; it enrolls and offers `0.0.0.0/0` to the chosen
+groups; a client selects it with `karst aven exit use`; destroying it removes
+the route, peer, key, instance and group. The same works on Nomad and
+Kubernetes connections. The console's invitations now carry `relay_ca`.
+
+### Negative
+
+- AWS avens need the connection's launch-defaults stack deployed with
+  `ComputeType=ec2` (an EC2 capacity provider), and a stack deployed before
+  this change needs one redeploy for the `karst-aven-*` stack permission and
+  the UDP 51820 ingress.
+- An ECS task rescheduled onto a different instance loses its enrollment and
+  stays down until the allocation is recreated; a Kubernetes pod likewise
+  survives container restarts but not deletion.
+- Exit traffic still needs the account policy to allow it (for example
+  `0.0.0.0/0:*`); provisioning an exit does not change policy.
+- Not yet verified against a live AWS account, Nomad cluster or Kubernetes
+  cluster: unit-tested against fakes of each driver's API.
+
+### Reconsider if
+
+- Exposure of the invitation in workload definitions becomes unacceptable:
+  move it to each platform's secret store (Secrets Manager, Nomad Variables,
+  Kubernetes Secrets) and reference it instead.
+- Peer binding needs to survive administrators editing the system group: add
+  the enrollment-key column the alternatives section declined.

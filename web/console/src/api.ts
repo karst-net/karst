@@ -3,7 +3,7 @@
 
 import type { EnrollmentMetadata, EnrollmentGrant } from "@karst-net/ui";
 
-import type { AllowedRegion, AuditPage, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
+import type { AllowedRegion, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
 import { authenticatedFetch } from "./auth";
 
 const base = "/api/karst/v1";
@@ -269,6 +269,12 @@ export const api = {
   estavelles: () => request<Estavelle[]>("/estavelles"),
   addEstavelle: (entry: { address: string; tls_server_name: string; identity_key: string; region: string; location?: EstavelleLocation }) => request<Estavelle>("/estavelles", { method: "POST", body: body(entry) }),
   removeEstavelle: (id: string) => request<void>(`/estavelles/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  // ── aven allocation (ADR-0071, #592) ────────────────────────────────────────
+  avenAllocations: () => request<AvenAllocation[]>("/aven-allocations"),
+  allocateAven: (draft: AvenAllocationRequest) => request<AvenAllocation>("/aven-allocations", { method: "POST", body: body(draft) }),
+  deprovisionAvenAllocation: (id: string, revision: number) => request<AvenAllocation>(`/aven-allocations/${encodeURIComponent(id)}/deprovision`, { method: "POST", body: body({ revision, acknowledge_deprovision: true }) }),
+  deleteAvenAllocation: (id: string, revision: number) => request<void>(`/aven-allocations/${encodeURIComponent(id)}?revision=${revision}`, { method: "DELETE" }),
 
   // ── estavelle allocation (ADR-0063, #455) ───────────────────────────────────
   estavelleAllocations: () => request<EstavelleAllocation[]>("/estavelle-allocations"),

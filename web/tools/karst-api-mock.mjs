@@ -102,6 +102,7 @@ let relayPublication = { mode: "legacy" };
 // the real API's own state gating, so the console's error-handling path for
 // an ineligible action is exercised faithfully too.
 let relayAllocations = [];
+let avenAllocations = [];
 // Console first-run onboarding gate (GET/POST /firstrun). Defaults to true
 // so the existing e2e suite's direct navigation to any route keeps working
 // unchanged -- flip this to false (and restart the mock) to exercise the
@@ -675,6 +676,42 @@ const server = http.createServer((request, response) => {
   });
   const serviceMatch = karst.match(/^\/estavelle-services\/([^/]+)$/);
   if (serviceMatch && method === "DELETE") return remove(relayServices, serviceMatch[1], response);
+
+  // ADR-0071/#592: provisioned avens (exit/subnet nodes).
+  if (method === "GET" && karst === "/aven-allocations") return json(response, 200, avenAllocations);
+  if (method === "POST" && karst === "/aven-allocations") {
+    return readBody(request).then((draft) => {
+      if (!draft.name || !infraConnections.some((entry) => entry.id === draft.infra_connection_id) || !draft.location || !draft.image) return error(response, 422, "invalid_argument", "name, a known infra_connection_id, a location and an image are required");
+      const subnets = Array.isArray(draft.subnets) ? draft.subnets : [];
+      if (!draft.exit_v4 && !draft.exit_v6 && subnets.length === 0) return error(response, 422, "invalid_argument", "choose internet exit, at least one subnet, or both");
+      if (!Array.isArray(draft.permitted_groups) || draft.permitted_groups.length === 0 || !draft.permitted_groups.every((groupId) => groups.some((group) => group.id === groupId))) return error(response, 422, "invalid_argument", "choose at least one permitted group");
+      const now = new Date().toISOString();
+      const image = /[/@]/.test(draft.image) ? draft.image : `ghcr.io/karst-net/karstd:${draft.image}`;
+      const allocation = { id: id("aven-allocation"), name: draft.name, infra_connection_id: draft.infra_connection_id, location: draft.location, exit_v4: Boolean(draft.exit_v4), exit_v6: Boolean(draft.exit_v6), subnets, permitted_groups: draft.permitted_groups, image, state: "requested", group_id: id("group"), revision: 1, created_at: now, updated_at: now };
+      avenAllocations.push(allocation);
+      return json(response, 201, allocation);
+    });
+  }
+  const avenDeprovisionMatch = karst.match(/^\/aven-allocations\/([^/]+)\/deprovision$/);
+  if (avenDeprovisionMatch && method === "POST") {
+    return readBody(request).then((body) => {
+      const allocation = avenAllocations.find((item) => item.id === avenDeprovisionMatch[1]);
+      if (!allocation) return error(response, 404, "not_found", "aven allocation not found");
+      if (body.acknowledge_deprovision !== true) return error(response, 400, "invalid_argument", "review and acknowledge the deprovision request");
+      if (body.revision !== allocation.revision) return error(response, 409, "already_exists", "allocation changed; reload before retrying");
+      if (allocation.state !== "ready" && allocation.state !== "failed") return error(response, 422, "invalid_argument", "allocation is still in progress");
+      allocation.state = "revoking"; allocation.revision += 1; allocation.updated_at = new Date().toISOString();
+      return json(response, 200, allocation);
+    });
+  }
+  const avenMatch = karst.match(/^\/aven-allocations\/([^/]+)$/);
+  if (avenMatch && method === "DELETE") {
+    const allocation = avenAllocations.find((item) => item.id === avenMatch[1]);
+    if (!allocation) return error(response, 404, "not_found", "aven allocation not found");
+    if (Number(url.searchParams.get("revision")) !== allocation.revision) return error(response, 409, "already_exists", "allocation changed; reload before retrying");
+    if (allocation.state !== "requested" && allocation.state !== "deprovisioned") return error(response, 422, "invalid_argument", "allocation must be deprovisioned before deletion");
+    return remove(avenAllocations, avenMatch[1], response);
+  }
 
   // ADR-0063/#455: admin-triggered relay allocation.
   if (method === "GET" && karst === "/estavelle-allocations") return json(response, 200, relayAllocations);

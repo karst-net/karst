@@ -6,6 +6,7 @@ package cloudformationdriver
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -478,5 +479,86 @@ func TestInstanceTemplateNamesTheServiceAfterItsOwnStack(t *testing.T) {
 		t.Fatalf("EstavelleService must set ServiceName: !Ref \"AWS::StackName\" -- "+
 			"describeService looks the service up by the stack's own name, and "+
 			"without this CloudFormation names it something else entirely:\n%s", strings.Join(block, "\n"))
+	}
+}
+
+func ec2TestDriver(cfn cfnAPI, ecsFake ecsAPI) *Driver {
+	d := testDriver(cfn, ecsFake)
+	d.defaults.ComputeType = "ec2"
+	d.defaults.Ec2CapacityProviderName = "karst-ec2"
+	return d
+}
+
+func avenRequest() infraprovision.CreateRequest {
+	return infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:secret", Image: "ghcr.io/karst-net/karstd:v2"}
+}
+
+func TestCreateAven_LaunchesTheAvenStackOnceOnEc2Capacity(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	d := ec2TestDriver(cfn, ecsFake)
+	ctx := context.Background()
+
+	first, err := d.Create(ctx, "alloc-1", avenRequest())
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if first.ID != "karst-aven-alloc-1" {
+		t.Fatalf("instance id = %q, want the aven stack name", first.ID)
+	}
+	if cfn.lastParams["Invitation"] != "karst-invite-v1:secret" || cfn.lastParams["Image"] != "ghcr.io/karst-net/karstd:v2" || cfn.lastParams["Ec2CapacityProviderName"] != "karst-ec2" {
+		t.Fatalf("params = %v", cfn.lastParams)
+	}
+	if _, ok := cfn.lastParams["EnrollToken"]; ok {
+		t.Fatal("an aven stack carries no estavelle enroll token")
+	}
+	second, err := d.Create(ctx, "alloc-1", avenRequest())
+	if err != nil || second.ID != first.ID || cfn.createCalls != 1 {
+		t.Fatalf("retry = %+v, %v after %d CreateStack calls; want the existing stack found", second, err, cfn.createCalls)
+	}
+	// Teardown goes through the same stack-name-addressed Drain/Destroy.
+	if err := d.Drain(ctx, first.ID); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	if _, err := d.Destroy(ctx, first.ID); err != nil {
+		t.Fatalf("destroy: %v", err)
+	}
+	if _, ok := cfn.stacks[first.ID]; ok {
+		t.Fatal("aven stack still exists after Destroy")
+	}
+}
+
+func TestCreateAven_RefusesFargateOnlyConnections(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	d := testDriver(cfn, ecsFake)
+
+	_, err := d.Create(context.Background(), "alloc-1", avenRequest())
+	if err == nil || !strings.Contains(err.Error(), "Fargate") {
+		t.Fatalf("err = %v, want a refusal naming Fargate", err)
+	}
+	if cfn.createCalls != 0 {
+		t.Fatal("no stack may be created for an aven on Fargate-only capacity")
+	}
+}
+
+// avenTemplate is aven-instance.yaml minus comments; this keeps the two from
+// drifting the way the estavelle template's copy once did.
+func TestAvenTemplateMatchesTheReviewedYAML(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../../deploy/aws/scaler/aven-instance.yaml")
+	if err != nil {
+		t.Fatalf("read aven-instance.yaml: %v", err)
+	}
+	text := string(raw)
+	text = text[strings.Index(text, "AWSTemplateFormatVersion"):]
+	var kept []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if want := strings.Join(kept, "\n"); want != avenTemplate {
+		t.Fatal("avenTemplate differs from deploy/aws/scaler/aven-instance.yaml (comments aside) -- update the constant")
 	}
 }
