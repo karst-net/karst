@@ -95,6 +95,30 @@ func TestCreateLaunchesOnceAndFindsExistingOnRetry(t *testing.T) {
 	}
 }
 
+// Issue #598: the version an administrator picked (or a replacement's desired
+// image) must reach the pod, not only the connection's default.
+func TestCreateUsesTheRequestedImageOverTheDefault(t *testing.T) {
+	fake := newFakePods()
+	d := testDriver(fake)
+	ctx := context.Background()
+
+	picked, err := d.Create(ctx, "alloc1", infraprovision.CreateRequest{ControlAPIBase: "https://control.example", Token: "tok-1", Image: "ghcr.io/karst-net/karst-estavelle:v1.2.3"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if got := fake.pods[picked.ID].Spec.Containers[0].Image; got != "ghcr.io/karst-net/karst-estavelle:v1.2.3" {
+		t.Fatalf("got image %q, want the requested one", got)
+	}
+
+	fallback, err := d.Create(ctx, "alloc2", infraprovision.CreateRequest{ControlAPIBase: "https://control.example", Token: "tok-2"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if got := fake.pods[fallback.ID].Spec.Containers[0].Image; got != d.defaults.Image {
+		t.Fatalf("got image %q, want the connection default %q", got, d.defaults.Image)
+	}
+}
+
 func TestDestroyReadsAnnotationBeforeDeleting(t *testing.T) {
 	fake := newFakePods()
 	d := testDriver(fake)

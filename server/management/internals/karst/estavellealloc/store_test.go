@@ -257,11 +257,54 @@ func TestCreateSeedsRunningImageFromTheRequestedImageAndTrimsIt(t *testing.T) {
 	draft.Image = "  v1.2.3  "
 	created, err := e.store.Create(ctx, draft)
 	require.NoError(t, err)
-	require.Equal(t, "v1.2.3", created.RunningImage)
+	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v1.2.3", created.RunningImage)
 
 	var stored Allocation
 	require.NoError(t, e.db.Where("id = ?", created.ID).First(&stored).Error)
-	require.Equal(t, "v1.2.3", stored.RunningImage)
+	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v1.2.3", stored.RunningImage)
+}
+
+// Issue #598: the console's version picker sends a bare release tag; every
+// driver needs a reference naming a repository.
+func TestNormalizeImageExpandsOnlyABareTag(t *testing.T) {
+	for in, want := range map[string]string{
+		"":             "",
+		"  ":           "",
+		"v0.1.0-rc.63": "ghcr.io/karst-net/karst-estavelle:v0.1.0-rc.63",
+		" v1.2.3 ":     "ghcr.io/karst-net/karst-estavelle:v1.2.3",
+		":v1.2.3":      "ghcr.io/karst-net/karst-estavelle:v1.2.3",
+		"ghcr.io/karst-net/karst-estavelle:v1.2.3": "ghcr.io/karst-net/karst-estavelle:v1.2.3",
+		"registry.example/mirror/estavelle:v1":     "registry.example/mirror/estavelle:v1",
+		"karst-estavelle@sha256:abc":               "karst-estavelle@sha256:abc",
+	} {
+		require.Equal(t, want, normalizeImage(in), "normalizeImage(%q)", in)
+	}
+}
+
+func TestNewStoreExpandsBareTagsStoredBeforeTheFix(t *testing.T) {
+	e := fixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	bare, err := e.store.Create(ctx, e.draft())
+	require.NoError(t, err)
+	full, err := e.store.Create(ctx, e.draft())
+	require.NoError(t, err)
+	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", bare.ID).
+		Updates(map[string]any{"running_image": "v0.1.0-rc.63", "desired_image": "v0.1.0-rc.64"}).Error)
+	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", full.ID).
+		Updates(map[string]any{"running_image": "registry.example/mirror/estavelle:v1"}).Error)
+
+	_, err = NewStore(e.db)
+	require.NoError(t, err)
+
+	var got Allocation
+	require.NoError(t, e.db.Where("id = ?", bare.ID).First(&got).Error)
+	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v0.1.0-rc.63", got.RunningImage)
+	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v0.1.0-rc.64", got.DesiredImage)
+	require.Equal(t, bare.Revision, got.Revision, "a migration is not an administrator's edit")
+	var untouched Allocation
+	require.NoError(t, e.db.Where("id = ?", full.ID).First(&untouched).Error)
+	require.Equal(t, "registry.example/mirror/estavelle:v1", untouched.RunningImage)
+	require.Empty(t, untouched.DesiredImage)
 }
 
 func TestCreateLeavesRunningImageEmptyWhenNoImageIsRequested(t *testing.T) {
@@ -583,7 +626,7 @@ func TestRequestReplaceStartsAFreshReplacement(t *testing.T) {
 	replacing, err := e.store.RequestReplace(ctx, created.ID, ready.Revision, "v2")
 	require.NoError(t, err)
 	require.Equal(t, StateReady, replacing.State, "the main state must never move for a replacement")
-	require.Equal(t, "v2", replacing.DesiredImage)
+	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v2", replacing.DesiredImage, "a bare tag is expanded")
 	require.Equal(t, ReplacementStateProvisioning, replacing.ReplacementState)
 	require.Equal(t, "instance-1", replacing.InstanceID, "the old instance stays of record until cutover")
 }

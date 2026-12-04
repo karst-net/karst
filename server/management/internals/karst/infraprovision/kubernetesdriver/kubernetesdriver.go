@@ -153,6 +153,13 @@ func (d *Driver) buildPod(name, allocationID, tlsServerName string, req infrapro
 	if req.ControlAPICACertPEM != "" {
 		env = append(env, corev1.EnvVar{Name: "KARST_CONTROL_API_CA_PEM", Value: req.ControlAPICACertPEM})
 	}
+	// req.Image (the version an administrator picked, or a replacement's
+	// desired image) wins over the connection's default, as it does for the
+	// CloudFormation and Nomad drivers (issue #598).
+	image := d.defaults.Image
+	if req.Image != "" {
+		image = req.Image
+	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        name,
@@ -164,7 +171,7 @@ func (d *Driver) buildPod(name, allocationID, tlsServerName string, req infrapro
 			ServiceAccountName: d.defaults.ServiceAccount,
 			Containers: []corev1.Container{{
 				Name:      "karst-relay",
-				Image:     d.defaults.Image,
+				Image:     image,
 				Env:       env,
 				Resources: resources,
 				// Declared so the cluster's own exposure (a Service,

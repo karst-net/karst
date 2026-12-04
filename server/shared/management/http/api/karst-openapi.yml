@@ -773,7 +773,7 @@ paths:
               required: [revision, desired_image]
               properties:
                 revision: {type: integer, minimum: 0}
-                desired_image: {type: string, minLength: 1}
+                desired_image: {type: string, minLength: 1, description: "The version/image to replace the running instance with. A bare release tag is expanded to `ghcr.io/karst-net/karst-estavelle:<tag>`, as for `image` on creation."}
       responses:
         '200': {description: Replacement started, content: {application/json: {schema: {$ref: '#/components/schemas/EstavelleAllocation'}}}}
         '422': {$ref: '#/components/responses/ValidationError'}
@@ -2182,7 +2182,7 @@ components:
         revision: {type: integer, minimum: 0, readOnly: true, description: Expected revision for the next compare-and-set action against this allocation.}
         created_at: {type: string, format: date-time, readOnly: true}
         updated_at: {type: string, format: date-time, readOnly: true}
-        image: {type: string, description: "The version/image to launch this allocation's first instance with, instead of the infrastructure connection's own launch default. Accepted only on creation and never returned -- running_image below is the single source of truth for what actually ends up running."}
+        image: {type: string, description: "The version/image to launch this allocation's first instance with, instead of the infrastructure connection's own launch default. A bare release tag (`v0.1.0`) is expanded to `ghcr.io/karst-net/karst-estavelle:<tag>`; a reference naming a repository or digest is kept as given. Accepted only on creation and never returned -- running_image below is the single source of truth for what actually ends up running."}
         desired_image: {type: string, readOnly: true, description: "Issue #560: the image/version a replacement is targeting, once one has been requested -- empty when no replacement has ever been requested."}
         running_image: {type: string, readOnly: true, description: "The image/version actually running, once a replacement has completed at least once, or the allocation's own `image` was set at creation. Empty means the current instance came from the connection's own launch defaults and was never explicitly versioned through this mechanism."}
         replacement_state: {type: string, readOnly: true, enum: [provisioning, admitting, draining, destroying, failed], description: "Issue #560: empty means no replacement is in flight. Never changes allocation state itself -- the access grant stays untouched throughout."}

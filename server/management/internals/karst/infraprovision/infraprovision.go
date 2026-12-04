@@ -52,10 +52,13 @@ type CreateRequest struct {
 	// minted by the caller (estavellealloc's own enrollMinter) immediately
 	// before calling Create -- a Driver never mints its own.
 	Token string
-	// Image, when non-empty, overrides the connection's own stored launch
-	// image (LaunchDefaults.AMIID for awsdriver; a dispatch Meta entry for
-	// nomaddriver) for this one instance -- issue #560's zero-downtime
-	// version replacement, the only caller that ever sets this today.
+	// Image, when non-empty, is a full image reference
+	// (ghcr.io/karst-net/karst-estavelle:<tag>; estavellealloc expands bare
+	// tags, issue #598) that overrides the connection's own stored launch
+	// image for this one instance: the ECS container image, a dispatch Meta
+	// entry for nomaddriver, the pod's container image for kubernetesdriver.
+	// Set for an allocation's picked version and for issue #560's
+	// zero-downtime version replacement.
 	// Empty (every other caller) means "use the connection's own launch
 	// defaults," unchanged from before this field existed: the request
 	// still can't choose the launch shape in general (ADR-0045 §6's

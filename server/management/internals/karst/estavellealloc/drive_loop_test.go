@@ -264,11 +264,11 @@ func TestProvisionStepPassesTheAllocationsRunningImageThrough(t *testing.T) {
 	draft.Image = "v1.2.3"
 	created, err := de.store.Create(de.ctx.alloc, draft)
 	require.NoError(t, err)
-	require.Equal(t, "v1.2.3", created.RunningImage, "Create must have already seeded RunningImage from the requested Image")
+	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v1.2.3", created.RunningImage, "Create must have already seeded RunningImage from the requested Image, expanded to a pullable reference")
 
 	require.NoError(t, provisionStep(de.ctx, de.store, de.deps, *created))
 
-	require.Equal(t, []string{"v1.2.3"}, driver.createImages)
+	require.Equal(t, []string{"ghcr.io/karst-net/karst-estavelle:v1.2.3"}, driver.createImages)
 }
 
 func TestProvisionStepFailsWhenControlAPIBaseMissing(t *testing.T) {
@@ -422,7 +422,7 @@ func TestReplaceProvisionStepUsesACorrelationIDDistinctFromTheOriginal(t *testin
 		driver.createAllocationIDs,
 		"the replacement Create must never reuse the original allocation ID -- that would collide with the still-running old instance's own crash-safe dedup lookup",
 	)
-	require.Equal(t, []string{"", "v2"}, driver.createImages)
+	require.Equal(t, []string{"", "ghcr.io/karst-net/karst-estavelle:v2"}, driver.createImages)
 }
 
 func TestReplaceAdmitStepNeverAdvancesWithoutFreshTelemetryAndARosterCycle(t *testing.T) {
@@ -531,7 +531,7 @@ func TestReplacementFullSequenceCutsOverOnlyAfterTheOldInstanceIsGone(t *testing
 	require.Empty(t, final.ReplacementState)
 	require.Equal(t, "i-2", final.InstanceID, "cutover: the new instance is now of record")
 	require.Equal(t, "relay-2", final.EstavelleID)
-	require.Equal(t, "v2", final.RunningImage)
+	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v2", final.RunningImage)
 }
 
 func TestRetryReplacementAfterFailedDrainResumesWithoutRecreating(t *testing.T) {
