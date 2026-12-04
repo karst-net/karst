@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # ADR-0070: Overlay IPv4 pool — CGNAT by default, operator-configurable
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by the #586 addendum below)
 - **Date:** 2026-12-02
 - **Deciders:** Project owner
 - **Related:** [#585](https://github.com/karst-net/karst/issues/585), [#509](https://github.com/karst-net/karst/issues/509), [#586](https://github.com/karst-net/karst/issues/586)
@@ -106,6 +106,7 @@ first-run view, within operator-set limits) is #586.
 - **Hard to undo per account:** an account created under the wrong pool can
   only move through the inherited settings API, which leaves every enrolled
   node broken until `karstd` restarts. Making that move safe is #586.
+  *(Resolved by the addendum below.)*
 - Pool entries narrower than /16 are rejected; per-account size stays /16.
 
 ### Reconsider if
@@ -114,3 +115,47 @@ first-run view, within operator-set limits) is #586.
   different default.
 - Re-addressing a live account becomes safe (#586). Then the default matters
   less, because a wrong pick can be fixed.
+
+---
+
+## Addendum (2026-12-02, #586): admins choose the range; nodes follow live
+
+The decision above stands: the default pool is still `100.64.0.0/10`, and
+`KARST_OVERLAY_IPV4_POOL` still sets where new accounts start. Three things
+change.
+
+1. **An account admin can choose the account's range.** The console's
+   first-run wizard has an "Overlay address range" step, and Settings has the
+   same control. Both use `GET`/`PUT /api/karst/v1/overlay-network`, which
+   merges the change into the account's settings server-side and calls the
+   inherited `UpdateAccountSettings`. Its permission check, peer
+   re-addressing and netmap push are unchanged. Owner or admin only.
+2. **The operator bounds the choice.** `KARST_OVERLAY_IPV4_ALLOWED`
+   (comma-separated IPv4 CIDRs, defaulting to the pool as written) lists the
+   ranges an account may move into. A chosen range must lie entirely inside
+   one of them. The check lives in `UpdateAccountSettings` itself, so it binds
+   the inherited `PUT /api/accounts/{id}` as well; before this, that API
+   accepted public address space. Ranges are /28 or wider and must have room
+   for every enrolled device.
+3. **`karstd` follows a re-address without a restart.** On a netmap whose
+   addresses differ from the running ones, it adds the new address (with its
+   on-link route) before removing the old, on Linux (netlink
+   `RTM_NEWADDR`/`RTM_DELADDR`), macOS `utun` (`ifconfig … alias`/`-alias`),
+   Windows (`Create`/`DeleteUnicastIpAddressEntry`) and the userspace stack.
+   Its status output and discovery now report the live addresses, which is
+   also what the macOS Network Extension re-derives its tunnel settings from.
+   Packet filtering, gateway rules and routes already rebuilt from each new
+   netmap. A re-address still drops open connections between devices; they
+   reconnect on their new addresses.
+
+Two accounts may still share a /16. Accounts are isolated from each other, so
+an overlap is harmless today. It would matter only if cross-account routing
+ever exists, and that would need its own decision.
+
+### Consequences of the addendum
+
+- A wrong pick is now recoverable for any account, so the default matters
+  less. That weakens the case for changing it (see "Reconsider if").
+- The userspace stack now holds up to four addresses (smoltcp
+  `iface-max-addr-count-4`) so a node can hold both while it moves. A full
+  address list is now an error instead of silently dropping the address.

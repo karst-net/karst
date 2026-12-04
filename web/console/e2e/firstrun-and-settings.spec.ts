@@ -21,10 +21,22 @@ test("a brand-new account sees only the first-run wizard, with no sidebar nav", 
   // is what lets that refetch see the real (completed) state.
   await page.setExtraHTTPHeaders({});
   await page.getByRole("button", { name: "Skip for now" }).first().click();
-  await expect(page.getByRole("heading", { name: "2. Initial groups" })).toBeVisible();
+
+  // The default range is inside 100.64.0.0/10, so the step explains the
+  // Tailscale conflict and offers a range outside it from what the server
+  // allows.
+  await expect(page.getByRole("heading", { name: "2. Overlay address range" })).toBeVisible();
+  await expect(page.getByText("Tailscale's firewall will drop Karst traffic", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "10.16.0.0/16" }).click();
+  await expect(page.getByLabel("Overlay network (CIDR)")).toHaveValue("10.16.0.0/16");
+  await page.getByRole("button", { name: "Use this range" }).click();
+  await expect(page.getByText("Overlay network is now 10.16.0.0/16.")).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  await expect(page.getByRole("heading", { name: "3. Initial groups" })).toBeVisible();
   await page.getByRole("button", { name: "Skip for now" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page.getByRole("heading", { name: "3. Authorized locations" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "4. Authorized locations" })).toBeVisible();
   await page.getByRole("button", { name: "Finish setup" }).click();
 
   await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
@@ -210,4 +222,12 @@ test("an LXD connection's cluster members require inline coordinates in the Auth
   await page.getByRole("row", { name: /node1/ }).getByRole("button", { name: "Remove" }).click();
   await page.goto("/#/connections");
   await page.getByRole("row", { name: /e2e-lxd/ }).getByRole("button", { name: "Remove" }).click();
+});
+
+test("the overlay range refuses a range the server does not allow", async ({ page }) => {
+  await page.goto("/#/settings");
+  await expect(page.getByRole("heading", { name: "Overlay address range" })).toBeVisible();
+  await page.getByLabel("Overlay network (CIDR)").fill("8.8.0.0/16");
+  await page.getByRole("button", { name: "Use this range" }).click();
+  await expect(page.getByText("outside the ranges this server allows", { exact: false })).toBeVisible();
 });

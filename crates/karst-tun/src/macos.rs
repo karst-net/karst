@@ -256,6 +256,43 @@ impl Tun {
         }
     }
 
+    /// Add `addr/prefix_len` alongside the addresses already assigned, with
+    /// the on-link prefix route [`Tun::set_ipv4`] would add — how a node takes
+    /// a new overlay address without dropping the old one first.
+    ///
+    /// # Errors
+    /// [`TunError::Tool`] if `ifconfig` or `route` refuses.
+    pub fn add_address(&self, addr: IpAddr, prefix_len: u8) -> Result<(), TunError> {
+        self.add_secondary_address(addr, prefix_len)?;
+        self.add_route(addr, prefix_len)
+    }
+
+    /// Remove `addr/prefix_len` and the on-link prefix route that came with
+    /// it — the inverse of [`Tun::set_address`] and [`Tun::add_address`].
+    ///
+    /// The route goes first: once the address is gone the route would point
+    /// traffic for the old prefix at a tunnel with no source address for it.
+    /// An address or route that is already absent is **not** an error.
+    ///
+    /// # Errors
+    /// [`TunError::Tool`] if `route` or `ifconfig` refuses for any other
+    /// reason.
+    pub fn remove_address(&self, addr: IpAddr, prefix_len: u8) -> Result<(), TunError> {
+        self.remove_route(addr, prefix_len)?;
+        let family = if addr.is_ipv4() { "inet" } else { "inet6" };
+        match ifconfig(&[&self.name, family, &addr.to_string(), "-alias"]) {
+            Err(TunError::Tool { detail, .. })
+                if mentions(
+                    &detail,
+                    &["can't assign requested address", "eaddrnotavail"],
+                ) =>
+            {
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
     /// Route `dst/prefix_len` over this interface.
     ///
     /// On-link, with no gateway, for the reason the Linux path gives: a tunnel

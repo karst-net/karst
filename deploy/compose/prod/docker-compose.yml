@@ -40,6 +40,7 @@ services:
       # New accounts' overlay pool; unset means 100.64.0.0/10. Set before
       # first start to avoid other CGNAT-range VPNs — see ../docker-compose.yml.
       KARST_OVERLAY_IPV4_POOL: ${KARST_OVERLAY_IPV4_POOL:-}
+      KARST_OVERLAY_IPV4_ALLOWED: ${KARST_OVERLAY_IPV4_ALLOWED:-}
     volumes:
       - ../state:/var/lib/karst
       - ../state/netbird:/var/lib/netbird

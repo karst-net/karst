@@ -34,9 +34,9 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceLuidToIndex, CreateIpForwardEntry2, CreateUnicastIpAddressEntry,
-    DeleteIpForwardEntry2, FreeMibTable, GetIpForwardTable2, GetUnicastIpAddressTable,
-    InitializeIpForwardEntry, InitializeUnicastIpAddressEntry, MIB_IPFORWARD_ROW2,
-    MIB_IPFORWARD_TABLE2, MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE,
+    DeleteIpForwardEntry2, DeleteUnicastIpAddressEntry, FreeMibTable, GetIpForwardTable2,
+    GetUnicastIpAddressTable, InitializeIpForwardEntry, InitializeUnicastIpAddressEntry,
+    MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
 use windows_sys::Win32::Networking::WinSock::{
@@ -704,6 +704,29 @@ pub(crate) fn create_unicast_address(luid: Luid, addr: IpAddr, prefix_len: u8) -
     // `CreateUnicastIpAddressEntry`'s only requirement.
     let status = unsafe { CreateUnicastIpAddressEntry(&raw const row) };
     ok_or_last_error(status)
+}
+
+/// Remove `addr` from the interface named by `luid`.
+///
+/// # Errors
+/// An [`io::Error`] from the last Win32 error, except `ERROR_NOT_FOUND`: an
+/// address that is already gone is the desired state, not a failure.
+pub(crate) fn delete_unicast_address(luid: Luid, addr: IpAddr, prefix_len: u8) -> io::Result<()> {
+    // SAFETY: as `create_unicast_address` — `row` is fully initialized by
+    // `InitializeUnicastIpAddressEntry` before the fields that identify the
+    // address are set, and lives for the duration of the call.
+    let mut row: MIB_UNICASTIPADDRESS_ROW = unsafe { mem::zeroed() };
+    unsafe { InitializeUnicastIpAddressEntry(&raw mut row) };
+    row.InterfaceLuid = luid;
+    row.Address = sockaddr_inet(addr);
+    row.OnLinkPrefixLength = prefix_len;
+
+    // SAFETY: as above; `DeleteUnicastIpAddressEntry` only reads `row`.
+    let status = unsafe { DeleteUnicastIpAddressEntry(&raw const row) };
+    match ok_or_last_error(status) {
+        Err(e) if e.raw_os_error() == Some(ERROR_NOT_FOUND) => Ok(()),
+        other => other,
+    }
 }
 
 /// Add an on-link route to `dst/prefix_len` over the interface named by
