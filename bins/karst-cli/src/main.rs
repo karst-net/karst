@@ -151,9 +151,21 @@ fn main() -> ExitCode {
         }
         Ok(reply) => {
             print!("{reply}");
-            ExitCode::SUCCESS
+            exit_code_for(&command, &reply)
         }
         Err(e) => report_request_error(&socket, &e),
+    }
+}
+
+/// A refused exit-node change is a failure, not just text on stdout (#591):
+/// a script running `karst aven exit use <id>` must be able to tell that the
+/// route was unknown or ineligible without parsing the reply.
+fn exit_code_for(command: &Command, reply: &str) -> ExitCode {
+    let changes_exit = matches!(command, Command::ExitUse(_) | Command::ExitDisable);
+    if changes_exit && reply.lines().any(|line| line.starts_with("error =")) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
@@ -442,5 +454,33 @@ mod tests {
             assert!(parse_command("aven", &args).is_some());
             assert!(socket_arg(command_args("aven", &args)).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn a_refused_exit_change_exits_non_zero() {
+        let use_it = Command::ExitUse("exit-eu".to_owned());
+        assert_eq!(
+            exit_code_for(&use_it, "error = \"unknown or ineligible exit route\"\n"),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            exit_code_for(&use_it, "selected = \"exit-eu\"\n"),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            exit_code_for(&use_it, "selected = \"exit-eu\"\napplying = true\n"),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            exit_code_for(
+                &Command::ExitDisable,
+                "error = \"exit-node consent is unavailable\"\n"
+            ),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            exit_code_for(&Command::Status, "error = \"x\"\n"),
+            ExitCode::SUCCESS
+        );
     }
 }

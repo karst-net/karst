@@ -206,7 +206,7 @@ explicit exit-consent actions:
 |---|---|
 | `karst aven status` | Reports the current authenticated subnet/exit offers, local exit selection, forwarding readiness and errors; changes no routing or consent |
 | `karst aven exit list` | Lists eligible exit offers and the current local selection |
-| `karst aven exit use <route-id>` | Gives durable local consent to an eligible default-route offer |
+| `karst aven exit use <route-id>` | Gives durable local consent to an eligible default-route offer. Exits non-zero if the route is unknown or ineligible. With several exit routes offered, any of them can be chosen; switching is local and needs no control-plane change ([#591](https://github.com/karst-net/karst/issues/591)) |
 | `karst aven exit disable` | Withdraws and forgets local exit consent; does not disable Aven forwarding or subnet routing |
 
 These commands use the protected administrative socket; use `sudo` where the

@@ -114,6 +114,13 @@ fn create_temp_file(path: &Path) -> io::Result<TempFile> {
 pub struct Selection {
     path: PathBuf,
     active: Option<String>,
+    /// Set when a committed change needs the default prefix's owner in
+    /// cryptokey routing to move (#591), and taken by the netmap refresh
+    /// loop, which rebuilds the config for it. Only when ownership must
+    /// actually move: a rebuild reconfigures the engine and releases
+    /// discovered paths, which is not free. Not persisted: a restart builds
+    /// its first config from the persisted selection anyway.
+    pending_apply: bool,
 }
 
 impl Selection {
@@ -128,7 +135,11 @@ impl Selection {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        Ok(Self { path, active })
+        Ok(Self {
+            path,
+            active,
+            pending_apply: false,
+        })
     }
 
     #[must_use]
@@ -178,6 +189,17 @@ impl Selection {
         }
         self.active = None;
         Ok(())
+    }
+
+    /// Ask the refresh loop to rebuild the config for the current selection.
+    pub fn request_apply(&mut self) {
+        self.pending_apply = true;
+    }
+
+    /// Whether a selection change still has to be applied to the running
+    /// config, clearing the mark. See `pending_apply`.
+    pub fn take_pending_apply(&mut self) -> bool {
+        std::mem::take(&mut self.pending_apply)
     }
 }
 
@@ -238,6 +260,21 @@ mod tests {
 
         selection.disable().unwrap();
         assert_eq!(Selection::load(&path).unwrap().active(), None);
+    }
+
+    /// #591: a selection change alone never asks for a config rebuild; only
+    /// an explicit request does, because a rebuild reconfigures the engine.
+    #[test]
+    fn a_rebuild_is_requested_only_explicitly_and_taken_once() {
+        let dir = Scratch::new("exit-apply");
+        let mut selection = Selection::load(dir.join("state").join("selected")).unwrap();
+        selection.select("exit-eu").unwrap();
+        selection.disable().unwrap();
+        assert!(!selection.take_pending_apply());
+
+        selection.request_apply();
+        assert!(selection.take_pending_apply());
+        assert!(!selection.take_pending_apply(), "taken once");
     }
 
     #[test]

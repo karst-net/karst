@@ -198,6 +198,7 @@ fn local() -> LocalSettings {
         userspace_socks5_listen: None,
         userspace_publish: Vec::new(),
         nat64: None,
+        selected_exit: None,
         exit_node_state_file: None,
         aven_forwarding: true,
         datapath_workers: 1,

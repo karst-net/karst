@@ -863,6 +863,16 @@ fn run_engine(
         estavelle_ca_file: config.estavelle_ca_file.clone(),
         prefer_quic_estavelle: config.prefer_quic_estavelle,
         exit_node_state_file: config.exit_node_state_file.clone(),
+        // Read on every rebuild, not captured once: `karst aven exit use`
+        // changes it at run time and marks the selection for the refresh
+        // loop to apply (#591).
+        selected_exit: exit_node.as_ref().and_then(|selection| {
+            selection
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .active()
+                .map(str::to_owned)
+        }),
         aven_forwarding: config.aven_forwarding,
         datapath_workers: config.datapath_workers,
         anchor_probe_enabled: config.anchor_probe_enabled,
@@ -3616,6 +3626,14 @@ fn exit_node_command(
             if let Err(error) = state.select(route_id) {
                 return format!("error = {:?}\n", error.to_string());
             }
+            // #591: when another exit's gateway still owns the default prefix
+            // in the running config, routing to it now would send this
+            // node's traffic to the wrong exit. The refresh loop rebuilds the
+            // config for the new selection on its next tick and applies it.
+            if !exit_owned_by(config, route_id) {
+                state.request_apply();
+                return format!("selected = {route_id:?}\napplying = true\n");
+            }
             if let Err(error) = reconcile_exit(
                 routes,
                 policy,
@@ -3639,6 +3657,12 @@ fn exit_node_command(
             if let Err(error) = state.disable() {
                 return format!("error = {:?}\n", error.to_string());
             }
+            // #591: with nothing selected the default prefix belongs to the
+            // deterministic owner again. Rebuild only if a previous choice
+            // had moved it elsewhere; otherwise there is nothing to undo.
+            if !default_exit_owners_in_place(config) {
+                state.request_apply();
+            }
             if let Err(error) = reconcile_exit(
                 routes,
                 policy,
@@ -3654,6 +3678,34 @@ fn exit_node_command(
         }
         _ => unreachable!("only exit-node commands reach this handler"),
     }
+}
+
+/// Whether `route_id`'s gateway already owns its exit prefix in `config`'s
+/// cryptokey routing (#591): true for the deterministic owner, and for any
+/// exit once the config has been rebuilt for that selection.
+fn exit_owned_by(config: &Config, route_id: &str) -> bool {
+    config
+        .route_offers
+        .iter()
+        .find(|offer| {
+            offer.route_id == route_id
+                && offer.kind == crate::route_offer::Kind::Exit
+                && offer.role == crate::route_offer::Role::Recipient
+        })
+        .is_some_and(|offer| {
+            config.peers.iter().any(|peer| {
+                peer.node_id == offer.aven_id && peer.allowed_ips.contains(&offer.prefix)
+            })
+        })
+}
+
+/// Whether every default prefix is owned by the gateway it would have with no
+/// exit selected (#591), i.e. whether withdrawing a selection needs no
+/// config rebuild.
+fn default_exit_owners_in_place(config: &Config) -> bool {
+    crate::route_offer::exit_owners(&config.route_offers, None)
+        .iter()
+        .all(|route_id| exit_owned_by(config, route_id))
 }
 
 /// The routes this node has installed, so a reconfiguration can diff them.
@@ -5692,7 +5744,18 @@ fn refresh_netmap(
         // packets are not merely late — they are delivered nowhere. A whole
         // refresh interval of that is the one case where waiting for the next
         // tick is not free, and a deprovisioning notice is the other.
-        if !due && Instant::now() < next && chosen == published {
+        // #591: a changed exit selection is applied by rebuilding the config
+        // from the netmap this client already holds, with no round trip, so
+        // the chosen exit's gateway owns the default prefix before anything
+        // is routed to it.
+        let exit_rebuild = exit_node.is_some_and(|selection| {
+            selection
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take_pending_apply()
+        });
+        let local_only = exit_rebuild && !due && Instant::now() < next && chosen == published;
+        if !due && !exit_rebuild && Instant::now() < next && chosen == published {
             // GitHub issue #155 diagnostic: a push the reader task decoded but
             // that has sat for longer than `PUSH_STALL_WARNING` without this
             // loop reacting to it — reproducing the stall the live trials
@@ -5716,7 +5779,9 @@ fn refresh_netmap(
             }
             continue;
         }
-        next = Instant::now() + client.refresh_interval();
+        if !local_only {
+            next = Instant::now() + client.refresh_interval();
+        }
         client.set_home_estavelle(chosen);
         let epoch = client.netmap().psk_epoch;
         let sessions = engine
@@ -5854,7 +5919,11 @@ fn refresh_netmap(
         );
         published = chosen;
 
-        let synced = runtime.block_on(client.sync());
+        let synced = if local_only {
+            Ok(crate::netmap::Outcome::Unchanged)
+        } else {
+            runtime.block_on(client.sync())
+        };
         if synced.is_ok() {
             next = Instant::now() + client.refresh_interval();
         }
@@ -6037,6 +6106,30 @@ fn refresh_netmap(
             tun,
             relayed,
         );
+        // #591: the reconcile above ran against the engine's previous config,
+        // in which a newly chosen exit's gateway did not yet own the default
+        // prefix, so its established-session check could not pass. Now that
+        // the engine holds the rebuilt config, apply the selection for real.
+        if exit_rebuild {
+            let selected = exit_node.and_then(|selection| {
+                selection
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .active()
+                    .map(str::to_owned)
+            });
+            if let Err(error) = reconcile_exit(
+                routes,
+                exit_policy,
+                tun,
+                &updated,
+                Some(engine),
+                control_endpoint,
+                selected.as_deref(),
+            ) {
+                tracing::warn!("karstd: exit selection is dormant after applying it: {error}");
+            }
+        }
     }
 }
 

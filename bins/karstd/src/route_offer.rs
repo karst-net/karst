@@ -32,6 +32,10 @@ pub enum Role {
 enum RouteKey {
     Prefix(String),
     Zone(String),
+    /// A default-route (exit) offer, grouped by its route rather than its
+    /// prefix (#591): two exit routes are two exits a client may choose
+    /// between, not two HA candidates for one.
+    Exit(String),
 }
 
 /// Canonicalize a `dns_zone`: ASCII lower-case, no trailing root dot, and
@@ -219,6 +223,7 @@ impl Offer {
     fn group_key(&self) -> (RouteKey, Role) {
         let key = match &self.dns_zone {
             Some(zone) => RouteKey::Zone(zone.clone()),
+            None if self.kind == Kind::Exit => RouteKey::Exit(self.route_id.clone()),
             None => RouteKey::Prefix(self.prefix_text.clone()),
         };
         (key, self.role)
@@ -313,7 +318,10 @@ pub fn parse_all(wire: Vec<pb::KarstRouteOffer>, self_id: &[u8]) -> Result<Vec<O
 /// hard-rejects two peers claiming the same prefix, by design, so handing
 /// `config.rs` more than one candidate for the same prefix would only move
 /// the old whole-netmap rejection one layer deeper into a config-build
-/// failure. Candidates that agree on kind, masquerade, and `keep_route`
+/// failure. Exit offers are the exception (#591): they are grouped by route,
+/// not prefix, because distinct exit routes are distinct exits a client
+/// chooses between; [`exit_owners`] then picks the one that owns the default
+/// prefix. Candidates that agree on kind, masquerade, and `keep_route`
 /// (already enforced by `parse_all`) are one HA family: the lowest metric
 /// wins, tied by the lexicographically smallest gateway id — a pure
 /// function of the candidate set, so every recipient presented with the
@@ -329,6 +337,49 @@ pub fn parse_all(wire: Vec<pb::KarstRouteOffer>, self_id: &[u8]) -> Result<Vec<O
 /// discussion on GitHub issue #109.
 #[must_use]
 pub fn select_effective(offers: &[Offer]) -> Vec<Offer> {
+    select_effective_inner(offers)
+}
+
+/// The route IDs whose gateway owns each default prefix in cryptokey routing
+/// (#591), given `effective` from [`select_effective`].
+///
+/// `select_effective` keeps every distinct exit route so a node can choose
+/// between them, but `AllowedIps::build` allows one owner per prefix. Per
+/// exit prefix, the owner is `selected` when it names one of the offered
+/// recipient exits for that prefix, and otherwise the lowest metric, tied by
+/// the smallest gateway id: exactly the winner a single HA family has always
+/// had, so a node with one exit, or no selection, routes as before.
+#[must_use]
+pub fn exit_owners(
+    effective: &[Offer],
+    selected: Option<&str>,
+) -> std::collections::BTreeSet<String> {
+    let mut owners: std::collections::BTreeMap<&str, &Offer> = std::collections::BTreeMap::new();
+    let exits = effective
+        .iter()
+        .filter(|o| o.kind == Kind::Exit && o.role == Role::Recipient && o.dns_zone.is_none());
+    for offer in exits {
+        let prefer = |candidate: &Offer, current: &Offer| {
+            let chosen = |o: &Offer| Some(o.route_id.as_str()) == selected;
+            match (chosen(candidate), chosen(current)) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => (candidate.metric, &candidate.aven_id) < (current.metric, &current.aven_id),
+            }
+        };
+        owners
+            .entry(offer.prefix_text.as_str())
+            .and_modify(|best| {
+                if prefer(offer, best) {
+                    *best = offer;
+                }
+            })
+            .or_insert(offer);
+    }
+    owners.into_values().map(|o| o.route_id.clone()).collect()
+}
+
+fn select_effective_inner(offers: &[Offer]) -> Vec<Offer> {
     let mut winners: std::collections::BTreeMap<(RouteKey, Role), &Offer> =
         std::collections::BTreeMap::new();
     for offer in offers {
@@ -692,5 +743,52 @@ mod tests {
             "two different zones sharing a prefix must both survive, not \
              collapse into one HA family"
         );
+    }
+
+    fn exit_offer(route_id: &str, gateway: &[u8], metric: u32) -> Offer {
+        let mut w = wire(
+            "0.0.0.0/0",
+            pb::KarstRouteKind::Exit,
+            pb::KarstRouteRole::Recipient,
+        );
+        w.route_id = route_id.to_owned();
+        w.aven_id = gateway.to_vec();
+        w.metric = metric;
+        Offer::from_wire(w, b"self").expect("valid")
+    }
+
+    /// #591: distinct exit routes stay distinct; gateways of one route are
+    /// still one HA family.
+    #[test]
+    fn exit_routes_are_grouped_by_route_not_prefix() {
+        let effective = select_effective(&[
+            exit_offer("denver", b"gw-d2", 100),
+            exit_offer("denver", b"gw-d1", 100),
+            exit_offer("oregon", b"gw-o", 50),
+        ]);
+        let picked: Vec<(&str, &[u8])> = effective
+            .iter()
+            .map(|o| (o.route_id.as_str(), o.aven_id.as_slice()))
+            .collect();
+        assert_eq!(
+            picked,
+            [("denver", &b"gw-d1"[..]), ("oregon", &b"gw-o"[..])]
+        );
+    }
+
+    #[test]
+    fn the_default_prefix_owner_follows_the_selection_then_the_old_rule() {
+        let effective = select_effective(&[
+            exit_offer("denver", b"gw-d", 100),
+            exit_offer("oregon", b"gw-o", 50),
+        ]);
+        let owners = |selected| {
+            exit_owners(&effective, selected)
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(owners(None), ["oregon"], "lowest metric, as before");
+        assert_eq!(owners(Some("denver")), ["denver"]);
+        assert_eq!(owners(Some("unknown")), ["oregon"]);
     }
 }
