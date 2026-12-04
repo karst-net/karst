@@ -140,6 +140,16 @@ const karstEstavelleAllocateControlAPIBaseEnv = "KARST_ESTAVELLE_ALLOCATE_CONTRO
 // certificate, unlike an enroll token, is public by design.
 const karstEstavelleAllocateControlAPICACertPEMEnv = "KARST_ESTAVELLE_ALLOCATE_CONTROL_API_CA_PEM"
 
+// karstEnrollmentRelayCAFileEnv names the estavelle's own certificate when no
+// public CA issued it (the compose/Nomad bootstrap's state/tls/relay.crt).
+// Control hands it out as relay_ca -- in the console's enrollment metadata,
+// so its invitations carry it, and in every aven allocation's invitation
+// (ADR-0071) -- so enrolled nodes can complete TLS to that estavelle. Unset
+// means invitations carry no relay CA, as before. A missing file is logged
+// and skipped rather than fatal: an estavelle switched to a public
+// certificate needs none.
+const karstEnrollmentRelayCAFileEnv = "KARST_ENROLLMENT_RELAY_CA_FILE"
+
 // karstEstavelleAllocateMaxConcurrentEnv is the per-account ceiling on
 // non-terminal (not yet fully deprovisioned) relay allocations --
 // ADR-0045 §6 bullet 4's "hard ceilings... are mandatory configuration,
@@ -260,6 +270,7 @@ func main() {
 	scalerAdvisorURL := strings.TrimSuffix(os.Getenv(karstScalerAdvisorURLEnv), "/")
 	estavelleAllocateControlAPIBase := strings.TrimSuffix(os.Getenv(karstEstavelleAllocateControlAPIBaseEnv), "/")
 	estavelleAllocateControlAPICACertPEM := os.Getenv(karstEstavelleAllocateControlAPICACertPEMEnv)
+	enrollmentRelayCAPEM := loadEnrollmentRelayCA(os.Getenv(karstEnrollmentRelayCAFileEnv))
 
 	estavelleAllocateMaxConcurrent, warnRefuseAll, err := parseEstavelleAllocateMaxConcurrent(os.Getenv(karstEstavelleAllocateMaxConcurrentEnv))
 	if err != nil {
@@ -313,7 +324,7 @@ func main() {
 	cmd.SetNewServer(func(cfg *nbserver.Config) nbserver.Server {
 		rejectLegacyTurnConfig(cfg)
 		s := nbserver.NewServer(cfg)
-		k, err := bootstrap.Install(s, pol, estavelles, tenancyGrants, allowedRegions, ephemeralAnchors, scalerAdvisorURL, demandHistoryInterval, demandHistoryRetention, estavelleAllocateControlAPIBase, estavelleAllocateControlAPICACertPEM, estavelleAllocateMaxConcurrent)
+		k, err := bootstrap.Install(s, pol, estavelles, tenancyGrants, allowedRegions, ephemeralAnchors, scalerAdvisorURL, demandHistoryInterval, demandHistoryRetention, estavelleAllocateControlAPIBase, estavelleAllocateControlAPICACertPEM, estavelleAllocateMaxConcurrent, enrollmentRelayCAPEM)
 		if err != nil {
 			// Failing to start is deliberate. A management server that comes up
 			// without KarstControlService looks healthy and silently accepts no
@@ -676,4 +687,24 @@ func loadPolicy() (*policy.Document, error) {
 	}
 	log.Infof("karst: loaded policy from %s (%d rules)", path, len(doc.ACLs))
 	return doc, nil
+}
+
+// loadEnrollmentRelayCA reads KARST_ENROLLMENT_RELAY_CA_FILE. Anything that
+// is not a PEM certificate is dropped with a log line rather than handed to
+// every enrolling node, which would refuse the whole invitation over it.
+func loadEnrollmentRelayCA(path string) string {
+	if path == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		log.Printf("karst: %s=%s: %v -- invitations will carry no relay CA", karstEnrollmentRelayCAFileEnv, path, err)
+		return ""
+	}
+	text := strings.TrimSpace(string(raw))
+	if !strings.Contains(text, "-----BEGIN CERTIFICATE-----") || len(text) > 32768 {
+		log.Printf("karst: %s=%s is not a PEM certificate of at most 32 KiB -- invitations will carry no relay CA", karstEnrollmentRelayCAFileEnv, path)
+		return ""
+	}
+	return text + "\n"
 }

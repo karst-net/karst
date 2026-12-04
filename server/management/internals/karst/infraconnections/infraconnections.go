@@ -212,7 +212,10 @@ func accountFromContext(ctx context.Context) (string, error) {
 // a pre-registered, parameterized job this connection dispatches an estavelle
 // instance from, plus an optional datacenter passed through as dispatch
 // Meta. Meaningful only for Type TypeNomad, Mode ModeReadWrite, the same
-// gating the AWS fields already follow.
+// gating the AWS fields already follow. LaunchNomadAvenJobID is the second
+// parameterized job an aven allocation dispatches (ADR-0071) -- karstd with
+// NET_ADMIN and /dev/net/tun rather than karst-estavelle; empty means the
+// connection launches no avens.
 //
 // LaunchKubernetesNamespace/LaunchKubernetesImage/LaunchKubernetesCPU/
 // LaunchKubernetesMemory/LaunchKubernetesServiceAccount (ADR-0067) are the
@@ -248,6 +251,7 @@ type Account struct {
 	LaunchEc2CapacityProvider      string   `gorm:"column:launch_ec2_capacity_provider"`
 	LaunchNomadJobID               string   `gorm:"column:launch_nomad_job_id"`
 	LaunchNomadDatacenter          string   `gorm:"column:launch_nomad_datacenter"`
+	LaunchNomadAvenJobID           string   `gorm:"column:launch_nomad_aven_job_id"`
 	LaunchKubernetesNamespace      string   `gorm:"column:launch_kubernetes_namespace"`
 	LaunchKubernetesImage          string   `gorm:"column:launch_kubernetes_image"`
 	LaunchKubernetesCPU            string   `gorm:"column:launch_kubernetes_cpu"`
@@ -315,6 +319,7 @@ type Response struct {
 	LaunchEc2CapacityProvider      string     `json:"launch_ec2_capacity_provider,omitempty"`
 	LaunchNomadJobID               string     `json:"launch_nomad_job_id,omitempty"`
 	LaunchNomadDatacenter          string     `json:"launch_nomad_datacenter,omitempty"`
+	LaunchNomadAvenJobID           string     `json:"launch_nomad_aven_job_id,omitempty"`
 	LaunchKubernetesNamespace      string     `json:"launch_kubernetes_namespace,omitempty"`
 	LaunchKubernetesImage          string     `json:"launch_kubernetes_image,omitempty"`
 	LaunchKubernetesCPU            string     `json:"launch_kubernetes_cpu,omitempty"`
@@ -337,6 +342,7 @@ func (a *Account) ToResponse() Response {
 		LaunchPullCredentialsSecretARN: a.LaunchPullCredentialsSecretARN,
 		LaunchComputeType:              a.LaunchComputeType, LaunchEc2CapacityProvider: a.LaunchEc2CapacityProvider,
 		LaunchNomadJobID: a.LaunchNomadJobID, LaunchNomadDatacenter: a.LaunchNomadDatacenter,
+		LaunchNomadAvenJobID:      a.LaunchNomadAvenJobID,
 		LaunchKubernetesNamespace: a.LaunchKubernetesNamespace, LaunchKubernetesImage: a.LaunchKubernetesImage,
 		LaunchKubernetesCPU: a.LaunchKubernetesCPU, LaunchKubernetesMemory: a.LaunchKubernetesMemory,
 		LaunchKubernetesServiceAccount: a.LaunchKubernetesServiceAccount,
@@ -615,6 +621,9 @@ func (s *Store) UpdateLaunchDefaults(ctx context.Context, id string, req UpdateL
 type UpdateNomadLaunchDefaultsRequest struct {
 	JobID      string `json:"job_id,omitempty"`
 	Datacenter string `json:"datacenter,omitempty"`
+	// AvenJobID is the parameterized karstd job aven allocations dispatch
+	// (ADR-0071). Optional: empty means this connection launches no avens.
+	AvenJobID string `json:"aven_job_id,omitempty"`
 }
 
 // UpdateNomadLaunchDefaults sets this connection's Nomad launch shape.
@@ -637,14 +646,15 @@ func (s *Store) UpdateNomadLaunchDefaults(ctx context.Context, id string, req Up
 	if record.Type != TypeNomad || record.Mode != ModeReadWrite {
 		return nil, fmt.Errorf("%w: launch defaults only apply to a read-write Nomad connection", ErrInvalid)
 	}
-	update := Account{LaunchNomadJobID: req.JobID, LaunchNomadDatacenter: req.Datacenter}
+	update := Account{LaunchNomadJobID: req.JobID, LaunchNomadDatacenter: req.Datacenter, LaunchNomadAvenJobID: req.AvenJobID}
 	err = s.db.WithContext(ctx).Model(&record).
-		Select("LaunchNomadJobID", "LaunchNomadDatacenter").
+		Select("LaunchNomadJobID", "LaunchNomadDatacenter", "LaunchNomadAvenJobID").
 		Updates(update).Error
 	if err != nil {
 		return nil, fmt.Errorf("cloud accounts: update nomad launch defaults: %w", err)
 	}
 	record.LaunchNomadJobID, record.LaunchNomadDatacenter = update.LaunchNomadJobID, update.LaunchNomadDatacenter
+	record.LaunchNomadAvenJobID = update.LaunchNomadAvenJobID
 	return &record, nil
 }
 

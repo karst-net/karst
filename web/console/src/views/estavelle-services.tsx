@@ -118,7 +118,7 @@ export function EstavelleServices() {
       </Rows>}
 
     <h3>Estavelle allocations</h3>
-    <p className="lede">ADR-0063: name a host, pick its infrastructure connection and location, and choose the permitted groups — provisioning and granting access happen in the background. Internet egress is not yet supported by this workflow.</p>
+    <p className="lede">ADR-0063: name a host, pick its infrastructure connection and location, and choose the permitted groups — provisioning and granting access happen in the background. For internet egress, provision an aven (Avens → Provisioned).</p>
     {allocations.error && <Failure message={allocations.error} retry={allocations.reload} />}
     {!allocations.error && (allocations.value ?? []).length === 0
       ? <EmptyState title="No estavelle allocations">Use Add estavelle — "No, provision one for me" — to provision a new host through a real infrastructure connection.</EmptyState>

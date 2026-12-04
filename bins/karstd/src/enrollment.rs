@@ -351,6 +351,106 @@ impl SetAside {
 }
 
 fn enroll_bundle(bundle: Bundle, config_path: &Path, state_dir: &Path) -> Result<(), String> {
+    enroll_bundle_as(bundle, config_path, state_dir, Role::Device)
+}
+
+/// What the node being enrolled is for, which decides the few configuration
+/// defaults that differ between a person's device and unattended
+/// infrastructure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// A desktop, laptop or server someone uses: mesh DNS on, wired into the
+    /// host resolver, as before this distinction existed.
+    Device,
+    /// An aven container launched by an aven allocation (#592). Nothing on
+    /// it resolves mesh names, and a container has no host resolver to wire
+    /// into, so mesh DNS stays off rather than failing to integrate.
+    Headless,
+}
+
+impl Role {
+    /// Adds the configuration sections this role differs in.
+    fn apply(self, config: &mut toml::Table) {
+        if self == Self::Headless {
+            let mut dns = toml::Table::new();
+            dns.insert("enabled".into(), false.into());
+            config.insert("dns".into(), dns.into());
+        }
+    }
+}
+
+/// The environment variable carrying a `karst-invite-v1:` invitation for an
+/// unattended first boot -- how a container aven launched from the admin
+/// console enrolls itself (#592), the karstd counterpart of
+/// `karst-estavelle`'s `KARST_ENROLL_TOKEN`.
+pub const INVITATION_ENV: &str = "KARST_INVITATION";
+/// Overrides [`DEFAULT_STATE_DIR`] for [`enroll_from_env`].
+pub const STATE_DIR_ENV: &str = "KARST_STATE_DIR";
+/// Where [`enroll_from_env`] keeps keys and caches unless told otherwise --
+/// the same directory the Linux packages and `karst setup` use.
+pub const DEFAULT_STATE_DIR: &str = "/var/lib/karst";
+
+/// What [`enroll_from_env`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum EnvEnrollment {
+    /// [`INVITATION_ENV`] is unset: an ordinary start.
+    NotRequested,
+    /// The configuration already exists -- a restarted container whose
+    /// state survived. The invitation is single-use and already spent, so it
+    /// is ignored rather than presented again.
+    AlreadyEnrolled,
+    /// This start enrolled the node and wrote its configuration.
+    Enrolled,
+}
+
+/// Enroll from [`INVITATION_ENV`] before the daemon loads `config_path`, so a
+/// container image needs no setup script of its own. Does nothing when the
+/// variable is unset or the node is already enrolled.
+///
+/// # Errors
+/// As [`enroll_invitation`], or when the variable is not UTF-8.
+pub fn enroll_from_env(config_path: &Path) -> Result<EnvEnrollment, String> {
+    enroll_from(
+        std::env::var_os(INVITATION_ENV),
+        std::env::var_os(STATE_DIR_ENV),
+        config_path,
+    )
+}
+
+fn enroll_from(
+    invitation: Option<std::ffi::OsString>,
+    state_dir: Option<std::ffi::OsString>,
+    config_path: &Path,
+) -> Result<EnvEnrollment, String> {
+    let Some(invitation) = invitation else {
+        return Ok(EnvEnrollment::NotRequested);
+    };
+    if config_path.symlink_metadata().is_ok() {
+        return Ok(EnvEnrollment::AlreadyEnrolled);
+    }
+    let invitation = zeroize::Zeroizing::new(
+        invitation
+            .into_string()
+            .map_err(|_| format!("{INVITATION_ENV} is not valid UTF-8"))?,
+    );
+    let state_dir = state_dir
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| PathBuf::from(DEFAULT_STATE_DIR), PathBuf::from);
+    enroll_bundle_as(
+        parse_invitation(&invitation)?,
+        config_path,
+        &state_dir,
+        Role::Headless,
+    )?;
+    Ok(EnvEnrollment::Enrolled)
+}
+
+fn enroll_bundle_as(
+    bundle: Bundle,
+    config_path: &Path,
+    state_dir: &Path,
+    role: Role,
+) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     if !config_path.is_absolute() || !state_dir.is_absolute() {
         return Err("configuration and state paths must be absolute".to_owned());
@@ -427,6 +527,7 @@ fn enroll_bundle(bundle: Bundle, config_path: &Path, state_dir: &Path) -> Result
     let mut config = toml::Table::new();
     config.insert("node".into(), node.into());
     config.insert("control".into(), control.clone().into());
+    role.apply(&mut config);
     let text = toml::to_string(&config).map_err(|_| "cannot serialize configuration")?;
     // A non-secret staging file allows use of the normal key/config validator.
     // It is never the service's config, so a failed attempt cannot start a tunnel.
@@ -462,6 +563,52 @@ mod tests {
     use super::*;
     use crate::scratch::Scratch;
     use std::os::unix::fs::{symlink, PermissionsExt as _};
+
+    #[test]
+    fn environment_enrollment_only_runs_for_a_fresh_node() {
+        let scratch = Scratch::new("env-enroll");
+        let config = scratch.path().join("karstd.toml");
+        assert_eq!(
+            enroll_from(None, None, &config).unwrap(),
+            EnvEnrollment::NotRequested
+        );
+        fs::write(&config, "").unwrap();
+        // Already enrolled: the spent invitation is never parsed again.
+        assert_eq!(
+            enroll_from(Some("not an invitation".into()), None, &config).unwrap(),
+            EnvEnrollment::AlreadyEnrolled
+        );
+    }
+
+    #[test]
+    fn a_headless_node_runs_without_mesh_dns() {
+        let mut device = toml::Table::new();
+        Role::Device.apply(&mut device);
+        assert!(
+            device.get("dns").is_none(),
+            "a device keeps the DNS defaults"
+        );
+        let mut headless = toml::Table::new();
+        Role::Headless.apply(&mut headless);
+        let config: crate::config::DnsSection =
+            headless.get("dns").cloned().unwrap().try_into().unwrap();
+        assert!(!config.enabled);
+    }
+
+    #[test]
+    fn environment_enrollment_never_echoes_the_invitation() {
+        let scratch = Scratch::new("env-enroll-bad");
+        let config = scratch.path().join("karstd.toml");
+        let secret = "SECRET-DO-NOT-ECHO";
+        let error = enroll_from(
+            Some(format!("karst-invite-v2:{secret}").into()),
+            Some(scratch.path().join("state").into()),
+            &config,
+        )
+        .unwrap_err();
+        assert!(!error.contains(secret), "{error}");
+        assert!(!config.exists());
+    }
 
     #[test]
     fn invitation_validation_never_echoes_credentials() {

@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright the Karst contributors.
+
+import { useEffect, useState } from "react";
+import { Dialog, EmptyState, Status } from "@karst-net/ui";
+import type { AvenAllocation, DiscoveredResource } from "@karst-net/api-client";
+import { api } from "../api";
+import { Failure, Notice, Rows, useMutation, usePolledResource, useResource } from "../common";
+import { avenAllocationStatus, avenCapabilities, parseSubnets } from "../aven-allocation-status";
+import { recentKarstReleases } from "../karst-releases";
+import { GroupPicker } from "./access";
+
+/** Provisioned avens (ADR-0071, issue #592): exit and subnet nodes control
+ * launches on an infrastructure connection, enrolls, and offers routes for —
+ * and tears all of it down again — with no host to set up by hand. */
+export function AvenAllocations() {
+  const allocations = usePolledResource(api.avenAllocations, 15_000);
+  const groups = usePolledResource(api.groups, 60_000);
+  const connections = useResource(api.infrastructureConnections);
+  const { message, setMessage, run } = useMutation(() => allocations.reload());
+  const [provisioning, setProvisioning] = useState(false);
+
+  const groupName = (id: string) => groups.value?.find(group => group.id === id)?.name ?? "Unavailable group";
+  const connectionName = (id?: string) => { const c = connections.value?.find(connection => connection.id === id); return c ? (c.label || c.type) : id; };
+  const deprovision = (allocation: AvenAllocation) => {
+    if (!confirm(`Deprovision ${allocation.name}? Its routes are withdrawn and its peer removed first, then the instance is destroyed. Clients using it as their exit lose internet access through it immediately.`)) return;
+    void run(() => api.deprovisionAvenAllocation(allocation.id!, allocation.revision!), `${allocation.name} deprovisioning requested.`);
+  };
+  const remove = (allocation: AvenAllocation) => {
+    if (!confirm(`Remove the ${allocation.name} record? Nothing it created remains.`)) return;
+    void run(() => api.deleteAvenAllocation(allocation.id!, allocation.revision!), `${allocation.name} record was removed.`);
+  };
+
+  return <section aria-label="Provisioned avens">
+    <h3>Provisioned avens</h3>
+    <p className="lede">Exit and subnet nodes Karst runs for you on an infrastructure connection. Control launches the node, enrolls it with a single-use key, and offers its routes to the groups you choose; deprovisioning withdraws the routes before the instance is destroyed.</p>
+    <div className="actions"><button className="primary" onClick={() => { setMessage(undefined); setProvisioning(true); }}>Provision an aven</button></div>
+    <Notice message={message} />
+    {allocations.error && <Failure message={allocations.error} retry={allocations.reload} />}
+    {!allocations.error && (allocations.value ?? []).length === 0
+      ? <EmptyState title="No provisioned avens">Provision one to offer an internet exit or a subnet from a location on one of your infrastructure connections.</EmptyState>
+      : <Rows head={<><th>Name</th><th>Where</th><th>Offers</th><th>Offered to</th><th>Status</th><th>Actions</th></>}>
+        {(allocations.value ?? []).map(allocation => {
+          const status = avenAllocationStatus(allocation);
+          const canDeprovision = allocation.state === "ready" || allocation.state === "failed";
+          const canRemove = allocation.state === "requested" || allocation.state === "deprovisioned";
+          return <tr key={allocation.id}>
+            <td><strong>{allocation.name}</strong>{allocation.image && <><br /><code>{allocation.image.split(":").pop()}</code></>}</td>
+            <td>{connectionName(allocation.infra_connection_id)}: <code>{allocation.location}</code></td>
+            <td>{avenCapabilities(allocation)}</td>
+            <td>{groups.error ? "Group names unavailable" : (allocation.permitted_groups ?? []).map(groupName).join(", ")}</td>
+            <td><Status state={status.state} label={status.label} /></td>
+            <td><div className="actions">
+              {canDeprovision && <button onClick={() => deprovision(allocation)}>Deprovision</button>}
+              {canRemove && <button className="danger" onClick={() => remove(allocation)}>Remove</button>}
+            </div></td>
+          </tr>;
+        })}
+      </Rows>}
+    {provisioning && <ProvisionAven onClose={() => setProvisioning(false)} onProvisioned={() => { setProvisioning(false); allocations.reload(); setMessage("Aven requested. It shows as launching until the node enrolls, then offers its routes."); }} />}
+  </section>;
+}
+
+/** The create form: connection and authorized location as the estavelle
+ * allocation dialog picks them, plus what the aven offers and to whom. */
+function ProvisionAven({ onClose, onProvisioned }: { onClose: () => void; onProvisioned: () => void }) {
+  const connectionsResource = useResource(api.infrastructureConnections);
+  const connections = (connectionsResource.value ?? []).filter(c => c.supports_allocation);
+  const groups = useResource(api.groups);
+  const authorizedLocations = useResource(api.locations);
+  const releases = useResource(recentKarstReleases);
+  const [connectionId, setConnectionId] = useState("");
+  const resources = useResource(() => connectionId ? api.infrastructureConnectionResources(connectionId) : Promise.resolve([] as DiscoveredResource[]), [connectionId]);
+  const [location, setLocation] = useState("");
+  const [name, setName] = useState("");
+  const [exitV4, setExitV4] = useState(true);
+  const [exitV6, setExitV6] = useState(false);
+  const [subnetText, setSubnetText] = useState("");
+  const [permittedGroups, setPermittedGroups] = useState<string[]>([]);
+  const [version, setVersion] = useState("");
+  useEffect(() => { if (!version && releases.value?.length) setVersion(releases.value[0]); }, [releases.value]);
+  const [review, setReview] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string>();
+
+  const connection = connections.find(c => c.id === connectionId);
+  const authorized = new Set((authorizedLocations.value ?? []).map(l => `${l.lat},${l.lon}`));
+  const locations = (resources.value ?? []).filter(r => {
+    const lat = r.lat ?? connection?.lat; const lon = r.lon ?? connection?.lon;
+    return lat !== undefined && lon !== undefined && authorized.has(`${lat},${lon}`);
+  });
+  const resource = locations.find(r => r.code === location);
+  const subnets = parseSubnets(subnetText);
+  const offersSomething = exitV4 || exitV6 || subnets.length > 0;
+  const ready = Boolean(name.trim() && connection && resource && version.trim() && permittedGroups.length > 0 && offersSomething);
+
+  const apply = async () => {
+    setBusy(true); setMessage(undefined);
+    try {
+      await api.allocateAven({ name: name.trim(), infra_connection_id: connectionId, location, exit_v4: exitV4, exit_v6: exitV6, subnets, permitted_groups: permittedGroups, image: version.trim() });
+      onProvisioned();
+    } catch (error) { setMessage((error as Error).message); setReview(false); }
+    finally { setBusy(false); }
+  };
+
+  return <Dialog open title="Provision an aven" onClose={() => { if (!busy) onClose(); }}>
+    {message && <p role="alert">{message}</p>}
+    {connectionsResource.error && <Failure message={connectionsResource.error} retry={connectionsResource.reload} />}
+    {groups.error && <Failure message={groups.error} retry={groups.reload} />}
+    {!review ? <form onSubmit={event => { event.preventDefault(); setReview(true); setAcknowledged(false); }}>
+      <label>Name<input required maxLength={64} placeholder="denver" value={name} onChange={event => setName(event.target.value)} /></label>
+      <p className="lede">Clients see it as the route <code>aven-{(name.trim() || "name").toLowerCase().replaceAll(" ", "-")}</code> when choosing an exit.</p>
+      <label>Infrastructure connection<select aria-label="Infrastructure connection" required value={connectionId} onChange={event => { setConnectionId(event.target.value); setLocation(""); }}>
+        <option value="">Choose one…</option>
+        {connections.map(c => <option key={c.id} value={c.id}>{c.label || c.type} ({c.type.toUpperCase()})</option>)}
+      </select></label>
+      {connection?.type === "aws" && connection.launch_compute_type !== "ec2" && <p role="status">This AWS connection launches on Fargate, which cannot run an aven (no NET_ADMIN or TUN device). Redeploy its launch defaults with ComputeType=ec2 and set compute type and EC2 capacity provider in Settings first.</p>}
+      {connection?.type === "nomad" && !connection.launch_nomad_aven_job_id && <p role="status">This Nomad connection has no aven job. Register a parameterized karstd job and set it as the aven job ID in Settings first.</p>}
+      {connectionId && (resources.loading || authorizedLocations.loading
+        ? <p>Loading locations…</p>
+        : resources.error ? <Failure message={resources.error} retry={resources.reload} />
+          : <><label>Location<select aria-label="Location" required value={location} onChange={event => setLocation(event.target.value)}>
+            <option value="">Choose one…</option>
+            {locations.map(r => <option key={r.code} value={r.code}>{r.name ? `${r.name} (${r.code})` : r.code}</option>)}
+          </select></label>
+          {locations.length === 0 && <p className="lede">None of this connection's locations are authorized yet — add one on the Authorized locations page first.</p>}</>)}
+      <fieldset><legend>Offers</legend>
+        <label><input type="checkbox" checked={exitV4} onChange={event => setExitV4(event.target.checked)} />IPv4 internet exit (0.0.0.0/0)</label>
+        <label><input type="checkbox" checked={exitV6} onChange={event => setExitV6(event.target.checked)} />IPv6 internet exit (::/0)</label>
+        <label>Subnets (optional)<textarea aria-label="Subnets" rows={2} placeholder="10.20.0.0/16" value={subnetText} onChange={event => setSubnetText(event.target.value)} /></label>
+        <p className="lede">An exit is only offered: each client opts in with <code>karst aven exit use</code>, and the account policy must allow the destinations (for an exit, <code>0.0.0.0/0</code>). Subnet routes apply as soon as they are offered.</p>
+      </fieldset>
+      {releases.error
+        ? <label>Version<input required value={version} placeholder="v0.1.0" onChange={event => setVersion(event.target.value)} /></label>
+        : <label>Version<select aria-label="Version" required disabled={releases.loading} value={version} onChange={event => setVersion(event.target.value)}>
+          {(releases.value ?? []).map(tag => <option key={tag} value={tag}>{tag}</option>)}
+        </select></label>}
+      <p className="lede">Launches <code>ghcr.io/karst-net/karstd</code> at this release.</p>
+      <GroupPicker label="Offered to" groups={groups.value ?? []} value={permittedGroups} onChange={setPermittedGroups} />
+      <div className="actions"><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button className="primary" type="submit" disabled={!ready || busy}>Review</button></div>
+    </form> : <>
+      <p>Name: <strong>{name}</strong>. Where: <strong>{connection?.label || connection?.type}</strong>, <strong>{resource?.name || location}</strong>. Version: <strong>{version}</strong>.</p>
+      <p>Offers: <strong>{avenCapabilities({ exit_v4: exitV4, exit_v6: exitV6, subnets })}</strong>, to {permittedGroups.map(id => groups.value?.find(g => g.id === id)?.name ?? "Unavailable group").join(", ")}.</p>
+      <p>This launches a real, billable instance. Control mints a single-use enroll key for it, binds the node that enrolls, and offers the routes; that takes a few minutes. Deprovisioning later removes the routes, the key and the peer before destroying the instance.</p>
+      <label><input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />I reviewed this aven.</label>
+      <div className="actions"><button disabled={busy} onClick={() => setReview(false)}>Back</button><button className="primary" disabled={busy || !acknowledged} onClick={() => void apply()}>Provision</button></div>
+    </>}
+  </Dialog>;
+}

@@ -223,6 +223,26 @@ fn command_run(args: &[&str]) -> ExitCode {
         };
     }
 
+    // A container aven launched from the admin console (#592) carries its
+    // invitation in the environment and has no setup script to redeem it.
+    #[cfg(unix)]
+    match karstd::enrollment::enroll_from_env(&config_path) {
+        Ok(karstd::enrollment::EnvEnrollment::Enrolled) => {
+            eprintln!(
+                "karstd: enrolled from {}",
+                karstd::enrollment::INVITATION_ENV
+            );
+        }
+        Ok(_) => {}
+        Err(e) => {
+            eprintln!(
+                "karstd: enrollment from {} failed: {e}",
+                karstd::enrollment::INVITATION_ENV
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+
     let (config, source, client) = match karstd::control::load_config(&config_path) {
         Ok(c) => c,
         Err(e) => {

@@ -109,6 +109,12 @@ variable "karst_overlay_ipv4_pool" {
   description = "Comma-separated IPv4 CIDRs (each /16 or wider) new accounts draw their overlay network from. Sets KARST_OVERLAY_IPV4_POOL; empty means 100.64.0.0/10. Set a range outside 100.64.0.0/10 before the first account exists if hosts also run Tailscale or another CGNAT-range VPN (#585). Existing accounts are never moved."
 }
 
+variable "enrollment_relay_ca_file" {
+  type        = string
+  default     = "/var/lib/karst/tls/estavelle.crt"
+  description = "The co-located estavelle's self-signed certificate, inside the control task. Control hands it out as relay_ca in console invitations and aven allocation invitations (#592) so enrolled nodes can complete TLS to the estavelle. Sets KARST_ENROLLMENT_RELAY_CA_FILE; a missing file is logged and skipped. Empty disables it (an estavelle with a publicly trusted certificate needs none)."
+}
+
 variable "karst_aquifer" {
   type    = string
   default = ""
@@ -194,6 +200,7 @@ job "karst" {
         KARST_POLICY_FILE              = "/var/lib/karst/policy.json"
         KARST_BOOTSTRAP_SETUP_KEY_FILE = "/var/lib/karst/bootstrap.key"
         KARST_OVERLAY_IPV4_POOL        = var.karst_overlay_ipv4_pool
+        KARST_ENROLLMENT_RELAY_CA_FILE = var.enrollment_relay_ca_file
         KARST_COMPONENT_VERSIONS_FILE  = "/run/karst-versions/components.json"
         # ADR-0045's 2026-11-04 addendum (ADR-0063): the in-process estavelle-
         # allocation allocate worker always runs inside this task; these two

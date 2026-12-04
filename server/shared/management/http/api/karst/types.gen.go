@@ -75,6 +75,69 @@ func (e AuthorityStatus) Valid() bool {
 	}
 }
 
+// Defines values for AvenAllocationFailedStep.
+const (
+	AvenAllocationFailedStepDeprovisioning AvenAllocationFailedStep = "deprovisioning"
+	AvenAllocationFailedStepProvisioning   AvenAllocationFailedStep = "provisioning"
+	AvenAllocationFailedStepRequested      AvenAllocationFailedStep = "requested"
+	AvenAllocationFailedStepRevoking       AvenAllocationFailedStep = "revoking"
+	AvenAllocationFailedStepRouting        AvenAllocationFailedStep = "routing"
+)
+
+// Valid indicates whether the value is a known member of the AvenAllocationFailedStep enum.
+func (e AvenAllocationFailedStep) Valid() bool {
+	switch e {
+	case AvenAllocationFailedStepDeprovisioning:
+		return true
+	case AvenAllocationFailedStepProvisioning:
+		return true
+	case AvenAllocationFailedStepRequested:
+		return true
+	case AvenAllocationFailedStepRevoking:
+		return true
+	case AvenAllocationFailedStepRouting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AvenAllocationState.
+const (
+	AvenAllocationStateDeprovisioned  AvenAllocationState = "deprovisioned"
+	AvenAllocationStateDeprovisioning AvenAllocationState = "deprovisioning"
+	AvenAllocationStateFailed         AvenAllocationState = "failed"
+	AvenAllocationStateProvisioning   AvenAllocationState = "provisioning"
+	AvenAllocationStateReady          AvenAllocationState = "ready"
+	AvenAllocationStateRequested      AvenAllocationState = "requested"
+	AvenAllocationStateRevoking       AvenAllocationState = "revoking"
+	AvenAllocationStateRouting        AvenAllocationState = "routing"
+)
+
+// Valid indicates whether the value is a known member of the AvenAllocationState enum.
+func (e AvenAllocationState) Valid() bool {
+	switch e {
+	case AvenAllocationStateDeprovisioned:
+		return true
+	case AvenAllocationStateDeprovisioning:
+		return true
+	case AvenAllocationStateFailed:
+		return true
+	case AvenAllocationStateProvisioning:
+		return true
+	case AvenAllocationStateReady:
+		return true
+	case AvenAllocationStateRequested:
+		return true
+	case AvenAllocationStateRevoking:
+		return true
+	case AvenAllocationStateRouting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AvenInventorySchemaVersion.
 const (
 	AvenInventorySchemaVersionN1 AvenInventorySchemaVersion = 1
@@ -1551,6 +1614,21 @@ func (e ExportAuditParamsFormat) Valid() bool {
 	}
 }
 
+// Defines values for DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovision.
+const (
+	DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovisionTrue DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovision = true
+)
+
+// Valid indicates whether the value is a known member of the DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovision enum.
+func (e DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovision) Valid() bool {
+	switch e {
+	case DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovisionTrue:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CommitRootRenameJSONBodyConfirmNoAliases.
 const (
 	CommitRootRenameJSONBodyConfirmNoAliasesTrue CommitRootRenameJSONBodyConfirmNoAliases = true
@@ -1861,6 +1939,75 @@ type Authority struct {
 
 // AuthorityStatus defines model for Authority.Status.
 type AuthorityStatus string
+
+// AvenAllocation defines model for AvenAllocation.
+type AvenAllocation struct {
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+
+	// EnrollKeyId The single-use aven-enroll setup key minted for the instance.
+	EnrollKeyId *string `json:"enroll_key_id,omitempty"`
+	ExitV4      *bool   `json:"exit_v4,omitempty"`
+	ExitV6      *bool   `json:"exit_v6,omitempty"`
+
+	// FailedStep Only meaningful while state is failed.
+	FailedStep    *AvenAllocationFailedStep `json:"failed_step,omitempty"`
+	FailureReason *string                   `json:"failure_reason,omitempty"`
+
+	// GroupId The aven's system-managed group -- its routes' peer group and its enroll key's only auto-group.
+	GroupId           *string `json:"group_id,omitempty"`
+	Id                *string `json:"id,omitempty"`
+	Image             *string `json:"image,omitempty"`
+	InfraConnectionId *string `json:"infra_connection_id,omitempty"`
+
+	// InstanceId The driver-reported instance (stack
+	InstanceId *string `json:"instance_id,omitempty"`
+	Location   *string `json:"location,omitempty"`
+	Name       *string `json:"name,omitempty"`
+
+	// PeerId The peer the instance enrolled as
+	PeerId          *string   `json:"peer_id,omitempty"`
+	PermittedGroups *[]string `json:"permitted_groups,omitempty"`
+	Revision        *int      `json:"revision,omitempty"`
+
+	// RouteIds The routes the aven offers
+	RouteIds *[]string `json:"route_ids,omitempty"`
+
+	// State provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created.
+	State     *AvenAllocationState `json:"state,omitempty"`
+	Subnets   *[]string            `json:"subnets,omitempty"`
+	UpdatedAt *time.Time           `json:"updated_at,omitempty"`
+}
+
+// AvenAllocationFailedStep Only meaningful while state is failed.
+type AvenAllocationFailedStep string
+
+// AvenAllocationState provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created.
+type AvenAllocationState string
+
+// AvenAllocationRequest At least one of exit_v4, exit_v6 or subnets.
+type AvenAllocationRequest struct {
+	// ExitV4 Offer 0.0.0.0/0 (an internet exit). Clients still opt in locally.
+	ExitV4 *bool `json:"exit_v4,omitempty"`
+
+	// ExitV6 Offer ::/0.
+	ExitV6 *bool `json:"exit_v6,omitempty"`
+
+	// Image ghcr.io/karst-net/karstd:<tag> to launch.
+	Image string `json:"image"`
+
+	// InfraConnectionId Existing account-local infrastructure connection ID.
+	InfraConnectionId string `json:"infra_connection_id"`
+
+	// Location Region/zone/namespace code from that connection's own discovery; must be an authorized location.
+	Location string `json:"location"`
+	Name     string `json:"name"`
+
+	// PermittedGroups Group IDs the routes are offered to.
+	PermittedGroups []string `json:"permitted_groups"`
+
+	// Subnets Specific CIDRs reachable through the aven. Default routes are refused here; use exit_v4/exit_v6.
+	Subnets *[]string `json:"subnets,omitempty"`
+}
 
 // AvenInventory defines model for AvenInventory.
 type AvenInventory struct {
@@ -2268,6 +2415,9 @@ type DiscoveredResourceKind string
 // EnrollmentSettings defines model for EnrollmentSettings.
 type EnrollmentSettings struct {
 	ControlMinimumVersion EnrollmentSettingsControlMinimumVersion `json:"control_minimum_version"`
+
+	// RelayCa PEM trust anchor for a self-signed estavelle (KARST_ENROLLMENT_RELAY_CA_FILE), to carry in invitations as relay_ca. Absent when the estavelle has a publicly trusted certificate.
+	RelayCa *string `json:"relay_ca,omitempty"`
 
 	// ServerKemPin Hex ML-KEM-1024 public key
 	ServerKemPin string `json:"server_kem_pin"`
@@ -2683,7 +2833,10 @@ type InfrastructureConnection struct {
 	LaunchKubernetesServiceAccount *string `json:"launch_kubernetes_service_account,omitempty"`
 	LaunchLogGroup                 *string `json:"launch_log_group,omitempty"`
 	LaunchMemory                   *string `json:"launch_memory,omitempty"`
-	LaunchNomadDatacenter          *string `json:"launch_nomad_datacenter,omitempty"`
+
+	// LaunchNomadAvenJobId ADR-0071. The parameterized job aven allocations dispatch on this connection.
+	LaunchNomadAvenJobId  *string `json:"launch_nomad_aven_job_id,omitempty"`
+	LaunchNomadDatacenter *string `json:"launch_nomad_datacenter,omitempty"`
 
 	// LaunchNomadJobId ADR-0067. The Nomad launch shape an ADR-0063 relay allocation actuates against -- meaningful only for a read-write Nomad connection, set via PUT .../nomad-launch-defaults.
 	LaunchNomadJobId *string `json:"launch_nomad_job_id,omitempty"`
@@ -2773,6 +2926,8 @@ type InfrastructureConnectionLaunchDefaultsComputeType string
 
 // InfrastructureConnectionNomadLaunchDefaults ADR-0067. The Nomad analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Nomad connection; refused otherwise. job_id names a parameterized job the operator has already registered against this connection's Nomad cluster; this endpoint does not register or validate the job itself.
 type InfrastructureConnectionNomadLaunchDefaults struct {
+	// AvenJobId ADR-0071. A second parameterized job aven allocations dispatch -- ghcr.io/karst-net/karstd with NET_ADMIN and /dev/net/tun, reading NOMAD_META_invitation and NOMAD_META_image. Empty means this connection launches no avens.
+	AvenJobId  *string `json:"aven_job_id,omitempty"`
 	Datacenter *string `json:"datacenter,omitempty"`
 	JobId      *string `json:"job_id,omitempty"`
 }
@@ -3339,6 +3494,20 @@ type ExportAudit200JSONResponseBody struct {
 	union json.RawMessage
 }
 
+// DeleteAvenAllocationParams defines parameters for DeleteAvenAllocation.
+type DeleteAvenAllocationParams struct {
+	Revision int `form:"revision" json:"revision"`
+}
+
+// DeprovisionAvenAllocationJSONBody defines parameters for DeprovisionAvenAllocation.
+type DeprovisionAvenAllocationJSONBody struct {
+	AcknowledgeDeprovision DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovision `json:"acknowledge_deprovision"`
+	Revision               int                                                     `json:"revision"`
+}
+
+// DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovision defines parameters for DeprovisionAvenAllocation.
+type DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovision bool
+
 // ListBedrockLogParams defines parameters for ListBedrockLog.
 type ListBedrockLogParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -3613,6 +3782,12 @@ type SoftwareVersions200JSONResponseBodyDeploymentStatus string
 
 // CreateAuditSinkJSONRequestBody defines body for CreateAuditSink for application/json ContentType.
 type CreateAuditSinkJSONRequestBody = AuditSinkWrite
+
+// CreateAvenAllocationJSONRequestBody defines body for CreateAvenAllocation for application/json ContentType.
+type CreateAvenAllocationJSONRequestBody = AvenAllocationRequest
+
+// DeprovisionAvenAllocationJSONRequestBody defines body for DeprovisionAvenAllocation for application/json ContentType.
+type DeprovisionAvenAllocationJSONRequestBody DeprovisionAvenAllocationJSONBody
 
 // ImportBedrockBootstrapJSONRequestBody defines body for ImportBedrockBootstrap for application/json ContentType.
 type ImportBedrockBootstrapJSONRequestBody = BedrockBootstrapBundle

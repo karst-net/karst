@@ -414,6 +414,10 @@ export type EnrollmentSettings = {
      */
     server_verify_pin: string;
     control_minimum_version: 1;
+    /**
+     * PEM trust anchor for a self-signed estavelle (KARST_ENROLLMENT_RELAY_CA_FILE), to carry in invitations as relay_ca. Absent when the estavelle has a publicly trusted certificate.
+     */
+    relay_ca?: string;
 };
 
 export type DeviceEnrollment = {
@@ -685,6 +689,85 @@ export type EstavelleServiceView = EstavelleService & {
      * Referenced Ponor registry entry exists in this account; not a health result.
      */
     ponor_present: boolean;
+};
+
+/**
+ * At least one of exit_v4, exit_v6 or subnets.
+ */
+export type AvenAllocationRequest = {
+    name: string;
+    /**
+     * Existing account-local infrastructure connection ID.
+     */
+    infra_connection_id: string;
+    /**
+     * Region/zone/namespace code from that connection's own discovery; must be an authorized location.
+     */
+    location: string;
+    /**
+     * Offer 0.0.0.0/0 (an internet exit). Clients still opt in locally.
+     */
+    exit_v4?: boolean;
+    /**
+     * Offer ::/0.
+     */
+    exit_v6?: boolean;
+    /**
+     * Specific CIDRs reachable through the aven. Default routes are refused here; use exit_v4/exit_v6.
+     */
+    subnets?: Array<string>;
+    /**
+     * Group IDs the routes are offered to.
+     */
+    permitted_groups: Array<string>;
+    /**
+     * ghcr.io/karst-net/karstd:<tag> to launch.
+     */
+    image: string;
+};
+
+export type AvenAllocation = {
+    readonly id?: string;
+    name?: string;
+    infra_connection_id?: string;
+    location?: string;
+    exit_v4?: boolean;
+    exit_v6?: boolean;
+    subnets?: Array<string>;
+    permitted_groups?: Array<string>;
+    image?: string;
+    /**
+     * provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created.
+     */
+    readonly state?: 'requested' | 'provisioning' | 'routing' | 'ready' | 'revoking' | 'deprovisioning' | 'deprovisioned' | 'failed';
+    /**
+     * Only meaningful while state is failed.
+     */
+    readonly failed_step?: 'requested' | 'provisioning' | 'routing' | 'revoking' | 'deprovisioning';
+    readonly failure_reason?: string;
+    /**
+     * The aven's system-managed group -- its routes' peer group and its enroll key's only auto-group.
+     */
+    readonly group_id?: string;
+    /**
+     * The single-use aven-enroll setup key minted for the instance.
+     */
+    readonly enroll_key_id?: string;
+    /**
+     * The driver-reported instance (stack
+     */
+    readonly instance_id?: string;
+    /**
+     * The peer the instance enrolled as
+     */
+    readonly peer_id?: string;
+    /**
+     * The routes the aven offers
+     */
+    readonly route_ids?: Array<string>;
+    readonly revision?: number;
+    readonly created_at?: string;
+    readonly updated_at?: string;
 };
 
 export type EstavelleAllocation = {
@@ -1064,6 +1147,10 @@ export type InfrastructureConnection = {
     launch_nomad_job_id?: string;
     launch_nomad_datacenter?: string;
     /**
+     * ADR-0071. The parameterized job aven allocations dispatch on this connection.
+     */
+    launch_nomad_aven_job_id?: string;
+    /**
      * ADR-0067. The Kubernetes launch shape an ADR-0063 relay allocation actuates against -- meaningful only for a read-write Kubernetes connection, set via PUT .../kubernetes-launch-defaults.
      */
     launch_kubernetes_namespace?: string;
@@ -1109,6 +1196,10 @@ export type InfrastructureConnectionLaunchDefaults = {
 export type InfrastructureConnectionNomadLaunchDefaults = {
     job_id?: string;
     datacenter?: string;
+    /**
+     * ADR-0071. A second parameterized job aven allocations dispatch -- ghcr.io/karst-net/karstd with NET_ADMIN and /dev/net/tun, reading NOMAD_META_invitation and NOMAD_META_image. Empty means this connection launches no avens.
+     */
+    aven_job_id?: string;
 };
 
 /**
@@ -1340,6 +1431,17 @@ export type NodePageWritable = Page & {
     items: Array<NodeWritable>;
 };
 
+export type AvenAllocationWritable = {
+    name?: string;
+    infra_connection_id?: string;
+    location?: string;
+    exit_v4?: boolean;
+    exit_v6?: boolean;
+    subnets?: Array<string>;
+    permitted_groups?: Array<string>;
+    image?: string;
+};
+
 export type EstavelleAllocationWritable = {
     name: string;
     /**
@@ -1455,6 +1557,10 @@ export type InfrastructureConnectionWritable = {
      */
     launch_nomad_job_id?: string;
     launch_nomad_datacenter?: string;
+    /**
+     * ADR-0071. The parameterized job aven allocations dispatch on this connection.
+     */
+    launch_nomad_aven_job_id?: string;
     /**
      * ADR-0067. The Kubernetes launch shape an ADR-0063 relay allocation actuates against -- meaningful only for a read-write Kubernetes connection, set via PUT .../kubernetes-launch-defaults.
      */
@@ -3169,6 +3275,131 @@ export type SetEstavelleServiceModesResponses = {
 };
 
 export type SetEstavelleServiceModesResponse = SetEstavelleServiceModesResponses[keyof SetEstavelleServiceModesResponses];
+
+export type ListAvenAllocationsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/aven-allocations';
+};
+
+export type ListAvenAllocationsErrors = {
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type ListAvenAllocationsError = ListAvenAllocationsErrors[keyof ListAvenAllocationsErrors];
+
+export type ListAvenAllocationsResponses = {
+    /**
+     * Aven allocations
+     */
+    200: Array<AvenAllocation>;
+};
+
+export type ListAvenAllocationsResponse = ListAvenAllocationsResponses[keyof ListAvenAllocationsResponses];
+
+export type CreateAvenAllocationData = {
+    body: AvenAllocationRequest;
+    path?: never;
+    query?: never;
+    url: '/aven-allocations';
+};
+
+export type CreateAvenAllocationErrors = {
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type CreateAvenAllocationError = CreateAvenAllocationErrors[keyof CreateAvenAllocationErrors];
+
+export type CreateAvenAllocationResponses = {
+    /**
+     * Allocation requested
+     */
+    201: AvenAllocation;
+};
+
+export type CreateAvenAllocationResponse = CreateAvenAllocationResponses[keyof CreateAvenAllocationResponses];
+
+export type DeleteAvenAllocationData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query: {
+        revision: number;
+    };
+    url: '/aven-allocations/{id}';
+};
+
+export type DeleteAvenAllocationErrors = {
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type DeleteAvenAllocationError = DeleteAvenAllocationErrors[keyof DeleteAvenAllocationErrors];
+
+export type DeleteAvenAllocationResponses = {
+    /**
+     * Allocation removed
+     */
+    204: void;
+};
+
+export type DeleteAvenAllocationResponse = DeleteAvenAllocationResponses[keyof DeleteAvenAllocationResponses];
+
+export type DeprovisionAvenAllocationData = {
+    body: {
+        revision: number;
+        acknowledge_deprovision: true;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/aven-allocations/{id}/deprovision';
+};
+
+export type DeprovisionAvenAllocationErrors = {
+    /**
+     * Allocation revision changed.
+     */
+    409: unknown;
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type DeprovisionAvenAllocationError = DeprovisionAvenAllocationErrors[keyof DeprovisionAvenAllocationErrors];
+
+export type DeprovisionAvenAllocationResponses = {
+    /**
+     * Deprovision requested
+     */
+    200: AvenAllocation;
+};
+
+export type DeprovisionAvenAllocationResponse = DeprovisionAvenAllocationResponses[keyof DeprovisionAvenAllocationResponses];
 
 export type ListEstavelleAllocationsData = {
     body?: never;

@@ -41,9 +41,9 @@ function blankLaunchDefaultsDraft(connection: InfrastructureConnection): LaunchD
  *  pre-registered parameterized job ID and datacenter, the Nomad shape of
  *  the same "set once in Settings, never on the allocation request"
  *  principle the AWS fields above already follow. */
-type NomadLaunchDefaultsDraft = { jobId: string; datacenter: string };
+type NomadLaunchDefaultsDraft = { jobId: string; datacenter: string; avenJobId: string };
 function blankNomadLaunchDefaultsDraft(connection: InfrastructureConnection): NomadLaunchDefaultsDraft {
-  return { jobId: connection.launch_nomad_job_id ?? "", datacenter: connection.launch_nomad_datacenter ?? "" };
+  return { jobId: connection.launch_nomad_job_id ?? "", datacenter: connection.launch_nomad_datacenter ?? "", avenJobId: connection.launch_nomad_aven_job_id ?? "" };
 }
 
 /** Draft for the "Launch defaults" dialog's Kubernetes analog (ADR-0067).
@@ -173,7 +173,7 @@ export function InfrastructureConnections() {
 
   const saveNomadLaunchDefaults = async () => {
     if (!nomadLaunchDefaultsFor || !nomadLaunchDefaultsDraft) return;
-    const defaults = { job_id: nomadLaunchDefaultsDraft.jobId.trim(), datacenter: nomadLaunchDefaultsDraft.datacenter.trim() };
+    const defaults = { job_id: nomadLaunchDefaultsDraft.jobId.trim(), datacenter: nomadLaunchDefaultsDraft.datacenter.trim(), aven_job_id: nomadLaunchDefaultsDraft.avenJobId.trim() };
     if (await run(() => api.updateInfrastructureConnectionNomadLaunchDefaults(nomadLaunchDefaultsFor.id, defaults), `Launch defaults for ${nomadLaunchDefaultsFor.label || nomadLaunchDefaultsFor.type} were saved.`)) {
       setNomadLaunchDefaultsFor(undefined);
     }
@@ -317,6 +317,8 @@ export function InfrastructureConnections() {
         <label>Job ID<input aria-label="Launch Nomad job ID" placeholder="karst-estavelle" required value={nomadLaunchDefaultsDraft.jobId} onChange={(event) => setNomadLaunchDefaultsDraft((current) => current && { ...current, jobId: event.target.value })} /></label>
         <p className="lede">A parameterized job already registered against this connection's Nomad cluster. This dialog does not register or validate it. Its estavelle task must publish TCP 443 and UDP 3478 (the reflector that lets nodes behind NAT find a direct path), or use host networking.</p>
         <label>Datacenter<input aria-label="Launch Nomad datacenter" placeholder="dc1" required value={nomadLaunchDefaultsDraft.datacenter} onChange={(event) => setNomadLaunchDefaultsDraft((current) => current && { ...current, datacenter: event.target.value })} /></label>
+        <label>Aven job ID (optional)<input aria-label="Launch Nomad aven job ID" placeholder="karst-aven" value={nomadLaunchDefaultsDraft.avenJobId} onChange={(event) => setNomadLaunchDefaultsDraft((current) => current && { ...current, avenJobId: event.target.value })} /></label>
+        <p className="lede">A second parameterized job for provisioned avens (exit and subnet nodes): <code>ghcr.io/karst-net/karstd</code> with <code>cap_add = ["NET_ADMIN"]</code>, <code>/dev/net/tun</code>, forwarding enabled, and <code>KARST_INVITATION</code> set from <code>NOMAD_META_invitation</code> (and its image tag from <code>NOMAD_META_image</code>). Leave empty if this connection should not launch avens.</p>
         <div className="actions"><button type="button" onClick={() => setNomadLaunchDefaultsFor(undefined)}>Cancel</button><button className="primary" type="submit">Save launch defaults</button></div>
       </form>}
     </Dialog>

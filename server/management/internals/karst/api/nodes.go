@@ -5246,13 +5246,23 @@ func filterNodes(nodes []nodeResponse, keep func(nodeResponse) bool) []nodeRespo
 // RegisterEnrollmentMetadata delivers public control pins through the same
 // authenticated API as member enrollment. The browser supplies its HTTPS
 // origin; no forwarded Host header becomes a trust anchor here.
-func RegisterEnrollmentMetadata(router *mux.Router, kem, verify []byte) {
+//
+// relayCAPEM, when set (KARST_ENROLLMENT_RELAY_CA_FILE), is the self-signed
+// estavelle's certificate, returned as relay_ca so the console's invitations
+// carry it (#592) -- without it a node enrolled from the console cannot
+// complete TLS to an estavelle whose certificate no public CA issued. It is
+// public by design, and karstd trusts it for the relay hop only.
+func RegisterEnrollmentMetadata(router *mux.Router, kem, verify []byte, relayCAPEM string) {
 	router.HandleFunc("/karst/v1/me/enrollment", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := nbcontext.GetUserAuthFromContext(r.Context()); err != nil {
 			util.WriteError(r.Context(), err, w)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		util.WriteJSONObject(r.Context(), w, map[string]any{"server_kem_pin": fmt.Sprintf("%x", kem), "server_verify_pin": fmt.Sprintf("%x", verify), "control_minimum_version": 1})
+		body := map[string]any{"server_kem_pin": fmt.Sprintf("%x", kem), "server_verify_pin": fmt.Sprintf("%x", verify), "control_minimum_version": 1}
+		if relayCAPEM != "" {
+			body["relay_ca"] = relayCAPEM
+		}
+		util.WriteJSONObject(r.Context(), w, body)
 	}).Methods(http.MethodGet)
 }

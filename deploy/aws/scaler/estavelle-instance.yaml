@@ -175,6 +175,12 @@ Resources:
             - ContainerPort: 443
               HostPort: 443
               Protocol: udp
+            # The Resurgence reflector (#590): karst-estavelle's self-enroll
+            # bootstrap configures it on UDP 3478 and advertises it at the
+            # public IP enrollment learns.
+            - ContainerPort: 3478
+              HostPort: 3478
+              Protocol: udp
           Environment:
             - Name: KARST_CONTROL_API_BASE
               Value: !Ref ControlApiBase

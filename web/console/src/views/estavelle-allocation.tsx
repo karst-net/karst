@@ -118,7 +118,7 @@ export function AllocateEstavelle({ onClose, onAllocated }: { onClose: () => voi
       <p className="lede">Defaults to the most recent Karst release tag. This list is recent karst-net/karst release tags, not a verified-for-your-connection catalog — picking one does not yet guarantee it resolves to a real image for this connection (issue #561).</p>
       <fieldset><legend>Capabilities</legend>
         <label><input type="checkbox" checked readOnly disabled />Estavelle transport</label>
-        <p className="lede">Internet egress is not yet available through this workflow — it needs an explicitly bound Aven identity this form does not collect yet. Configure access to this estavelle directly once it is ready if egress is needed.</p>
+        <p className="lede">For internet egress, provision an aven instead (Avens → Provisioned): an exit node Karst launches and enrolls for you.</p>
       </fieldset>
       <GroupPicker label="Permitted groups" groups={groups.value ?? []} value={permittedGroups} onChange={setPermittedGroups} />
       <div className="actions"><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button className="primary" type="submit" disabled={!ready || busy || groups.loading}>Review allocation</button></div>

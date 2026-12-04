@@ -83,6 +83,12 @@
 # operator who never pastes one in gets today's anonymous-pull behavior
 # unchanged, same as before this stack always created the secret.
 #
+# Avens (exit and subnet nodes, ADR-0071) also need ComputeType=ec2, in any
+# zone: an aven needs NET_ADMIN, /dev/net/tun and IP forwarding, none of which
+# Fargate grants (deploy/aws/scaler/aven-instance.yaml). A stack deployed
+# before avens existed needs one `aws cloudformation deploy` of this template
+# to pick up the karst-aven-* stack permission and the UDP 51820 ingress.
+#
 # AWS Fargate is not supported in Local Zones at all (confirmed against
 # AWS's own ECS docs) -- a Fargate-targeted AllocatorPolicy and a
 # Local-Zone AvailabilityZone above will create cleanly and then never
@@ -325,6 +331,14 @@ Resources:
           ToPort: 3478
           CidrIp: 0.0.0.0/0
           Description: Resurgence reflector (nodes learn their public address; #590)
+        # An aven's WireGuard port (aven-instance.yaml publishes it on the
+        # host), so clients reach it directly rather than only through an
+        # estavelle (ADR-0071).
+        - IpProtocol: udp
+          FromPort: 51820
+          ToPort: 51820
+          CidrIp: 0.0.0.0/0
+          Description: Aven WireGuard (exit and subnet nodes; ADR-0071)
       Tags:
         - Key: Name
           Value: !Sub "${AWS::StackName}-estavelle"
@@ -399,7 +413,11 @@ Resources:
               - cloudformation:CreateStack
               - cloudformation:DescribeStacks
               - cloudformation:DeleteStack
-            Resource: !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/karst-estavelle-*/*"
+            Resource:
+              - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/karst-estavelle-*/*"
+              # Aven allocations (ADR-0071): cloudformationdriver's
+              # avenStackNamePrefix, aven-instance.yaml.
+              - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/karst-aven-*/*"
           # ecs:cluster is only a valid condition key for actions that take
           # a cluster in their own request (CreateService/UpdateService/
           # DeleteService/DescribeServices) -- putting it on

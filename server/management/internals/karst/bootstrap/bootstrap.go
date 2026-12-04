@@ -31,6 +31,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/update_channel"
 	karstapi "github.com/netbirdio/netbird/management/internals/karst/api"
 	"github.com/netbirdio/netbird/management/internals/karst/audit"
+	"github.com/netbirdio/netbird/management/internals/karst/avenalloc"
 	"github.com/netbirdio/netbird/management/internals/karst/bedrock"
 	karstbilling "github.com/netbirdio/netbird/management/internals/karst/billing"
 	"github.com/netbirdio/netbird/management/internals/karst/channel"
@@ -185,7 +186,7 @@ func registerRelaySignedEndpointAuthBypasses() {
 // allocation closed with a clear reason, the same "configured-but-absent"
 // posture scalerAdvisorURL already has -- see estavellealloc.Store.Create and
 // provisionStep's own doc comments.
-func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.KarstEstavelle, tenancyGrants []tenancy.Grant, allowedRegions regionallow.Document, ephemeralAnchors ephemeralanchor.Document, scalerAdvisorURL string, demandHistoryInterval, demandHistoryRetention time.Duration, relayAllocateControlAPIBase, relayAllocateControlAPICACertPEM string, relayAllocateMaxConcurrent int) (*Karst, error) {
+func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.KarstEstavelle, tenancyGrants []tenancy.Grant, allowedRegions regionallow.Document, ephemeralAnchors ephemeralanchor.Document, scalerAdvisorURL string, demandHistoryInterval, demandHistoryRetention time.Duration, relayAllocateControlAPIBase, relayAllocateControlAPICACertPEM string, relayAllocateMaxConcurrent int, enrollmentRelayCAPEM string) (*Karst, error) {
 	sql, ok := s.Store().(*store.SqlStore)
 	if !ok {
 		// Karst owns three tables of its own and reaches the database through
@@ -357,6 +358,13 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		return nil, fmt.Errorf("karst: relay allocation store: %w", err)
 	}
 	relayAllocationStore.SetMaxConcurrentAllocations(relayAllocateMaxConcurrent)
+	// ADR-0071/#592: aven (exit/subnet node) allocations, the sibling of
+	// estavelle allocations, sharing their concurrency ceiling setting.
+	avenAllocationStore, err := avenalloc.NewStore(db)
+	if err != nil {
+		return nil, fmt.Errorf("karst: aven allocation store: %w", err)
+	}
+	avenAllocationStore.SetMaxConcurrentAllocations(relayAllocateMaxConcurrent)
 	// ADR-0066/#484: the admin-tracked component rollout plan and its own
 	// state machine. Reuses nodes (the same *node.Store already threaded
 	// into NetmapHandler) as its fleet compatibility checker -- see
@@ -492,7 +500,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	// (estavellealloc.Store.HasNonTerminalAllocations) -- wired here, the one
 	// place both stores already exist, rather than through NewStore's own
 	// signature (see AllocationReferenceChecker's own doc comment for why).
-	infraConnectionStore.SetAllocationReferenceChecker(relayAllocationStore)
+	infraConnectionStore.SetAllocationReferenceChecker(allocationReferenceCheckers{relayAllocationStore, avenAllocationStore})
 	// ADR-0045's 2026-11-04 addendum / ADR-0063's own addendum: the
 	// in-process AWS actuation loop, replacing the external
 	// `karst-scaler allocate` Rust process this package used to depend
@@ -523,6 +531,23 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		})
 	} else {
 		log.Warn("karst: relay allocation: account manager does not support minting relay-enroll keys; the allocate worker was not started")
+	}
+	// ADR-0071: the aven allocation worker. Like the estavelle worker it
+	// always runs and fails each allocation closed with a clear reason
+	// until KARST_ESTAVELLE_ALLOCATE_CONTROL_API_BASE is set.
+	if accounts, ok := s.AccountManager().(avenalloc.Accounts); ok {
+		go avenalloc.RunWorker(context.Background(), avenAllocationStore, avenalloc.Deps{
+			InfraConnections: infraConnectionStore,
+			Accounts:         accounts,
+			ControlAPIBase:   relayAllocateControlAPIBase,
+			ServerKEMPin:     static.PublicKey(),
+			ServerVerifyPin:  srvIdentity.Public(),
+			RelayCAPEM:       enrollmentRelayCAPEM,
+		}, relayAllocatePollInterval, func(err error) {
+			log.WithError(err).Error("karst: aven allocation: worker tick failed")
+		})
+	} else {
+		log.Warn("karst: aven allocation: account manager does not support aven allocation; the worker was not started")
 	}
 	// Static relays remain a fallback for accounts that have not created an
 	// account-scoped registry. They are not copied into a global table at boot.
@@ -567,7 +592,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		// This endpoint is intentionally outside account-session auth; Paddle's
 		// signature and freshness check is its sole authentication mechanism.
 		router.Handle("/karst/v1/webhooks/paddle", karstbilling.NewPaddleWebhookHandler(paddleWebhookVerifier, billingStore)).Methods(http.MethodPost)
-		karstapi.RegisterEnrollmentMetadata(router, static.PublicKey(), srvIdentity.Public())
+		karstapi.RegisterEnrollmentMetadata(router, static.PublicKey(), srvIdentity.Public(), enrollmentRelayCAPEM)
 		karstapi.RegisterUsageEndpoints(router, s.PermissionsManager(), usage.Reporter{DB: db}, auditLog)
 		karstapi.RegisterEstavelleUsageEndpoints(router, s.PermissionsManager(), usageRelayStore, auditLog)
 		karstapi.RegisterEstavelleAlertEndpoints(router, s.PermissionsManager(), usageRelayStore, billingStore, auditLog)
@@ -577,6 +602,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		karstapi.RegisterEndpoints(nodes, s.AccountManager(), s.AccountManager(), auditLog, policyStore, relayStore, bedrockStore, bedrockLog, s.AccountManager(), s.PermissionsManager(), domainManager, tenancyStore, regionAllowStore, scalerAdvisorURL, knownEventsStore, locationStore, groupLocationStore, controlPlaneLocationStore, s.AccountManager(), regionAllowStore, ephemeralAnchorStore, routeTelemetryStore, scalingModeStore, firstRunStore, tutorialModeStore, infraConnectionStore, nodes, complianceStore, complianceDraftStore, router)
 		karstapi.RegisterEstavelleServiceEndpoints(router, s.PermissionsManager(), relayServiceStore, karstapi.EstavelleServiceOptions{Accounts: s.AccountManager(), Audit: auditLog})
 		karstapi.RegisterEstavelleAllocationEndpoints(router, s.PermissionsManager(), relayAllocationStore, relayStore, relayServiceStore, karstapi.EstavelleAllocationOptions{Audit: auditLog})
+		karstapi.RegisterAvenAllocationEndpoints(router, s.PermissionsManager(), avenAllocationStore, karstapi.AvenAllocationOptions{Audit: auditLog})
 		karstapi.RegisterRolloutEndpoints(router, s.PermissionsManager(), rolloutStore, nodes, karstapi.RolloutOptions{Audit: auditLog})
 		estavelletelemetry.RegisterEndpoints(router, relayStore)
 		estavelleroster.RegisterEndpoints(router, roster.NodeSource{Nodes: nodes}, relayServiceStore, relayStore)
@@ -965,4 +991,19 @@ func invalidateLegacyEnrollmentGrants(db *gorm.DB) error {
 		return fmt.Errorf("karst: invalidate unbounded bootstrap grants: %w", err)
 	}
 	return nil
+}
+
+// allocationReferenceCheckers lets infraconnections' delete guard consult
+// both allocation kinds: a connection is in use while either an estavelle or
+// an aven allocation on it is not yet deprovisioned.
+type allocationReferenceCheckers []infraconnections.AllocationReferenceChecker
+
+func (c allocationReferenceCheckers) HasNonTerminalAllocations(ctx context.Context, accountID, connectionID string) (bool, error) {
+	for _, checker := range c {
+		inUse, err := checker.HasNonTerminalAllocations(ctx, accountID, connectionID)
+		if err != nil || inUse {
+			return inUse, err
+		}
+	}
+	return false, nil
 }

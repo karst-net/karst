@@ -164,3 +164,73 @@ func TestCreateRejectsAnUnparseableResourceQuantity(t *testing.T) {
 		t.Fatalf("got %d Create calls, want 0 (parsing fails before the API call)", fake.createCalls)
 	}
 }
+
+func TestCreateAven_LaunchesAForwardingCapableKarstdPod(t *testing.T) {
+	pods := newFakePods()
+	d := &Driver{pods: pods, defaults: LaunchDefaults{Image: "ghcr.io/karst-net/karst-estavelle:v1", CPU: "250m", Memory: "256Mi"}}
+
+	instance, err := d.Create(context.Background(), "alloc1", infraprovision.CreateRequest{
+		Workload:   infraprovision.WorkloadAven,
+		Invitation: "karst-invite-v1:secret",
+		Image:      "ghcr.io/karst-net/karstd:v2",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if instance.ID != "karst-aven-alloc1" {
+		t.Fatalf("instance id = %q, want the aven pod name", instance.ID)
+	}
+	pod := pods.pods["karst-aven-alloc1"]
+	if pod == nil {
+		t.Fatal("no aven pod created")
+	}
+	main := pod.Spec.Containers[0]
+	if main.Image != "ghcr.io/karst-net/karstd:v2" {
+		t.Fatalf("image = %q, want the allocation's karstd image, not the estavelle launch default", main.Image)
+	}
+	if len(main.Env) != 2 || main.Env[0].Name != "KARST_INVITATION" || main.Env[0].Value != "karst-invite-v1:secret" || main.Env[1].Name != "KARST_STATE_DIR" {
+		t.Fatalf("env = %+v, want KARST_INVITATION and KARST_STATE_DIR", main.Env)
+	}
+	// Enrollment refuses a group/world-writable directory, and an emptyDir
+	// is 0777: karstd must create its own directory beneath the mount.
+	if main.Env[1].Value == avenVolumePath || len(main.Args) != 2 || main.Args[1] != main.Env[1].Value+"/karstd.toml" {
+		t.Fatalf("state dir %q, args %v: config and state must sit in a subdirectory of the volume", main.Env[1].Value, main.Args)
+	}
+	if main.SecurityContext == nil || main.SecurityContext.Capabilities == nil || len(main.SecurityContext.Capabilities.Add) != 1 || main.SecurityContext.Capabilities.Add[0] != "NET_ADMIN" {
+		t.Fatalf("security context = %+v, want NET_ADMIN only", main.SecurityContext)
+	}
+	if main.SecurityContext.Privileged != nil && *main.SecurityContext.Privileged {
+		t.Fatal("the long-running karstd container must not be privileged")
+	}
+	if len(pod.Spec.InitContainers) != 1 {
+		t.Fatalf("want one init container enabling forwarding, got %d", len(pod.Spec.InitContainers))
+	}
+	var tun bool
+	for _, v := range pod.Spec.Volumes {
+		if v.HostPath != nil && v.HostPath.Path == "/dev/net/tun" {
+			tun = true
+		}
+	}
+	if !tun {
+		t.Fatal("aven pod has no /dev/net/tun")
+	}
+	if _, estavelle := pods.pods["karst-estavelle-alloc1"]; estavelle {
+		t.Fatal("an aven must never be launched under the estavelle pod name")
+	}
+}
+
+func TestCreateAven_RefusesWithoutImageOrInvitation(t *testing.T) {
+	for _, req := range []infraprovision.CreateRequest{
+		{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:x"},
+		{Workload: infraprovision.WorkloadAven, Image: "ghcr.io/karst-net/karstd:v2"},
+	} {
+		pods := newFakePods()
+		d := &Driver{pods: pods}
+		if _, err := d.Create(context.Background(), "alloc1", req); err == nil {
+			t.Fatalf("Create(%+v) succeeded, want refusal", req)
+		}
+		if pods.createCalls != 0 {
+			t.Fatal("nothing may be created for an incomplete aven request")
+		}
+	}
+}

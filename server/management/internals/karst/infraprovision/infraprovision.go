@@ -41,9 +41,32 @@ type Instance struct {
 	TLSServerName string
 }
 
+// Workload is what a Driver launches. The zero value is an estavelle, so
+// every caller that predates avens (ADR-0071) keeps meaning exactly what it
+// always meant.
+type Workload string
+
+const (
+	// WorkloadEstavelle is karst-estavelle, enrolling with Token.
+	WorkloadEstavelle Workload = ""
+	// WorkloadAven is karstd as an aven (an exit or subnet node), enrolling
+	// with Invitation (ADR-0071). It needs NET_ADMIN, /dev/net/tun and IP
+	// forwarding, so a driver launches it in a different shape from an
+	// estavelle -- and refuses outright where its platform can provide none
+	// of them (Fargate).
+	WorkloadAven Workload = "aven"
+)
+
 // CreateRequest is everything a Driver needs to boot one relay and let it
 // enroll itself.
 type CreateRequest struct {
+	// Workload selects what to launch; see its constants.
+	Workload Workload
+	// Invitation is WorkloadAven's enrollment credential: a
+	// karst-invite-v1 string around a single-use aven-enroll key
+	// (server.MintAvenEnrollKey), handed to the container as
+	// KARST_INVITATION. Empty for an estavelle, which uses Token instead.
+	Invitation string
 	// ControlAPIBase is the management server's own externally-reachable
 	// API base URL, so the newly created instance's own `karst-relay
 	// enroll` boot path knows where to call back.

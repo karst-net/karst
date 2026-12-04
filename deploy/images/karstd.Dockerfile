@@ -34,8 +34,11 @@ ARG KARST_REVISION=unknown
 LABEL org.opencontainers.image.source="https://github.com/karst-net/karst" \
       org.opencontainers.image.version="${KARST_VERSION}" \
       org.opencontainers.image.revision="${KARST_REVISION}"
+# nftables: an aven's forwarding and masquerade rules (bins/karstd/src/
+# aven.rs) are applied with `nft`, so an exit or subnet aven launched from
+# this image (#592) needs it; a plain client never invokes it.
 RUN apt-get update \
-    && apt-get install --no-install-recommends -y ca-certificates \
+    && apt-get install --no-install-recommends -y ca-certificates nftables \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /etc/karst
 # Not /run/karst: `ipc.rs::secure_dir` requires the control socket's
@@ -52,5 +55,10 @@ COPY --from=build /usr/local/bin/karstd-built /usr/local/bin/karstd
 # The Kubernetes DaemonSet deliberately runs this as root with the privileges
 # documented there. Keeping the image unopinionated lets other service
 # managers make their own capability decision.
+# Set KARST_INVITATION to a `karst-invite-v1:` invitation and a fresh
+# container enrolls itself on first start (writing /etc/karst/karstd.toml and
+# keys under KARST_STATE_DIR, default /var/lib/karst) -- how an aven
+# allocation's container comes up with no setup script (#592). Keep both
+# paths on a volume if the container should survive a restart enrolled.
 ENTRYPOINT ["/usr/local/bin/karstd"]
 CMD ["--config", "/etc/karst/karstd.toml"]

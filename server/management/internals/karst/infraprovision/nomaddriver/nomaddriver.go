@@ -47,6 +47,10 @@ const (
 	// entirely (not sent as "") when empty, the same convention
 	// datacenterMetaKey already follows.
 	imageMetaKey = "image"
+	// invitationMetaKey carries CreateRequest.Invitation to an aven job
+	// (ADR-0071), whose template passes it to karstd as KARST_INVITATION.
+	// Like tokenMetaKey it is a single-use, minutes-scoped credential.
+	invitationMetaKey = "invitation"
 )
 
 // drainTimeout/drainPollInterval mirror awsdriver's own values -- Nomad
@@ -79,13 +83,18 @@ type Driver struct {
 	jobs       jobsAPI
 	jobID      string
 	datacenter string
+	// avenJobID is the parameterized job an aven allocation dispatches
+	// (ADR-0071) -- a separate job from jobID because an aven is karstd
+	// with NET_ADMIN and /dev/net/tun, not karst-estavelle. Empty means
+	// this connection does not launch avens.
+	avenJobID string
 }
 
 // New builds a Driver from a ready *nomadapi.Client -- infraconnections
 // owns building that client from its own decrypted secret; this package
 // only ever actuates against one already configured.
-func New(client *nomadapi.Client, jobID, datacenter string) *Driver {
-	return &Driver{jobs: client.Jobs(), jobID: jobID, datacenter: datacenter}
+func New(client *nomadapi.Client, jobID, datacenter, avenJobID string) *Driver {
+	return &Driver{jobs: client.Jobs(), jobID: jobID, datacenter: datacenter, avenJobID: avenJobID}
 }
 
 var _ infraprovision.Driver = (*Driver)(nil)
@@ -97,7 +106,7 @@ var _ infraprovision.Driver = (*Driver)(nil)
 // record of it must not dispatch a second instance for the same
 // allocation on retry. Fields.Meta=true is required for List to return
 // each stub's Meta at all -- without it every stub's Meta is nil.
-func (d *Driver) describeLiveByAllocation(ctx context.Context, allocationID string) (jobID, tlsServerName string, err error) {
+func (d *Driver) describeLiveByAllocation(ctx context.Context, parentJobID, allocationID string) (jobID, tlsServerName string, err error) {
 	stubs, _, err := d.jobs.ListOptions(
 		&nomadapi.JobListOptions{Fields: &nomadapi.JobListFields{Meta: true}},
 		(&nomadapi.QueryOptions{}).WithContext(ctx),
@@ -106,7 +115,7 @@ func (d *Driver) describeLiveByAllocation(ctx context.Context, allocationID stri
 		return "", "", fmt.Errorf("list jobs: %w", err)
 	}
 	for _, stub := range stubs {
-		if stub.ParentID != d.jobID || stub.Meta[allocationIDMetaKey] != allocationID {
+		if stub.ParentID != parentJobID || stub.Meta[allocationIDMetaKey] != allocationID {
 			continue
 		}
 		if stub.Status == "dead" {
@@ -124,7 +133,10 @@ func (d *Driver) describeLiveByAllocation(ctx context.Context, allocationID stri
 // via NOMAD_META_* and passes them into karst-relay enroll, the Nomad
 // analog of AWS's base64 UserData TOML bundle.
 func (d *Driver) Create(ctx context.Context, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
-	jobID, tlsServerName, err := d.describeLiveByAllocation(ctx, allocationID)
+	if req.Workload == infraprovision.WorkloadAven {
+		return d.createAven(ctx, allocationID, req)
+	}
+	jobID, tlsServerName, err := d.describeLiveByAllocation(ctx, d.jobID, allocationID)
 	if err != nil {
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}
 	}
@@ -152,6 +164,45 @@ func (d *Driver) Create(ctx context.Context, allocationID string, req infraprovi
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("allocation %s: job dispatch returned no job id", allocationID)}
 	}
 	return infraprovision.Instance{ID: resp.DispatchedJobID, TLSServerName: name}, nil
+}
+
+// createAven dispatches avenJobID for an aven allocation (ADR-0071): the
+// same look-before-dispatch crash safety as Create, against the aven job.
+// The operator's job template runs ghcr.io/karst-net/karstd with
+// cap_add = ["NET_ADMIN"], /dev/net/tun and KARST_INVITATION from
+// NOMAD_META_invitation (docs/operations/aven-allocation.md).
+func (d *Driver) createAven(ctx context.Context, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
+	if d.avenJobID == "" {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "this Nomad connection has no aven job -- set launch defaults' aven job ID to a registered parameterized karstd job"}
+	}
+	if req.Invitation == "" {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs an invitation"}
+	}
+	jobID, _, err := d.describeLiveByAllocation(ctx, d.avenJobID, allocationID)
+	if err != nil {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}
+	}
+	if jobID != "" {
+		return infraprovision.Instance{ID: jobID}, nil
+	}
+	meta := map[string]string{
+		allocationIDMetaKey: allocationID,
+		invitationMetaKey:   req.Invitation,
+	}
+	if d.datacenter != "" {
+		meta[datacenterMetaKey] = d.datacenter
+	}
+	if req.Image != "" {
+		meta[imageMetaKey] = req.Image
+	}
+	resp, _, err := d.jobs.Dispatch(d.avenJobID, meta, nil, "", (&nomadapi.WriteOptions{}).WithContext(ctx))
+	if err != nil {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("dispatch aven job: %s", err)}
+	}
+	if resp == nil || resp.DispatchedJobID == "" {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("allocation %s: aven job dispatch returned no job id", allocationID)}
+	}
+	return infraprovision.Instance{ID: resp.DispatchedJobID}, nil
 }
 
 // TLSServerName reads back one dispatched job's own tlsServerNameMetaKey
