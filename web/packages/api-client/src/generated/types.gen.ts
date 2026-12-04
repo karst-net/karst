@@ -821,7 +821,7 @@ export type EstavelleAllocation = {
     readonly created_at?: string;
     readonly updated_at?: string;
     /**
-     * The version/image to launch this allocation's first instance with, instead of the infrastructure connection's own launch default. Accepted only on creation and never returned -- running_image below is the single source of truth for what actually ends up running.
+     * The version/image to launch this allocation's first instance with, instead of the infrastructure connection's own launch default. A bare release tag (`v0.1.0`) is expanded to `ghcr.io/karst-net/karst-estavelle:<tag>`; a reference naming a repository or digest is kept as given. Accepted only on creation and never returned -- running_image below is the single source of truth for what actually ends up running.
      */
     image?: string;
     /**
@@ -1499,7 +1499,7 @@ export type EstavelleAllocationWritable = {
      */
     permitted_groups: Array<string>;
     /**
-     * The version/image to launch this allocation's first instance with, instead of the infrastructure connection's own launch default. Accepted only on creation and never returned -- running_image below is the single source of truth for what actually ends up running.
+     * The version/image to launch this allocation's first instance with, instead of the infrastructure connection's own launch default. A bare release tag (`v0.1.0`) is expanded to `ghcr.io/karst-net/karst-estavelle:<tag>`; a reference naming a repository or digest is kept as given. Accepted only on creation and never returned -- running_image below is the single source of truth for what actually ends up running.
      */
     image?: string;
 };
@@ -3555,6 +3555,9 @@ export type DeprovisionEstavelleAllocationResponse = DeprovisionEstavelleAllocat
 export type ReplaceEstavelleAllocationData = {
     body: {
         revision: number;
+        /**
+         * The version/image to replace the running instance with. A bare release tag is expanded to `ghcr.io/karst-net/karst-estavelle:<tag>`, as for `image` on creation.
+         */
         desired_image: string;
     };
     path: {

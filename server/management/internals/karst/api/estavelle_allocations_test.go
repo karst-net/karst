@@ -397,7 +397,7 @@ func TestEstavelleAllocationReplaceStartsAReplacementAndRejectsWhenNotReady(t *t
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	replacing := decodeAllocation(t, w)
 	require.Equal(t, estavellealloc.StateReady, replacing.State, "the main state must never move for a replacement")
-	require.Equal(t, "v2", replacing.DesiredImage)
+	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v2", replacing.DesiredImage, "a bare tag is expanded to a pullable reference (#598)")
 	require.Equal(t, estavellealloc.ReplacementStateProvisioning, replacing.ReplacementState)
 	assertAllocationResponseFields(t, w, "/estavelle-allocations/{id}/replace", "put", "200")
 

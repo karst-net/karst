@@ -2516,7 +2516,7 @@ type EstavelleAllocation struct {
 	// Id Server-generated; never accepted from callers.
 	Id *string `json:"id,omitempty"`
 
-	// Image The version/image to launch this allocation's first instance with, instead of the infrastructure connection's own launch default. Accepted only on creation and never returned -- running_image below is the single source of truth for what actually ends up running.
+	// Image The version/image to launch this allocation's first instance with, instead of the infrastructure connection's own launch default. A bare release tag (`v0.1.0`) is expanded to `ghcr.io/karst-net/karst-estavelle:<tag>`; a reference naming a repository or digest is kept as given. Accepted only on creation and never returned -- running_image below is the single source of truth for what actually ends up running.
 	Image *string `json:"image,omitempty"`
 
 	// InfraConnectionId Existing account-local infrastructure connection ID.
@@ -3639,6 +3639,7 @@ type RecordEstavelleAllocationProvisioningJSONBody struct {
 
 // ReplaceEstavelleAllocationJSONBody defines parameters for ReplaceEstavelleAllocation.
 type ReplaceEstavelleAllocationJSONBody struct {
+	// DesiredImage The version/image to replace the running instance with. A bare release tag is expanded to `ghcr.io/karst-net/karst-estavelle:<tag>`, as for `image` on creation.
 	DesiredImage string `json:"desired_image"`
 	Revision     int    `json:"revision"`
 }

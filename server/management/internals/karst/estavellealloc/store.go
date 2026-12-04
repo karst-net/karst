@@ -123,7 +123,8 @@ type Allocation struct {
 	// estavelle" dialog prompts for it, defaulting to the most recent
 	// karst-net/karst release tag (see karst-releases.ts). Not itself a
 	// persisted column (gorm:"-") and never echoed back: Create copies a
-	// non-empty value straight into RunningImage above, since that
+	// non-empty value into RunningImage above (a bare tag expanded by
+	// normalizeImage, issue #598), since that
 	// genuinely is what the first instance ends up running, and
 	// provisionStep (drive_loop.go) reads RunningImage back out to pass
 	// through to Driver.Create, the exact same CreateRequest.Image path
@@ -193,7 +194,55 @@ func NewStore(db *gorm.DB) (*Store, error) {
 	if err := db.AutoMigrate(&Allocation{}, &AllocationHistory{}, &locationreg.StoredLocation{}); err != nil {
 		return nil, err
 	}
+	if err := expandBareImageTags(ctx, db); err != nil {
+		return nil, err
+	}
 	return &Store{db: db}, nil
+}
+
+// estavelleImageRepository is the repository the console's version picker
+// offers release tags from (.github/workflows/deliverables.yml publishes
+// karst-estavelle there at every release tag).
+const estavelleImageRepository = "ghcr.io/karst-net/karst-estavelle"
+
+// normalizeImage expands a bare release tag -- what the console's version
+// picker sends (issue #598) -- to the karst-estavelle image reference every
+// driver expects. A value already naming a repository or digest is kept as
+// given; empty stays empty (the connection's own launch default).
+func normalizeImage(image string) string {
+	image = strings.TrimSpace(image)
+	if image == "" || strings.ContainsAny(image, "/@") {
+		return image
+	}
+	return estavelleImageRepository + ":" + strings.TrimPrefix(image, ":")
+}
+
+// expandBareImageTags rewrites rows stored before normalizeImage existed,
+// whose running_image or desired_image is a bare tag (issue #598), so the
+// next replacement launches a pullable reference and the console reads the
+// version correctly. Idempotent: a normalized row is left alone.
+func expandBareImageTags(ctx context.Context, db *gorm.DB) error {
+	var rows []Allocation
+	if err := db.WithContext(ctx).Select("account_id", "id", "running_image", "desired_image").
+		Where("running_image <> '' OR desired_image <> ''").Find(&rows).Error; err != nil {
+		return fmt.Errorf("estavelle allocation: read images: %w", err)
+	}
+	for _, row := range rows {
+		updates := map[string]any{}
+		if normalized := normalizeImage(row.RunningImage); normalized != row.RunningImage {
+			updates["running_image"] = normalized
+		}
+		if normalized := normalizeImage(row.DesiredImage); normalized != row.DesiredImage {
+			updates["desired_image"] = normalized
+		}
+		if len(updates) == 0 {
+			continue
+		}
+		if err := db.WithContext(ctx).Model(&Allocation{}).Where("account_id = ? AND id = ?", row.AccountID, row.ID).Updates(updates).Error; err != nil {
+			return fmt.Errorf("estavelle allocation %s: expand image tag: %w", row.ID, err)
+		}
+	}
+	return nil
 }
 
 // SetMaxConcurrentAllocations wires the per-account concurrency ceiling
@@ -338,7 +387,7 @@ func (s *Store) Create(ctx context.Context, draft Allocation) (*Allocation, erro
 		EgressV6:           draft.EgressV6,
 		PermittedGroups:    draft.PermittedGroups,
 		State:              StateRequested,
-		RunningImage:       strings.TrimSpace(draft.Image),
+		RunningImage:       normalizeImage(draft.Image),
 		Revision:           1,
 		CreatedAt:          now,
 		UpdatedAt:          now,
@@ -543,7 +592,7 @@ func (s *Store) RequestReplace(ctx context.Context, id string, expectedRevision 
 	if err != nil {
 		return nil, err
 	}
-	desiredImage = strings.TrimSpace(desiredImage)
+	desiredImage = normalizeImage(desiredImage)
 	if desiredImage == "" {
 		return nil, fmt.Errorf("%w: desired image is required", ErrInvalid)
 	}

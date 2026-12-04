@@ -42,8 +42,9 @@ const (
 	tlsServerNameMetaKey  = "tls_server_name"
 	datacenterMetaKey     = "datacenter"
 	// imageMetaKey carries CreateRequest.Image through, when set, for the
-	// operator's own job template to read -- issue #560's zero-downtime
-	// version replacement, the only caller that ever sets it. Omitted
+	// operator's own job template to read: always a full image reference
+	// (ghcr.io/karst-net/karst-estavelle:<tag>), never a bare tag, so the
+	// template uses it as the task's image as is (issue #598). Omitted
 	// entirely (not sent as "") when empty, the same convention
 	// datacenterMetaKey already follows.
 	imageMetaKey = "image"
