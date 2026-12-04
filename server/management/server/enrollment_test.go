@@ -34,6 +34,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/proto"
+	"github.com/netbirdio/netbird/shared/management/status"
 )
 
 func enrollmentFixture(t *testing.T) (*DefaultAccountManager, *types.User) {
@@ -1087,4 +1088,71 @@ func TestAssignedInvitationThroughControl(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A portal key's owner is copied onto the peer for ownership only: the device
+// never had an identity-provider session, so a login expiry could never be
+// renewed and would cut the device off a day after enrolling.
+func TestPortalEnrollmentHasNoLoginExpiry(t *testing.T) {
+	am, user := enrollmentFixture(t)
+	key, err := am.CreateEnrollmentKey(context.Background(), user.AccountID, user.Id)
+	require.NoError(t, err)
+	device, err := enrollPeer(am, key.Key, "portal-device")
+	require.NoError(t, err)
+	require.Equal(t, user.Id, device.UserID)
+	require.False(t, device.LoginExpirationEnabled)
+	require.False(t, device.InactivityExpirationEnabled)
+}
+
+// A re-enrolling Karst client keeps its identity and presents a fresh
+// invitation; that must renew an expired login instead of failing with
+// "peer login has expired" until an administrator deletes the peer.
+func TestExpiredPeerRenewsWithFreshInvitation(t *testing.T) {
+	am, member := enrollmentFixture(t)
+	ctx := context.Background()
+	group := &types.Group{ID: "renewed-devices", AccountID: member.AccountID, Name: "Renewed devices", Issued: "api"}
+	require.NoError(t, am.Store.CreateGroup(ctx, group))
+	const identity = "renewed-device"
+	login := func(secret, owner string) error {
+		_, _, _, _, err := am.LoginPeer(ctx, types.PeerLogin{
+			WireGuardPubKey: identity, SetupKey: secret, EnrollmentUserID: owner,
+			Meta: nbpeer.PeerSystemMeta{Hostname: identity, GoOS: "darwin"},
+		})
+		return err
+	}
+	invite := func(name, assignee string) *types.SetupKey {
+		key, err := am.CreateDeviceInvitation(ctx, member.AccountID, "owner", name, []string{group.ID}, "", assignee, false, 0)
+		require.NoError(t, err)
+		return key
+	}
+	stored := func() *nbpeer.Peer {
+		p, err := am.Store.GetPeerByPeerPubKey(ctx, store.LockingStrengthNone, identity)
+		require.NoError(t, err)
+		return p
+	}
+
+	require.NoError(t, login(invite("laptop", member.Id).Key, member.Id))
+	original := stored()
+	require.Equal(t, member.Id, original.UserID)
+	require.NoError(t, am.expireAndUpdatePeers(ctx, member.AccountID, []*nbpeer.Peer{original}, peerExpirationUserBlocked))
+	require.ErrorIs(t, login("", ""), status.NewPeerLoginExpiredError())
+
+	other := invite("someone-else", "owner")
+	require.Error(t, login(other.Key, "owner"), "another user's invitation cannot renew this device")
+	require.Zero(t, storedEnrollment(t, am, other.Key).UsedTimes)
+	require.Error(t, login("not-a-real-setup-key", member.Id))
+	require.True(t, stored().Status.LoginExpired)
+
+	fresh := invite("laptop-again", member.Id)
+	require.NoError(t, login(fresh.Key, member.Id))
+	renewed := stored()
+	require.Equal(t, original.ID, renewed.ID, "renewal keeps the existing peer")
+	require.False(t, renewed.Status.LoginExpired)
+	require.False(t, renewed.LoginExpirationEnabled)
+	require.False(t, renewed.InactivityExpirationEnabled)
+	require.Equal(t, 1, storedEnrollment(t, am, fresh.Key).UsedTimes)
+	require.NoError(t, login("", ""), "ordinary reconnects work again")
+
+	require.NoError(t, am.expireAndUpdatePeers(ctx, member.AccountID, []*nbpeer.Peer{renewed}, peerExpirationUserBlocked))
+	require.Error(t, login(fresh.Key, member.Id), "a consumed invitation cannot renew twice")
 }
