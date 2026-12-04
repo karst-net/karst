@@ -108,6 +108,24 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse((self.state / "estavelle-install").exists())
         self.assertFalse(any("stop" in call for call in self.calls))
 
+    def test_generated_config_runs_the_reflector_at_the_installation_address(self):
+        self.apply()
+        text = (self.state / "estavelle-install" / "estavelle.toml").read_text()
+        self.assertIn("[reflect]", text)
+        self.assertIn('listen = "0.0.0.0:3478"', text)
+        self.assertIn('advertise = "203.0.113.7:3478"', text)
+
+    def test_merged_ports_may_include_only_the_reflector_besides_ponor(self):
+        reflector = {"target": 3478, "published": "3478", "protocol": "udp"}
+        self.config["services"]["estavelle"]["ports"].append(reflector)
+        installer.check_merged(self.config, self.state, self.settings)
+        for extra in ({"target": 3478, "published": "3479", "protocol": "udp"}, {"target": 9105, "published": "9105", "protocol": "tcp"}, reflector):
+            with self.subTest(extra=extra):
+                config = copy.deepcopy(self.config)
+                config["services"]["estavelle"]["ports"].append(extra)
+                with self.assertRaises(installer.Invalid):
+                    installer.check_merged(config, self.state, self.settings)
+
     def test_rejects_other_writer_and_unsafe_merged_execution_before_restart(self):
         for mutate in (
             lambda c: c["services"]["control"]["environment"].update(KARST_ESTAVELLE_ROSTER_FILE="/another/roster"),

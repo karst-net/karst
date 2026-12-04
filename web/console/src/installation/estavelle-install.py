@@ -27,6 +27,11 @@ class Invalid(ValueError):
     pass
 
 
+# The Resurgence reflector (#590): nodes behind NAT learn their public address
+# from it. Same port the reference compose file and bootstrap.sh use.
+REFLECT_PORT = 3478
+
+
 def validate(settings):
     if not isinstance(settings, dict) or set(settings) != {"schema_version", "address", "tls_server_name", "region", "image", "control_image", "location"} or type(settings["schema_version"]) is not int or settings["schema_version"] != 1:
         raise Invalid("unsupported installation settings")
@@ -139,14 +144,20 @@ def overlay(state, settings):
         "control": {"image": settings["control_image"], "environment": {"KARST_ESTAVELLE_ROSTER_FILE": "/var/lib/karst/roster.toml", "KARST_ESTAVELLE_ROSTER_ID_FILE": "/var/lib/karst/estavelle-roster.id", "KARST_ESTAVELLE_REQUIRE_MANAGED": "true", "KARST_ESTAVELLE_ROSTER_INTERVAL": "25s"}},
         "estavelle": {"image": settings["image"], "restart": "unless-stopped", "command": ["--config", "/var/lib/karst/estavelle-install/estavelle.toml"], "volumes": [{"type": "bind", "source": str(state), "target": "/var/lib/karst"}],
                   # !override is unavailable in JSON. Apply validates that the
-                  # merged ports contain only this binding before any restart.
-                  "ports": [{"target": 443, "published": str(port), "protocol": "tcp"}]}}}
+                  # merged ports contain only these bindings before any restart.
+                  "ports": [{"target": 443, "published": str(port), "protocol": "tcp"},
+                            {"target": REFLECT_PORT, "published": str(REFLECT_PORT), "protocol": "udp"}]}}}
 
 
 def check_merged(config, state, settings):
     estavelle = config["services"]["estavelle"]
     ports = estavelle.get("ports", [])
-    if len(ports) != 1 or ports[0].get("target") != 443 or str(ports[0].get("published")) != str(validate(settings)) or ports[0].get("protocol", "tcp") != "tcp":
+    # Exactly the Ponor binding, plus the reflector's UDP binding when the
+    # base compose file (or this overlay) publishes it; nothing else.
+    bindings = {(p.get("target"), str(p.get("published")), p.get("protocol", "tcp")) for p in ports}
+    ponor = (443, str(validate(settings)), "tcp")
+    reflector = (REFLECT_PORT, str(REFLECT_PORT), "udp")
+    if len(bindings) != len(ports) or ponor not in bindings or not bindings <= {ponor, reflector}:
         raise Invalid("existing estavelle port bindings differ; choose the existing reference estavelle port")
     mounts = estavelle.get("volumes", [])
     if len(mounts) != 1 or mounts[0].get("target") != "/var/lib/karst" or Path(mounts[0].get("source", "")).resolve() != state.resolve() or mounts[0].get("read_only", False):
@@ -186,7 +197,9 @@ def apply(directory, settings):
         atomic(status, json.dumps({"state": "preparing", "ready": False}))
         try:
             config_path = install / "estavelle.toml"
-            atomic(config_path, 'listen = "0.0.0.0:443"\nidentity_key = "/var/lib/karst/estavelle.key"\nroster = "/var/lib/karst/roster.toml"\ntls_cert = "/var/lib/karst/tls/estavelle.crt"\ntls_key = "/var/lib/karst/tls/estavelle.key"\nregion = ' + json.dumps(settings["region"]) + '\n')
+            public_host = settings["address"].rpartition(":")[0]
+            atomic(config_path, 'listen = "0.0.0.0:443"\nidentity_key = "/var/lib/karst/estavelle.key"\nroster = "/var/lib/karst/roster.toml"\ntls_cert = "/var/lib/karst/tls/estavelle.crt"\ntls_key = "/var/lib/karst/tls/estavelle.key"\nregion = ' + json.dumps(settings["region"]) + '\n'
+                   + '\n[reflect]\nlisten = "0.0.0.0:' + str(REFLECT_PORT) + '"\nadvertise = ' + json.dumps(f"{public_host}:{REFLECT_PORT}") + '\n')
             identity_output = run(["docker", "run", "--rm", "-v", f"{state}:/var/lib/karst", settings["image"], "pubkey", "--config", "/var/lib/karst/estavelle-install/estavelle.toml"], capture=True).stdout
             fields = dict(line.split(None, 1) for line in identity_output.splitlines() if line.strip())
             public = base64.b64decode(fields["identity_pk"], validate=True)
