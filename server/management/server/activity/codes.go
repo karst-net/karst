@@ -292,6 +292,11 @@ const (
 
 	MeshRootRenamed Activity = 145
 
+	// PeerLoginRenewedWithSetupKey indicates that a login-expired peer was
+	// brought back by re-enrolling its existing identity with a valid setup
+	// key or device invitation, which also turned its login expiry off.
+	PeerLoginRenewedWithSetupKey Activity = 146
+
 	AccountDeleted Activity = 99999
 )
 
@@ -467,10 +472,11 @@ var activityMap = map[Activity]Code{
 	DomainDeleted:   {"Domain deleted", "domain.delete"},
 	DomainValidated: {"Domain validated", "domain.validate"},
 
-	MeshRootRenamed:   {"Mesh root renamed", "mesh_domain.root.rename"},
-	MeshDomainCreated: {"Mesh domain created", "mesh_domain.create"},
-	MeshDomainDeleted: {"Mesh domain deleted", "mesh_domain.delete"},
-	PeerDomainChanged: {"Peer domain changed", "peer.domain_change"},
+	MeshRootRenamed:              {"Mesh root renamed", "mesh_domain.root.rename"},
+	PeerLoginRenewedWithSetupKey: {"Peer login renewed with setup key", "peer.login.renew_with_setup_key"},
+	MeshDomainCreated:            {"Mesh domain created", "mesh_domain.create"},
+	MeshDomainDeleted:            {"Mesh domain deleted", "mesh_domain.delete"},
+	PeerDomainChanged:            {"Peer domain changed", "peer.domain_change"},
 }
 
 // StringCode returns a string code of the activity

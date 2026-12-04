@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	b64 "encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -1004,6 +1005,10 @@ func (am *DefaultAccountManager) addPeer(ctx context.Context, accountID, setupKe
 	// A key remains a credential even when it carries member ownership or a
 	// JWT accompanies it. Never allow user metadata to bypass its checks.
 	addedByUser := len(userID) > 0 && !addedBySetupKey
+	// The user a JWT authenticated, captured before a setup key's owner can
+	// replace userID below. Only this user has an identity-provider session
+	// that can later renew a login expiry.
+	authenticatedUserID := userID
 	if enrollmentOwner != "" && !addedBySetupKey {
 		return nil, nil, nil, false, status.ErrNoAuthMethodProvided
 	}
@@ -1126,22 +1131,27 @@ func (am *DefaultAccountManager) addPeer(ctx context.Context, accountID, setupKe
 		LastLogin:                   &registrationTime,
 		CreatedAt:                   registrationTime,
 		// userID is non-empty here for two different reasons: a genuine JWT
-		// login (addedByUser), or -- for a setup key created by
-		// CreateDeviceInvitation -- the invitation's assigned owner, copied
-		// in above purely for display/ownership (see the "userID = owner"
-		// assignment above and SetupKeyIsInvitation's own doc comment). Only
-		// the former peer can ever clear a login/inactivity expiry: it has a
-		// real identity-provider session to present again. The latter has
-		// none -- the console's own invitation UI promises "No
-		// identity-provider login is needed to enroll" -- so enabling either
-		// expiry for it leaves the device permanently unable to reconnect
-		// once it trips, with no recovery short of an admin deleting the
-		// peer and re-enrolling from scratch.
-		LoginExpirationEnabled:      userID != "" && !temporary && !peerAddConfig.SetupKeyIsInvitation,
+		// login (authenticatedUserID), or a setup key's owner copied in above
+		// purely for ownership (see the "userID = owner" assignment) -- an
+		// administrator's device invitation (CreateDeviceInvitation) or a
+		// member's self-service portal key (CreateEnrollmentKey). Only the
+		// former peer can ever clear a login/inactivity expiry: it has a real
+		// identity-provider session to present again. The latter has none --
+		// a Karst node authenticates by its identity key after enrolling and
+		// never sends a JWT -- so enabling either expiry for it leaves the
+		// device unable to reach any peer once it trips, 24 hours after
+		// enrolling by default. Portal keys used to fall into this trap: a
+		// demo VM enrolled through the portal "lost its enrollment" a day
+		// later, more than once.
+		//
+		// An invitation stays exempt even when a JWT accompanies it, as
+		// before: the invitation's issuer, not the recipient's session,
+		// authorized the device.
+		LoginExpirationEnabled:      authenticatedUserID != "" && !temporary && !peerAddConfig.SetupKeyIsInvitation,
 		Ephemeral:                   ephemeral,
 		ProxyMeta:                   peer.ProxyMeta,
 		Location:                    peer.Location,
-		InactivityExpirationEnabled: userID != "" && !temporary && !peerAddConfig.SetupKeyIsInvitation,
+		InactivityExpirationEnabled: authenticatedUserID != "" && !temporary && !peerAddConfig.SetupKeyIsInvitation,
 		ExtraDNSLabels:              peer.ExtraDNSLabels,
 		AllowExtraDNSLabels:         peerAddConfig.AllowExtraDNSLabels,
 	}
@@ -1542,15 +1552,28 @@ func (am *DefaultAccountManager) LoginPeer(ctx context.Context, login types.Peer
 	// when the client sends a login request with a JWT which is used to get the user ID,
 	// it means that the client has already checked if it needs login and had been through the SSO flow
 	// so, we can skip this check and directly proceed with the login
+	renewed := false
 	if login.UserID == "" {
 		err = am.checkIFPeerNeedsLoginWithoutLock(ctx, accountID, login)
 		if err != nil {
-			return nil, nil, nil, false, err
+			if login.SetupKey == "" || !errors.Is(err, status.NewPeerLoginExpiredError()) {
+				return nil, nil, nil, false, err
+			}
+			// A Karst client re-enrolling an identity the server already
+			// knows sends a fresh setup key or invitation, never a JWT. Let
+			// that credential renew an expired login: otherwise the only way
+			// back is an administrator deleting the peer.
+			if err = am.renewExpiredPeerWithSetupKey(ctx, accountID, login); err != nil {
+				return nil, nil, nil, false, err
+			}
+			renewed = true
 		}
 	}
 
 	var peer *nbpeer.Peer
-	var shouldStorePeer, shouldUpdatePeers bool
+	var shouldStorePeer bool
+	// A renewed peer reappears in other peers' network maps.
+	shouldUpdatePeers := renewed
 	var peerGroupIDs []string
 
 	settings, err := am.Store.GetAccountSettings(ctx, store.LockingStrengthNone, accountID)
@@ -1811,9 +1834,109 @@ func (am *DefaultAccountManager) checkIFPeerNeedsLoginWithoutLock(ctx context.Co
 	}
 
 	if peerLoginExpired(ctx, peer, settings) {
+		// Logged at Warn because a login without a JWT is how a Karst client
+		// re-enrolls, and a fresh invitation does not get past this check for
+		// an identity the server already knows: without this line the only
+		// trace is the client's "peer login has expired" error.
+		log.WithContext(ctx).WithFields(log.Fields{
+			"peer_id":                  peer.ID,
+			"peer_key":                 peer.Key,
+			"peer_name":                peer.Name,
+			"owner":                    peer.UserID,
+			"expired_flag":             peer.Status.LoginExpired,
+			"last_login":               peer.GetLastLogin().UTC().Format(time.RFC3339),
+			"login_expiration_enabled": peer.LoginExpirationEnabled,
+			"with_setup_key":           login.SetupKey != "",
+		}).Warn("refusing login: peer login has expired")
 		return status.NewPeerLoginExpiredError()
 	}
 
+	return nil
+}
+
+// renewExpiredPeerWithSetupKey clears an existing peer's login expiry when
+// it presents a setup key (including a device invitation) that would be
+// accepted to enroll a new device into the same account, and consumes one use
+// of that key.
+//
+// The key must be valid now, belong to the peer's account and, when it names
+// an owner, name the peer's owner: a credential issued for someone else
+// cannot take over another member's device. A blocked owner stays blocked.
+//
+// The renewed peer's login and inactivity expiry are turned off. It has no
+// identity-provider session to renew them with (see addPeer), so leaving
+// them on would only expire it again on schedule.
+func (am *DefaultAccountManager) renewExpiredPeerWithSetupKey(ctx context.Context, accountID string, login types.PeerLogin) error {
+	hashedKey := sha256.Sum256([]byte(strings.ToUpper(login.SetupKey)))
+	encodedHashedKey := b64.StdEncoding.EncodeToString(hashedKey[:])
+
+	var peer *nbpeer.Peer
+	var sk *types.SetupKey
+	err := am.Store.ExecuteInTransaction(ctx, func(transaction store.Store) error {
+		var err error
+		sk, err = transaction.GetSetupKeyBySecret(ctx, store.LockingStrengthUpdate, encodedHashedKey)
+		if err != nil {
+			return status.Errorf(status.NotFound, "couldn't renew peer login: setup key is invalid")
+		}
+		if sk.AccountID != accountID || !sk.IsValid() {
+			return status.Errorf(status.NotFound, "couldn't renew peer login: setup key is invalid")
+		}
+
+		peer, err = transaction.GetPeerByPeerPubKey(ctx, store.LockingStrengthUpdate, login.WireGuardPubKey)
+		if err != nil {
+			return err
+		}
+
+		owner := sk.OwnerUserID
+		if owner == "" {
+			owner = login.EnrollmentUserID
+		}
+		if owner != "" && owner != peer.UserID {
+			return status.Errorf(status.PermissionDenied, "couldn't renew peer login: setup key belongs to a different user")
+		}
+		if peer.UserID != "" {
+			user, err := transaction.GetUserByUserID(ctx, store.LockingStrengthNone, peer.UserID)
+			if err != nil {
+				return err
+			}
+			if err := checkIfPeerOwnerIsBlocked(peer, user); err != nil {
+				return err
+			}
+		}
+
+		peer = peer.UpdateLastLogin()
+		peer.MarkLoginExpired(false)
+		peer.LoginExpirationEnabled = false
+		peer.InactivityExpirationEnabled = false
+		if err := transaction.SavePeer(ctx, accountID, peer); err != nil {
+			return err
+		}
+		if err := transaction.IncrementSetupKeyUsage(ctx, sk.Id); err != nil {
+			return fmt.Errorf("failed to increment setup key usage: %w", err)
+		}
+		return transaction.IncrementNetworkSerial(ctx, accountID)
+	})
+	if err != nil {
+		log.WithContext(ctx).WithFields(log.Fields{
+			"peer_key": login.WireGuardPubKey,
+		}).WithError(err).Warn("refused to renew expired peer login with setup key")
+		return err
+	}
+
+	log.WithContext(ctx).WithFields(log.Fields{
+		"peer_id":   peer.ID,
+		"peer_name": peer.Name,
+		"owner":     peer.UserID,
+		"setup_key": sk.Id,
+	}).Info("renewed expired peer login with setup key; login expiry disabled for this peer")
+
+	settings, err := am.Store.GetAccountSettings(ctx, store.LockingStrengthNone, accountID)
+	if err != nil {
+		return fmt.Errorf("failed to get account settings: %w", err)
+	}
+	meta := peer.EventMeta(am.networkMapController.GetDNSDomain(settings))
+	meta["setup_key"] = sk.Name
+	am.StoreEvent(ctx, sk.Id, peer.ID, accountID, activity.PeerLoginRenewedWithSetupKey, meta)
 	return nil
 }
 

@@ -142,7 +142,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         options: [String: NSObject]?,
         completionHandler: @escaping (Error?) -> Void
     ) {
-        os_log("startTunnel", log: Self.log, type: .info)
+        // `.default`, not `.info`: the unified log does not persist `.info`
+        // lines, so every session start/stop vanished, and with it any way to
+        // tell afterwards when this device last ran and on what enrollment.
+        os_log("KARST-TRACE startTunnel: identity=%{public}@ config=%{public}@ receipt=%{public}@",
+               log: Self.log, type: .default,
+               Self.fileFingerprint(Self.identityPath), Self.fileFingerprint(Self.configPath),
+               Self.fileFingerprint("\(Self.stateDir)/identity.key.enrolled"))
         // Everything below runs on its own 8 MiB thread and calls
         // `completionHandler` from there, never on NetworkExtension's callout
         // thread. Found on the lab Mac: waiting for the utun descriptor with
@@ -176,6 +182,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // Mirrors `bins/karstd/src/setup.rs`'s `from_stdin`'s own
             // `resume` branch: never invent a tunnel out of a device that
             // was never enrolled.
+            os_log("KARST-TRACE startTunnel: refusing, no identity at %{public}@", log: Self.log, type: .default, Self.identityPath)
             finish(PacketTunnelProviderError.notEnrolled)
             return
         }
@@ -251,7 +258,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         with reason: NEProviderStopReason,
         completionHandler: @escaping () -> Void
     ) {
-        os_log("stopTunnel: %{public}@", log: Self.log, type: .info, String(describing: reason))
+        os_log("KARST-TRACE stopTunnel: reason=%{public}d", log: Self.log, type: .default, reason.rawValue)
         healthTimer?.cancel()
         healthTimer = nil
         // `EngineHandle.stop()` both requests shutdown and joins (that
@@ -716,6 +723,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         return [24, 16, 8, 0].map { String((mask >> $0) & 0xFF) }.joined(separator: ".")
     }
 
+    /// `"absent"`, or `"<size>B mtime=<epoch>"` — enough to tell, from the
+    /// persisted log alone, whether an enrollment file disappeared or was
+    /// rewritten between two sessions, without logging any of its contents.
+    private static func fileFingerprint(_ path: String) -> String {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return "absent" }
+        return "\(info.st_size)B mtime=\(info.st_mtimespec.tv_sec)"
+    }
+
     /// Every `FfiError` case carries its message the same way — one
     /// extraction point rather than repeating this `switch` at every call
     /// site that catches one.
@@ -841,8 +857,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         configPath: Self.configPath,
                         stateDir: Self.stateDir
                     )
+                    os_log("KARST-TRACE re-enroll: succeeded", log: Self.log, type: .default)
                     completionHandler(Self.okResponse())
                 } catch let error as FfiError {
+                    os_log("KARST-TRACE re-enroll: failed: %{public}@", log: Self.log, type: .default, Self.message(from: error))
                     completionHandler(Self.errorResponse(Self.message(from: error)))
                 } catch {
                     completionHandler(Self.errorResponse("re-enrollment failed: \(error.localizedDescription)"))
