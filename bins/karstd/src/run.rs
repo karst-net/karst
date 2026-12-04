@@ -1052,6 +1052,7 @@ fn run_engine(
         let gateway_error_ctl = &gateway_error;
         let last_push_ctl = &last_push;
         let control_synchronized_ctl = &control_synchronized;
+        let disco_ctl = &disco;
         let relay_health_ctl = &relay_health;
         let home_sweeps_started_ctl = &home_sweeps_started;
         let home_sweeps_changed_ctl = &home_sweeps_changed;
@@ -1239,6 +1240,7 @@ fn run_engine(
                                             gateway_error.as_deref(),
                                             &installed_routes,
                                         ),
+                                        discovery: DiscoveryJson::of(disco_ctl),
                                     }),
                                 );
                             }
@@ -1282,6 +1284,7 @@ fn run_engine(
                                     control_synchronized_ctl.load(Ordering::Relaxed),
                                     engine_ctl.config().peers.len()
                                 );
+                                output.push_str(&discovery_report(&DiscoveryJson::of(disco_ctl)));
                             }
                             if matches!(command, ipc::Command::Status | ipc::Command::BugReport) {
                                 let current = engine_ctl.config();
@@ -4969,6 +4972,48 @@ struct ControlJson {
     control_synchronized: bool,
     control_peers: usize,
     routing: RoutingJson,
+    discovery: DiscoveryJson,
+}
+
+/// Mirrors `discovery_report`'s `[discovery]` section.
+#[derive(serde::Serialize, Default)]
+struct DiscoveryJson {
+    reflectors: usize,
+    reflexive: Vec<String>,
+}
+
+impl DiscoveryJson {
+    fn of(disco: &Mutex<disco::Disco>) -> Self {
+        let disco = disco
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self {
+            reflectors: disco.reflectors(),
+            reflexive: disco
+                .reflected_addresses()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        }
+    }
+}
+
+/// `karst status`'s `[discovery]` section (#590). Without a reflector a node
+/// behind NAT never learns its public address, so every session to another
+/// NAT-bound node stays on the estavelle relay; the only earlier symptom was
+/// the absence of a public address in debug logs, so it is said outright.
+fn discovery_report(discovery: &DiscoveryJson) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("\n[discovery]\n");
+    let _ = writeln!(out, "reflectors = {}", discovery.reflectors);
+    let _ = writeln!(out, "reflexive = {:?}", discovery.reflexive);
+    if discovery.reflectors == 0 {
+        let _ = writeln!(
+            out,
+            "reflexive_note = \"no estavelle offered a reflector; behind NAT this node cannot learn its public address and stays relayed\""
+        );
+    }
+    out
 }
 
 /// Mirrors `routing_report`'s `[routing]` section and its `[[route]]` rows.
@@ -6882,6 +6927,10 @@ mod route_tests {
                 None,
                 &BTreeSet::new(),
             ),
+            discovery: super::DiscoveryJson {
+                reflectors: 1,
+                reflexive: vec!["198.51.100.4:51820".to_owned()],
+            },
         };
         let text_with_control = super::status_json(
             &cfg_with_offer,
@@ -6896,6 +6945,11 @@ mod route_tests {
             serde_json::from_str(&text_with_control).expect("valid json");
         assert_eq!(with_control["control"]["control_synchronized"], true);
         assert_eq!(with_control["control"]["control_peers"], 3);
+        assert_eq!(with_control["control"]["discovery"]["reflectors"], 1);
+        assert_eq!(
+            with_control["control"]["discovery"]["reflexive"][0],
+            "198.51.100.4:51820"
+        );
         assert_eq!(
             with_control["control"]["routing"]["exit_route_active"],
             true
@@ -8262,3 +8316,27 @@ fn write_bedrock(
 
 #[cfg(test)]
 mod rehome_tests;
+
+#[cfg(test)]
+mod discovery_status_tests {
+    use super::{discovery_report, DiscoveryJson};
+
+    #[test]
+    fn no_reflector_is_said_outright() {
+        let text = discovery_report(&DiscoveryJson::default());
+        assert!(text.contains("reflectors = 0"), "{text}");
+        assert!(text.contains("reflexive = []"), "{text}");
+        assert!(text.contains("cannot learn its public address"), "{text}");
+    }
+
+    #[test]
+    fn a_reflected_address_is_reported_without_the_warning() {
+        let text = discovery_report(&DiscoveryJson {
+            reflectors: 1,
+            reflexive: vec!["198.51.100.4:51820".to_owned()],
+        });
+        assert!(text.contains("reflectors = 1"), "{text}");
+        assert!(text.contains("\"198.51.100.4:51820\""), "{text}");
+        assert!(!text.contains("reflexive_note"), "{text}");
+    }
+}

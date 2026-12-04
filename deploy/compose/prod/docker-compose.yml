@@ -63,6 +63,8 @@ services:
       - ../state:/var/lib/karst
     ports:
       - "${KARST_ESTAVELLE_PORT:-443}:443"
+      # Resurgence reflector -- see ../docker-compose.yml.
+      - "${KARST_REFLECT_PORT:-3478}:3478/udp"
     depends_on:
       - control
 
