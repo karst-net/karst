@@ -136,7 +136,11 @@ impl MeshZone {
 
     #[must_use]
     pub fn contains_reverse_name(&self, name: &str) -> bool {
-        parse_reverse(name).is_some_and(is_mesh_reverse)
+        // An account's overlay need not sit in the CGNAT block: operators can
+        // allocate it elsewhere (ADR-0070, #585). Any address a mesh peer
+        // holds is ours to answer, wherever it lives.
+        parse_reverse(name)
+            .is_some_and(|address| is_mesh_reverse(address) || self.reverse.contains_key(&address))
     }
 
     #[must_use]
@@ -196,7 +200,8 @@ fn parse_reverse(name: &str) -> Option<IpAddr> {
 
 fn is_mesh_reverse(address: IpAddr) -> bool {
     match address {
-        // Karst's IPv4 allocations are /16s within the shared CGNAT block.
+        // The default IPv4 pool is the shared CGNAT block. Accounts placed
+        // elsewhere are covered by the peer addresses the zone knows.
         IpAddr::V4(address) => {
             address.octets()[0] == 100 && (64..=127).contains(&address.octets()[1])
         }
@@ -221,6 +226,22 @@ mod tests {
             zone.lookup("2.0.64.100.in-addr.arpa", RecordType::Ptr),
             Response::answer(vec![Record::Ptr("alpha.aquifer.karst.".to_owned())])
         );
+    }
+
+    #[test]
+    fn reverse_claims_peer_addresses_outside_cgnat() {
+        let zone = MeshZone::new(
+            "aquifer.karst".to_owned(),
+            [MeshPeer::new("alpha", [Ipv4Addr::new(10, 20, 0, 2)], [])],
+        );
+        assert!(zone.contains_reverse_name("2.0.20.10.in-addr.arpa"));
+        assert_eq!(
+            zone.lookup("2.0.20.10.in-addr.arpa", RecordType::Ptr),
+            Response::answer(vec![Record::Ptr("alpha.aquifer.karst.".to_owned())])
+        );
+        // A private address no peer holds stays with the host's resolver.
+        assert!(!zone.contains_reverse_name("3.0.20.10.in-addr.arpa"));
+        assert!(zone.contains_reverse_name("3.0.64.100.in-addr.arpa"));
     }
 
     #[test]
