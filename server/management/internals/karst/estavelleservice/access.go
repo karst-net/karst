@@ -226,12 +226,28 @@ func (s *Store) AllowedOnRelay(ctx context.Context, estavelleID, account, handle
 	}
 	if infrastructure > 0 {
 		var active int64
-		err := s.db.WithContext(ctx).Table("peers AS peer").Joins("JOIN users AS owner ON owner.id = peer.user_id AND owner.account_id = peer.account_id").Where("peer.account_id = ? AND peer.key = ? AND owner.blocked = ? AND owner.pending_approval = ?", account, handle, false, false).Count(&active).Error
+		err := activeOwner(s.db.WithContext(ctx).Table("peers AS peer")).Where("peer.account_id = ? AND peer.key = ?", account, handle).Count(&active).Error
 		return active > 0, err
 	}
 	var count int64
-	err = s.db.WithContext(ctx).Table("group_peers AS membership").Joins("JOIN groups AS grp ON grp.id = membership.group_id AND grp.account_id = membership.account_id").Joins("JOIN peers AS peer ON peer.id = membership.peer_id AND peer.account_id = membership.account_id").Joins("JOIN users AS owner ON owner.id = peer.user_id AND owner.account_id = peer.account_id").Where("owner.blocked = ? AND owner.pending_approval = ?", false, false).Where("membership.account_id = ? AND membership.group_id IN ? AND peer.key = ?", account, access.Groups, handle).Count(&count).Error
+	err = activeOwner(s.db.WithContext(ctx).Table("group_peers AS membership").Joins("JOIN groups AS grp ON grp.id = membership.group_id AND grp.account_id = membership.account_id").Joins("JOIN peers AS peer ON peer.id = membership.peer_id AND peer.account_id = membership.account_id")).Where("membership.account_id = ? AND membership.group_id IN ? AND peer.key = ?", account, access.Groups, handle).Count(&count).Error
 	return count > 0, err
+}
+
+// activeOwner narrows a query over "peers AS peer" to peers whose owner may
+// use a managed relay: a user-owned peer only while that user is neither
+// blocked nor pending approval, and a peer with no owning user at all --
+// one enrolled with a setup key, which is how every aven, estavelle-adjacent
+// server and headless node joins -- on its group membership alone.
+//
+// The join is LEFT, not inner: an inner join on users silently dropped every
+// userless peer, so avens never received a relay in their netmap and could
+// not be reached through one (found in the January demo dry run). A user_id
+// naming a user that no longer exists still fails closed.
+func activeOwner(query *gorm.DB) *gorm.DB {
+	return query.
+		Joins("LEFT JOIN users AS owner ON owner.id = peer.user_id AND owner.account_id = peer.account_id").
+		Where("(peer.user_id IS NULL OR peer.user_id = ?) OR (owner.id IS NOT NULL AND owner.blocked = ? AND owner.pending_approval = ?)", "", false, false)
 }
 
 func (s *Store) FilterForPeer(ctx context.Context, peerID string, relays []*proto.KarstEstavelle) ([]*proto.KarstEstavelle, error) {

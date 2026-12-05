@@ -324,6 +324,10 @@ Resources:
               Value: "1"
             - Namespace: net.ipv6.conf.all.forwarding
               Value: "1"
+            - Namespace: net.ipv6.conf.all.disable_ipv6
+              Value: "0"
+            - Namespace: net.ipv6.conf.default.disable_ipv6
+              Value: "0"
           MountPoints:
             - SourceVolume: !Sub "karst-aven-${PoolId}"
               ContainerPath: /data

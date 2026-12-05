@@ -727,3 +727,14 @@ func TestAvenTemplateMatchesTheReviewedYAML(t *testing.T) {
 		t.Fatal("avenTemplate differs from deploy/aws/scaler/aven-instance.yaml (comments aside) -- update the constant")
 	}
 }
+
+// Docker's bridge mode disables IPv6 in the container; without these karstd
+// cannot put its IPv6 mesh address on karst0 and exits on every start.
+func TestAvenTemplateEnablesIPv6InTheContainer(t *testing.T) {
+	for _, sysctl := range []string{"net.ipv6.conf.all.disable_ipv6", "net.ipv6.conf.default.disable_ipv6"} {
+		want := "- Namespace: " + sysctl + "\n              Value: \"0\""
+		if !strings.Contains(avenTemplate, want) {
+			t.Errorf("avenTemplate does not set %s to 0", sysctl)
+		}
+	}
+}

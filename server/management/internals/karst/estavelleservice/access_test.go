@@ -67,6 +67,40 @@ func TestRelayGroupAdmissionAndRevocation(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalid)
 }
 
+func TestRelayAdmitsUserlessPeersByGroupAndKeepsOwnerChecks(t *testing.T) {
+	s, svc := accessFixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	// A setup-key enrolled peer, as every aven is: no owning user.
+	require.NoError(t, s.db.Create(&nbpeer.Peer{ID: "aven", AccountID: "a", Key: "aven-key", Name: "Aven"}).Error)
+	require.NoError(t, s.db.Create(&types.GroupPeer{AccountID: "a", GroupID: "engineering", PeerID: "aven"}).Error)
+	// A peer whose owner was deleted: still fails closed.
+	require.NoError(t, s.db.Create(&nbpeer.Peer{ID: "orphan", AccountID: "a", Key: "orphan-key", UserID: "gone", Name: "Orphan"}).Error)
+	require.NoError(t, s.db.Create(&types.GroupPeer{AccountID: "a", GroupID: "engineering", PeerID: "orphan"}).Error)
+	_, err := s.Create(ctx, svc)
+	require.NoError(t, err)
+
+	allowed, err := s.AllowedOnRelay(ctx, svc.PonorID, "a", "aven-key")
+	require.NoError(t, err)
+	require.True(t, allowed, "a userless peer in an allowed group gets the relay")
+
+	allowed, err = s.AllowedOnRelay(ctx, svc.PonorID, "a", "orphan-key")
+	require.NoError(t, err)
+	require.False(t, allowed, "a peer whose owner no longer exists does not")
+
+	require.NoError(t, s.db.Model(&types.User{}).Where("id = ?", "owner").Update("pending_approval", true).Error)
+	allowed, err = s.AllowedOnRelay(ctx, svc.PonorID, "a", "laptop-key")
+	require.NoError(t, err)
+	require.False(t, allowed, "a pending owner still keeps their peer off the relay")
+	allowed, err = s.AllowedOnRelay(ctx, svc.PonorID, "a", "aven-key")
+	require.NoError(t, err)
+	require.True(t, allowed, "another user's status does not touch a userless peer")
+
+	require.NoError(t, s.db.Where("peer_id = ?", "aven").Delete(&types.GroupPeer{}).Error)
+	allowed, err = s.AllowedOnRelay(ctx, svc.PonorID, "a", "aven-key")
+	require.NoError(t, err)
+	require.False(t, allowed, "a userless peer outside the allowed groups does not")
+}
+
 func TestRelayExitConfigurationAtomicAndVersioned(t *testing.T) {
 	s, svc := accessFixture(t)
 	ctx := WithAccount(context.Background(), "a")
