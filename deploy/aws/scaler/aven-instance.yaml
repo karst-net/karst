@@ -133,6 +133,14 @@ Resources:
               Value: "1"
             - Namespace: net.ipv6.conf.all.forwarding
               Value: "1"
+            # Docker's bridge mode turns IPv6 off inside the container, so
+            # karstd's IPv6 mesh address on karst0 was refused (SIOCSIFADDR:
+            # Permission denied) and karstd exited on every start. "default"
+            # covers karst0, which karstd creates after the task starts.
+            - Namespace: net.ipv6.conf.all.disable_ipv6
+              Value: "0"
+            - Namespace: net.ipv6.conf.default.disable_ipv6
+              Value: "0"
           MountPoints:
             - SourceVolume: !Sub "karst-aven-${PoolId}"
               ContainerPath: /data
