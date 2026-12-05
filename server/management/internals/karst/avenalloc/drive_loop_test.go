@@ -118,6 +118,11 @@ func (f *fakeAccounts) ListRoutes(_ context.Context, _, userID string) ([]*route
 
 func (f *fakeAccounts) CreateRoute(_ context.Context, _ string, prefix netip.Prefix, networkType route.NetworkType, _ domain.List, peerID string, peerGroupIDs []string, description string, netID route.NetID, masquerade bool, metric int, groups, acgs []string, enabled bool, userID string, keepRoute bool, skipAutoApply bool, _ string, _ string) (*route.Route, error) {
 	f.seen(userID)
+	// Hold the allocator to what control's route projection accepts: a CIDR
+	// route's NetworkType must name its prefix's address family.
+	if !(networkType == route.IPv4Network && prefix.Addr().Is4() || networkType == route.IPv6Network && prefix.Addr().Is6()) {
+		return nil, fmt.Errorf("fake: route %s has network type %v", prefix, networkType)
+	}
 	r := &route.Route{ID: route.ID(f.id("route-")), Network: prefix, NetworkType: networkType, Peer: peerID, PeerGroups: peerGroupIDs, Description: description, NetID: netID, Masquerade: masquerade, Metric: metric, Groups: groups, AccessControlGroups: acgs, Enabled: enabled, KeepRoute: keepRoute, SkipAutoApply: skipAutoApply}
 	f.routes[r.ID] = r
 	f.createdRtes = append(f.createdRtes, r)
@@ -278,6 +283,7 @@ func TestLifecycle_ExitAndSubnetAvenComesUpAndTearsDownCleanly(t *testing.T) {
 		require.Equal(t, []string{e.groupID}, r.AccessControlGroups)
 		require.True(t, r.Masquerade)
 		require.True(t, r.Enabled)
+		require.Equal(t, route.IPv4Network, r.NetworkType)
 	}
 	require.True(t, byPrefix["0.0.0.0/0"].SkipAutoApply, "an exit always waits for client consent")
 	require.False(t, byPrefix["10.20.0.0/16"].SkipAutoApply, "a subnet route applies when offered")
@@ -426,4 +432,15 @@ func TestNetIDIsBoundedAndClientFriendly(t *testing.T) {
 	require.Equal(t, route.NetID("aven-denver-co"), netID(Allocation{Name: "Denver / CO!"}))
 	long := netID(Allocation{Name: strings.Repeat("x", 80)})
 	require.Len(t, string(long), route.MaxNetIDChar)
+}
+
+func TestPrefixNetworkType(t *testing.T) {
+	for prefix, want := range map[string]route.NetworkType{
+		"0.0.0.0/0":    route.IPv4Network,
+		"10.20.0.0/16": route.IPv4Network,
+		"::/0":         route.IPv6Network,
+		"fd00::/8":     route.IPv6Network,
+	} {
+		require.Equal(t, want, prefixNetworkType(netip.MustParsePrefix(prefix)), prefix)
+	}
 }
