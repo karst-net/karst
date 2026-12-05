@@ -55,6 +55,8 @@ import (
 	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 
 	"github.com/netbirdio/netbird/management/internals/karst/infraprovision"
 )
@@ -262,15 +264,16 @@ Parameters:
   PoolId:
     Type: String
     Description: The aven allocation's id -- the karst:pool tag value.
-  Invitation:
+  InvitationSecretArn:
     Type: String
-    NoEcho: true
     Description: >
-      karst-invite-v1 invitation around a single-use, minutes-scoped
-      aven-enroll key. NoEcho keeps it out of DescribeStacks; the task
-      definition's environment still holds it, so anyone who can read task
-      definitions in this account can see a key that is spent within
-      minutes of launch.
+      Secrets Manager secret (karst-aven-<allocation id>-invitation) holding
+      the karst-invite-v1 invitation around a single-use, minutes-scoped
+      aven-enroll key. The invitation carries the control server's full
+      post-quantum public keys, so it is far over CloudFormation's
+      4096-byte parameter limit; the driver writes it to this secret and the
+      ECS agent injects it at task start, so it never appears in the stack
+      or the task definition.
   PullCredentialsSecretArn:
     Type: String
     Default: ""
@@ -324,9 +327,10 @@ Resources:
           MountPoints:
             - SourceVolume: !Sub "karst-aven-${PoolId}"
               ContainerPath: /data
-          Environment:
+          Secrets:
             - Name: KARST_INVITATION
-              Value: !Ref Invitation
+              ValueFrom: !Ref InvitationSecretArn
+          Environment:
             - Name: KARST_STATE_DIR
               Value: /data/karst
           LogConfiguration:
@@ -418,21 +422,82 @@ type ecsAPI interface {
 	UpdateService(ctx context.Context, in *ecs.UpdateServiceInput, optFns ...func(*ecs.Options)) (*ecs.UpdateServiceOutput, error)
 }
 
+// secretsAPI holds an aven's invitation for the lifetime of its stack. Only
+// aven allocations use it; estavelle stacks never touch Secrets Manager
+// beyond the launch defaults' own pull-credentials secret.
+type secretsAPI interface {
+	CreateSecret(ctx context.Context, in *secretsmanager.CreateSecretInput, optFns ...func(*secretsmanager.Options)) (*secretsmanager.CreateSecretOutput, error)
+	PutSecretValue(ctx context.Context, in *secretsmanager.PutSecretValueInput, optFns ...func(*secretsmanager.Options)) (*secretsmanager.PutSecretValueOutput, error)
+	DeleteSecret(ctx context.Context, in *secretsmanager.DeleteSecretInput, optFns ...func(*secretsmanager.Options)) (*secretsmanager.DeleteSecretOutput, error)
+}
+
 // Driver implements infraprovision.Driver against one CloudFormation
 // client, one ECS client (service lookups/drain only -- it never calls
 // CreateService/DeleteService itself; CreateStack/DeleteStack do, as part
-// of the stack's own resources) and one connection's own launch defaults.
+// of the stack's own resources), one Secrets Manager client (aven
+// invitations only) and one connection's own launch defaults.
 type Driver struct {
 	cfn      cfnAPI
 	ecs      ecsAPI
+	secrets  secretsAPI
 	defaults LaunchDefaults
 }
 
-// New builds a Driver from ready *cloudformation.Client/*ecs.Client --
-// infraconnections owns building both (region, credentials) from its own
-// decrypted secret, exactly as it already does for awsdriver.New.
-func New(cfn *cloudformation.Client, ecsClient *ecs.Client, defaults LaunchDefaults) *Driver {
-	return &Driver{cfn: cfn, ecs: ecsClient, defaults: defaults}
+// New builds a Driver from ready SDK clients -- infraconnections owns
+// building them (region, credentials) from its own decrypted secret.
+func New(cfn *cloudformation.Client, ecsClient *ecs.Client, secretsClient *secretsmanager.Client, defaults LaunchDefaults) *Driver {
+	return &Driver{cfn: cfn, ecs: ecsClient, secrets: secretsClient, defaults: defaults}
+}
+
+// avenInvitationSecretName is where createAven stores an aven's invitation:
+// under avenStackNamePrefix, so the launch defaults' AllocatorPolicy and
+// execution role can scope Secrets Manager access to karst-aven-*.
+func avenInvitationSecretName(allocationID string) string {
+	return avenStackNamePrefix + allocationID + "-invitation"
+}
+
+// putAvenInvitation stores invitation in the allocation's secret and returns
+// its ARN. A secret left by an earlier attempt whose CreateStack never
+// happened (a crash between the two calls) is overwritten, not reused: the
+// invitation it holds names an enroll key that attempt's failure deleted.
+func (d *Driver) putAvenInvitation(ctx context.Context, allocationID, invitation string) (string, error) {
+	name := avenInvitationSecretName(allocationID)
+	created, err := d.secrets.CreateSecret(ctx, &secretsmanager.CreateSecretInput{
+		Name:         aws.String(name),
+		Description:  aws.String("karst-invite-v1 invitation for aven allocation " + allocationID + " (single-use enroll key; deleted with the allocation)"),
+		SecretString: aws.String(invitation),
+		Tags:         []smtypes.Tag{{Key: aws.String(poolTagKey), Value: aws.String(allocationID)}},
+	})
+	if err == nil {
+		return aws.ToString(created.ARN), nil
+	}
+	var exists *smtypes.ResourceExistsException
+	if !errors.As(err, &exists) {
+		return "", fmt.Errorf("create invitation secret: %w", err)
+	}
+	put, err := d.secrets.PutSecretValue(ctx, &secretsmanager.PutSecretValueInput{
+		SecretId:     aws.String(name),
+		SecretString: aws.String(invitation),
+	})
+	if err != nil {
+		return "", fmt.Errorf("update invitation secret: %w", err)
+	}
+	return aws.ToString(put.ARN), nil
+}
+
+// deleteAvenInvitation removes the allocation's invitation secret at once
+// (no recovery window: the key inside is single-use and already spent or
+// revoked). A secret that never existed or is already gone is success.
+func (d *Driver) deleteAvenInvitation(ctx context.Context, allocationID string) error {
+	_, err := d.secrets.DeleteSecret(ctx, &secretsmanager.DeleteSecretInput{
+		SecretId:                   aws.String(avenInvitationSecretName(allocationID)),
+		ForceDeleteWithoutRecovery: aws.Bool(true),
+	})
+	var missing *smtypes.ResourceNotFoundException
+	if err != nil && !errors.As(err, &missing) {
+		return fmt.Errorf("delete invitation secret: %w", err)
+	}
+	return nil
 }
 
 var _ infraprovision.Driver = (*Driver)(nil)
@@ -615,6 +680,13 @@ func (d *Driver) createAven(ctx context.Context, allocationID string, req infrap
 		}
 		return infraprovision.Instance{ID: stackName}, nil
 	}
+	// The invitation cannot be a stack parameter: it carries the control
+	// server's ML-KEM-1024 and ML-DSA-87 public keys and is roughly 11 KB
+	// encoded, against CloudFormation's 4096-byte parameter limit.
+	secretARN, err := d.putAvenInvitation(ctx, allocationID, req.Invitation)
+	if err != nil {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}
+	}
 	_, err = d.cfn.CreateStack(ctx, &cloudformation.CreateStackInput{
 		StackName:    aws.String(stackName),
 		TemplateBody: aws.String(avenTemplate),
@@ -626,14 +698,20 @@ func (d *Driver) createAven(ctx context.Context, allocationID string, req infrap
 			{ParameterKey: aws.String("LogGroup"), ParameterValue: aws.String(d.defaults.LogGroup)},
 			{ParameterKey: aws.String("Image"), ParameterValue: aws.String(req.Image)},
 			{ParameterKey: aws.String("PoolId"), ParameterValue: aws.String(allocationID)},
-			{ParameterKey: aws.String("Invitation"), ParameterValue: aws.String(req.Invitation)},
+			{ParameterKey: aws.String("InvitationSecretArn"), ParameterValue: aws.String(secretARN)},
 			{ParameterKey: aws.String("PullCredentialsSecretArn"), ParameterValue: aws.String(d.defaults.PullCredentialsSecretARN)},
 			{ParameterKey: aws.String("Ec2CapacityProviderName"), ParameterValue: aws.String(d.defaults.Ec2CapacityProviderName)},
 		},
 		Tags: []cftypes.Tag{{Key: aws.String(poolTagKey), Value: aws.String(allocationID)}},
 	})
 	if err != nil {
-		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("create stack: %s", err)}
+		msg := fmt.Sprintf("create stack: %s", err)
+		// No stack will ever read the secret; don't leave the invitation
+		// (and its now-deleted key) sitting in the account.
+		if cleanupErr := d.deleteAvenInvitation(ctx, allocationID); cleanupErr != nil {
+			msg += "; " + cleanupErr.Error()
+		}
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: msg}
 	}
 	return infraprovision.Instance{ID: stackName}, nil
 }
@@ -736,17 +814,27 @@ func (d *Driver) Destroy(ctx context.Context, stackName string) (string, error) 
 	if _, err := d.cfn.DeleteStack(ctx, &cloudformation.DeleteStackInput{StackName: aws.String(stackName)}); err != nil {
 		return "", &infraprovision.DriverError{Msg: fmt.Sprintf("delete stack: %s", err)}
 	}
+	// An aven's invitation secret outlives nothing but its stack; remove it
+	// once the stack is gone (the task that read it has stopped by then).
+	gone := func() (string, error) {
+		if allocationID, ok := strings.CutPrefix(stackName, avenStackNamePrefix); ok {
+			if err := d.deleteAvenInvitation(ctx, allocationID); err != nil {
+				return "", &infraprovision.DriverError{Msg: err.Error()}
+			}
+		}
+		return tlsServerName, nil
+	}
 	deadline := time.Now().Add(destroyTimeout)
 	for {
 		stack, err := describeStack(ctx, d.cfn, stackName)
 		if err != nil {
 			if errors.Is(err, errStackNotFound) {
-				return tlsServerName, nil
+				return gone()
 			}
 			return "", &infraprovision.DriverError{Msg: err.Error()}
 		}
 		if stack.StackStatus == cftypes.StackStatusDeleteComplete {
-			return tlsServerName, nil
+			return gone()
 		}
 		if isFailedStatus(stack.StackStatus) {
 			return "", &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s is %s", stackName, stack.StackStatus)}

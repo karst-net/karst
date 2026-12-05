@@ -88,6 +88,10 @@
 # Fargate grants (deploy/aws/scaler/aven-instance.yaml). A stack deployed
 # before avens existed needs one `aws cloudformation deploy` of this template
 # to pick up the karst-aven-* stack permission and the UDP 51820 ingress.
+# A stack deployed before aven invitations moved to Secrets Manager needs one
+# more, for the karst-aven-* secret permissions on the allocator and the
+# execution role; without it every aven allocation fails at CreateSecret
+# with AccessDenied.
 #
 # AWS Fargate is not supported in Local Zones at all (confirmed against
 # AWS's own ECS docs) -- a Fargate-targeted AllocatorPolicy and a
@@ -387,6 +391,17 @@ Resources:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref EstavellePullCredentialsSecret
+        # Aven allocations (ADR-0071): the ECS agent injects each aven's
+        # invitation from karst-aven-<allocation id>-invitation at task
+        # start. The trailing -* also covers the random suffix Secrets
+        # Manager appends to every secret ARN.
+        - PolicyName: karst-aven-execution-invitations
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:karst-aven-*"
 
   AllocatorUser:
     Type: AWS::IAM::User
@@ -483,6 +498,20 @@ Resources:
               - ec2:DescribeSubnets
               - ec2:DescribeSecurityGroups
             Resource: "*"
+          # Aven allocations (ADR-0071): cloudformationdriver stores each
+          # aven's invitation in karst-aven-<allocation id>-invitation
+          # before CreateStack -- it is far over CloudFormation's 4096-byte
+          # parameter limit -- and deletes it with the stack. TagResource
+          # because CreateSecret sets the karst:pool tag. Scoped to the
+          # same karst-aven-* prefix as the stacks.
+          - Sid: KarstAvenManageInvitationSecrets
+            Effect: Allow
+            Action:
+              - secretsmanager:CreateSecret
+              - secretsmanager:PutSecretValue
+              - secretsmanager:DeleteSecret
+              - secretsmanager:TagResource
+            Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:karst-aven-*"
 
 Outputs:
   ClusterArn:
