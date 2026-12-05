@@ -26,7 +26,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 state="$here/state"
 
 # KARST_CONSOLE_ORIGIN is what Keycloak stamps into every issuer/redirect URL
-# it generates (KC_HOSTNAME_URL in docker-compose.yml) and what the realm
+# it generates (KC_HOSTNAME in docker-compose.yml) and what the realm
 # template's redirect URIs and web origin are built from — it must be
 # exactly what a browser or script types into its address bar, scheme and
 # port included, with no trailing slash. It is not necessarily the same

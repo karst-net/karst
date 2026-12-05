@@ -279,11 +279,15 @@ job "karst" {
       env {
         KEYCLOAK_ADMIN          = "admin"
         KEYCLOAK_ADMIN_PASSWORD = var.kc_master_admin_password
-        # Caddy terminates TLS and forwards plaintext; these three make
-        # Keycloak generate issuer/redirect URLs for the externally-visible
-        # address instead of its own container-internal one.
-        KC_HOSTNAME_URL       = "https://${var.karst_console_host}:33073/auth"
-        KC_HOSTNAME_ADMIN_URL = "https://${var.karst_console_host}:33073/auth"
+        # Caddy terminates TLS and forwards plaintext. KC_HOSTNAME pins the
+        # issuer and frontend URLs to one externally-visible origin, however
+        # the browser reached Caddy (IP or DNS name), so tokens always carry
+        # the single issuer control's AuthIssuer and the console's
+        # oidcAuthority expect. Keycloak 26 (hostname v2) ignores the old
+        # KC_HOSTNAME_URL/KC_HOSTNAME_ADMIN_URL options; with them the issuer
+        # silently followed the request's Host header instead.
+        KC_HOSTNAME           = "https://${var.karst_console_host}:33073/auth"
+        KC_HOSTNAME_ADMIN     = "https://${var.karst_console_host}:33073/auth"
         KC_PROXY_HEADERS      = "xforwarded"
         KC_HTTP_ENABLED       = "true"
       }
