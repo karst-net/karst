@@ -282,5 +282,10 @@ productbuild \
   "$product"
 
 rm -rf "$component_dir"
-shasum -a 256 "$product" | tee "$product.sha256"
+# Hash by bare filename, run from the package's directory, so the file
+# reads `<hash>  karst-...pkg` and `shasum -a 256 -c` works wherever a user
+# downloads both files. Hashing "$product" wrote the build machine's absolute
+# path (/Users/runner/work/...) into the published checksum.
+(cd "$(dirname "$product")" && shasum -a 256 "$(basename "$product")") | tee "$product.sha256"
+(cd "$(dirname "$product")" && shasum -a 256 -c "$(basename "$product").sha256")
 echo "==> $product"
