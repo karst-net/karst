@@ -5,13 +5,12 @@ package control
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/netbirdio/netbird/management/server/types"
 	nbroute "github.com/netbirdio/netbird/route"
 	"github.com/netbirdio/netbird/shared/management/proto"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 func effectiveRoute(id, prefix, gateway string) *nbroute.Route {
@@ -28,9 +27,9 @@ func effectiveRoute(id, prefix, gateway string) *nbroute.Route {
 
 func TestProjectRouteOffersPreservesStableIdentityAndRole(t *testing.T) {
 	route := effectiveRoute("route-a:selected-peer-id", "10.20.0.9/16", "gateway-a")
-	offers, err := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client-a")
-	if err != nil {
-		t.Fatal(err)
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client-a")
+	if skipped != nil {
+		t.Fatal(skipped)
 	}
 	if len(offers) != 1 {
 		t.Fatalf("got %d offers, want 1", len(offers))
@@ -43,9 +42,9 @@ func TestProjectRouteOffersPreservesStableIdentityAndRole(t *testing.T) {
 		t.Fatalf("role = %s, want recipient", got.GetRole())
 	}
 
-	gateway, err := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a")
-	if err != nil {
-		t.Fatal(err)
+	gateway, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a")
+	if skipped != nil {
+		t.Fatal(skipped)
 	}
 	if gateway[0].GetRole() != proto.KarstRouteRole_KARST_ROUTE_ROLE_AVEN {
 		t.Fatalf("gateway role = %s", gateway[0].GetRole())
@@ -57,9 +56,9 @@ func TestProjectRouteOffersMarksDefaultsAsExitAndSorts(t *testing.T) {
 		effectiveRoute("z", "::/0", "gateway-v6"),
 		effectiveRoute("a", "0.0.0.0/0", "gateway-v4"),
 	}
-	offers, err := projectRouteOffers(&types.NetworkMap{Routes: routes}, "client-a")
-	if err != nil {
-		t.Fatal(err)
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: routes}, "client-a")
+	if skipped != nil {
+		t.Fatal(skipped)
 	}
 	if offers[0].GetRouteId() != "a" || offers[1].GetRouteId() != "z" {
 		t.Fatalf("offers are not canonical: %q, %q", offers[0].GetRouteId(), offers[1].GetRouteId())
@@ -71,12 +70,19 @@ func TestProjectRouteOffersMarksDefaultsAsExitAndSorts(t *testing.T) {
 	}
 }
 
-func TestProjectRouteOffersRejectsUnsupportedOrAmbiguousRows(t *testing.T) {
+func TestProjectRouteOffersSkipsUnsupportedRowsAndKeepsTheRest(t *testing.T) {
 	cases := map[string]*nbroute.Route{
 		"domain": {
 			ID: "domain", NetworkType: nbroute.DomainNetwork, Peer: "gateway",
 			Metric: 100, Enabled: true,
 		},
+		// What the aven allocator stored before it derived the type from
+		// the prefix: a valid CIDR whose NetworkType is InvalidNetwork.
+		"invalid network type": func() *nbroute.Route {
+			r := effectiveRoute("untyped", "0.0.0.0/0", "gateway")
+			r.NetworkType = nbroute.InvalidNetwork
+			return r
+		}(),
 		"missing gateway": effectiveRoute("missing", "10.0.0.0/8", ""),
 		"bad metric": func() *nbroute.Route {
 			r := effectiveRoute("metric", "10.0.0.0/8", "gateway")
@@ -84,11 +90,15 @@ func TestProjectRouteOffersRejectsUnsupportedOrAmbiguousRows(t *testing.T) {
 			return r
 		}(),
 	}
-	for name, route := range cases {
+	for name, bad := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client")
-			if status.Code(err) != codes.InvalidArgument {
-				t.Fatalf("error = %v, want InvalidArgument", err)
+			good := effectiveRoute("good", "10.20.0.0/16", "gateway")
+			offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{bad, good}}, "client")
+			if len(skipped) != 1 || !strings.Contains(skipped[0].Error(), string(bad.ID)) {
+				t.Fatalf("skipped = %v, want exactly the %q route", skipped, bad.ID)
+			}
+			if len(offers) != 1 || offers[0].GetRouteId() != "good" {
+				t.Fatalf("offers = %v, want only the good route", offers)
 			}
 		})
 	}
@@ -98,9 +108,9 @@ func TestProjectRouteOffersPropagatesDnsZoneAffinity(t *testing.T) {
 	route := effectiveRoute("route-zone", "10.60.0.0/16", "gateway-zone")
 	route.DnsZone = "legacy.example.internal"
 	route.PinnedEgressIP = "203.0.113.10"
-	offers, err := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client-a")
-	if err != nil {
-		t.Fatal(err)
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client-a")
+	if skipped != nil {
+		t.Fatal(skipped)
 	}
 	if len(offers) != 1 {
 		t.Fatalf("got %d offers, want 1", len(offers))
@@ -116,9 +126,9 @@ func TestProjectRouteOffersPropagatesDnsZoneAffinity(t *testing.T) {
 func TestProjectRouteOffersOmitsDisabledRows(t *testing.T) {
 	route := effectiveRoute("disabled", "10.0.0.0/8", "gateway")
 	route.Enabled = false
-	offers, err := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client")
-	if err != nil {
-		t.Fatal(err)
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client")
+	if skipped != nil {
+		t.Fatal(skipped)
 	}
 	if len(offers) != 0 {
 		t.Fatalf("got %d offers for a disabled route", len(offers))

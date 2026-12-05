@@ -10,8 +10,6 @@ import (
 	"github.com/netbirdio/netbird/management/server/types"
 	nbroute "github.com/netbirdio/netbird/route"
 	"github.com/netbirdio/netbird/shared/management/proto"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // connectedChecker is the slice of node.Store excludeOfflineGateways needs —
@@ -65,24 +63,34 @@ func excludeOfflineGateways(routes []*nbroute.Route, self string, nodes connecte
 // projectRouteOffers adapts the inherited, per-peer effective route set into
 // Karst's authenticated contract. The inherited network-map builder remains
 // the owner of distribution, access-control, and HA selection semantics.
-func projectRouteOffers(networkMap *types.NetworkMap, self string) ([]*proto.KarstRouteOffer, error) {
+//
+// A route Karst cannot express -- a domain route, one with no valid prefix or
+// gateway, or a bad metric -- is left out and returned in skipped, for the
+// caller to log; the remaining offers still go out. One bad row must never
+// cost a node its whole netmap: before this, a single misstored route made
+// control refuse the sync of every peer the route was distributed to, avens
+// and recipients alike, until an operator deleted it.
+func projectRouteOffers(networkMap *types.NetworkMap, self string) (offers []*proto.KarstRouteOffer, skipped []error) {
 	if networkMap == nil {
 		return nil, nil
 	}
-	offers := make([]*proto.KarstRouteOffer, 0, len(networkMap.Routes))
+	offers = make([]*proto.KarstRouteOffer, 0, len(networkMap.Routes))
 	for _, route := range networkMap.Routes {
 		if route == nil || !route.Enabled {
 			continue
 		}
 		if route.NetworkType != nbroute.IPv4Network && route.NetworkType != nbroute.IPv6Network {
-			return nil, status.Errorf(codes.InvalidArgument, "route %q is not a supported CIDR route", route.ID)
+			skipped = append(skipped, fmt.Errorf("route %q is not a supported CIDR route (network type %v)", route.ID, route.NetworkType))
+			continue
 		}
 		prefix := route.Network.Masked()
 		if !prefix.IsValid() || route.Peer == "" {
-			return nil, status.Errorf(codes.InvalidArgument, "route %q has no valid prefix or gateway", route.ID)
+			skipped = append(skipped, fmt.Errorf("route %q has no valid prefix or gateway", route.ID))
+			continue
 		}
 		if route.Metric < nbroute.MinMetric || route.Metric > nbroute.MaxMetric {
-			return nil, status.Errorf(codes.InvalidArgument, "route %q has invalid metric %d", route.ID, route.Metric)
+			skipped = append(skipped, fmt.Errorf("route %q has invalid metric %d", route.ID, route.Metric))
+			continue
 		}
 		kind := proto.KarstRouteKind_KARST_ROUTE_KIND_SUBNET
 		if prefix.Bits() == 0 {
@@ -108,5 +116,5 @@ func projectRouteOffers(networkMap *types.NetworkMap, self string) ([]*proto.Kar
 		}
 		return string(offers[i].GetAvenId()) < string(offers[j].GetAvenId())
 	})
-	return offers, nil
+	return offers, skipped
 }

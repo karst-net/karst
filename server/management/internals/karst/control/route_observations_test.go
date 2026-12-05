@@ -38,9 +38,9 @@ func TestRecordRouteObservationsStoresEgressAndIngress(t *testing.T) {
 	store := newRouteTelemetryTestStore(t)
 	h := &NetmapHandler{RouteTelemetry: store}
 	route := effectiveRoute("route-a:selected-peer-id", "10.20.0.0/16", "gateway-a")
-	offers, err := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a")
-	if err != nil {
-		t.Fatal(err)
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a")
+	if skipped != nil {
+		t.Fatal(skipped)
 	}
 
 	reports := []*proto.KarstRouteObservation{{
@@ -68,9 +68,9 @@ func TestRecordRouteObservationsStoresForwardingActive(t *testing.T) {
 	store := newRouteTelemetryTestStore(t)
 	h := &NetmapHandler{RouteTelemetry: store}
 	route := effectiveRoute("route-a:selected-peer-id", "10.20.0.0/16", "gateway-a")
-	offers, err := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a")
-	if err != nil {
-		t.Fatal(err)
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a")
+	if skipped != nil {
+		t.Fatal(skipped)
 	}
 
 	reports := []*proto.KarstRouteObservation{{RouteId: "route-a", ForwardingActive: false}}
@@ -102,9 +102,9 @@ func TestRecordRouteObservationsStoresObservedEgressIP(t *testing.T) {
 	store := newRouteTelemetryTestStore(t)
 	h := &NetmapHandler{RouteTelemetry: store}
 	route := effectiveRoute("route-a:selected-peer-id", "10.20.0.0/16", "gateway-a")
-	offers, err := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a")
-	if err != nil {
-		t.Fatal(err)
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a")
+	if skipped != nil {
+		t.Fatal(skipped)
 	}
 
 	reports := []*proto.KarstRouteObservation{{RouteId: "route-a", ObservedEgressIp: "203.0.113.9"}}
@@ -140,9 +140,9 @@ func TestRecordRouteObservationsRejectsNonGatewayReportsEvenWithIngress(t *testi
 	store := newRouteTelemetryTestStore(t)
 	h := &NetmapHandler{RouteTelemetry: store}
 	route := effectiveRoute("route-a:selected-peer-id", "10.20.0.0/16", "gateway-a")
-	offers, err := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "not-the-gateway")
-	if err != nil {
-		t.Fatal(err)
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "not-the-gateway")
+	if skipped != nil {
+		t.Fatal(skipped)
 	}
 
 	reports := []*proto.KarstRouteObservation{{
@@ -175,9 +175,9 @@ func TestGatewayReadinessMixedVersionReports(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newRouteTelemetryTestStore(t)
 			h := &NetmapHandler{RouteTelemetry: store}
-			offers, err := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{effectiveRoute("route-a:gateway-a", "10.20.0.0/16", "gateway-a")}}, "gateway-a")
-			if err != nil {
-				t.Fatal(err)
+			offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{effectiveRoute("route-a:gateway-a", "10.20.0.0/16", "gateway-a")}}, "gateway-a")
+			if skipped != nil {
+				t.Fatal(skipped)
 			}
 			h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", []*proto.KarstRouteObservation{tc.observation}, offers)
 			rows, err := store.LatestByAven(context.Background(), "acct-a")

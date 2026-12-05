@@ -548,9 +548,10 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 				return nil, fmt.Errorf("project routes: %w", routeErr)
 			}
 		}
-		resp.Routes, routeErr = projectRouteOffers(networkMap, self)
-		if routeErr != nil {
-			return nil, routeErr
+		var skipped []error
+		resp.Routes, skipped = projectRouteOffers(networkMap, self)
+		for _, err := range skipped {
+			log.WithContext(ctx).Warnf("karst: leaving a route out of node %s's netmap: %v", self, err)
 		}
 		// ADR-0068, the same discipline as the gateway_ingress_schema gate
 		// below: a node that never declared dns_zone_affinity_schema >= 1

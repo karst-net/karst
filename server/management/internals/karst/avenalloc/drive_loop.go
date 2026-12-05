@@ -318,6 +318,17 @@ func netID(allocation Allocation) route.NetID {
 	return route.NetID(id)
 }
 
+// prefixNetworkType is the route.NetworkType for a CIDR prefix, by address
+// family. (route.ToPrefixType is not this: it parses a network type's name,
+// such as "IPv4", and returns InvalidNetwork for any CIDR -- a route stored
+// that way makes control refuse to project it.)
+func prefixNetworkType(prefix netip.Prefix) route.NetworkType {
+	if prefix.Addr().Is4() {
+		return route.IPv4Network
+	}
+	return route.IPv6Network
+}
+
 // routeStep creates whichever of the allocation's routes do not exist yet,
 // then marks it ready. Idempotent: a route created by an attempt that
 // crashed before the transition is found again by its peer group and prefix.
@@ -340,7 +351,7 @@ func routeStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocatio
 			// `karst aven exit use`. A subnet route applies as soon as it
 			// is offered, as an administrator's own subnet route does.
 			exit := prefix.Bits() == 0
-			found, err = deps.Accounts.CreateRoute(ctx.plain, allocation.AccountID, prefix, route.ToPrefixType(prefix.String()), nil,
+			found, err = deps.Accounts.CreateRoute(ctx.plain, allocation.AccountID, prefix, prefixNetworkType(prefix), nil,
 				"", []string{allocation.GroupID}, "Aven "+allocation.Name, netID(allocation), true, routeMetric,
 				allocation.PermittedGroups, allocation.PermittedGroups, true, activity.SystemInitiator, false, exit, "", "")
 			if err != nil {
