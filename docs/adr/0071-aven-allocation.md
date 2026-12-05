@@ -98,7 +98,7 @@ key again. In transit it sits in each platform's workload definition:
 
 | Driver | Shape | Where the invitation is visible |
 |---|---|---|
-| AWS (CloudFormation) | ECS service on the connection's **EC2** capacity provider, bridge mode, `NET_ADMIN`, `/dev/net/tun`, forwarding sysctls, UDP 51820 published, per-allocation `shared` Docker volume for state (`deploy/aws/scaler/aven-instance.yaml`). Fargate is refused: it grants neither `NET_ADMIN` nor a TUN device. | `NoEcho` stack parameter; the task definition's environment |
+| AWS (CloudFormation) | ECS service on the connection's **EC2** capacity provider, bridge mode, `NET_ADMIN`, `/dev/net/tun`, forwarding sysctls, UDP 51820 published, per-allocation `shared` Docker volume for state (`deploy/aws/scaler/aven-instance.yaml`). Fargate is refused: it grants neither `NET_ADMIN` nor a TUN device. | A per-allocation Secrets Manager secret (`karst-aven-<id>-invitation`) the ECS agent injects at task start; the stack and task definition hold only its ARN. Deleted with the stack (see the addendum below) |
 | Nomad | A second operator-registered parameterized job (`launch_nomad_aven_job_id`) | Dispatch meta (`NOMAD_META_invitation`) |
 | Kubernetes | One Pod: karstd with `NET_ADMIN` and the host's `/dev/net/tun`; a privileged init container sets forwarding in the pod's namespace; the main container is not privileged | The pod spec's environment |
 
@@ -174,7 +174,29 @@ Kubernetes connections. The console's invitations now carry `relay_ca`.
 ### Reconsider if
 
 - Exposure of the invitation in workload definitions becomes unacceptable:
-  move it to each platform's secret store (Secrets Manager, Nomad Variables,
-  Kubernetes Secrets) and reference it instead.
+  move it to each platform's secret store (Nomad Variables, Kubernetes
+  Secrets) and reference it instead, as AWS already does (addendum below).
 - Peer binding needs to survive administrators editing the system group: add
   the enrollment-key column the alternatives section declined.
+
+## Addendum (2026-12-05): AWS invitations move to Secrets Manager
+
+The 2026-12-05 demo dry run found that no aven could launch on AWS: every
+`CreateStack` was rejected with `Parameter 'Invitation' ... length is greater
+than 4096`. An invitation carries the control server's full ML-KEM-1024 and
+ML-DSA-87 public keys as its pins, roughly 11 KB once encoded, and
+CloudFormation caps a parameter value at 4096 bytes. The unit tests used a
+short placeholder invitation and never saw it.
+
+`cloudformationdriver` now writes the invitation to a Secrets Manager secret
+named `karst-aven-<allocation id>-invitation` before `CreateStack`, passes
+only its ARN (`InvitationSecretArn`), and `aven-instance.yaml` injects it as
+`KARST_INVITATION` through the container's `Secrets`. The secret is deleted
+immediately (no recovery window) when `CreateStack` fails and when `Destroy`
+removes the stack. `estavelle-launch-defaults.yaml` grants the allocator
+`CreateSecret`/`PutSecretValue`/`DeleteSecret`/`TagResource`, and the task
+execution role `GetSecretValue`, on `secret:karst-aven-*` only, so an existing
+launch-defaults stack needs one `aws cloudformation deploy` before it can
+launch avens. The single-use key now never sits in a stack parameter or a
+task definition. Nomad and Kubernetes are unaffected: neither imposes a
+comparable size limit.

@@ -31,6 +31,15 @@
 # rescheduled onto a different instance cannot, and stays down until the
 # allocation is replaced; the volume left on the old instance holds only a
 # revoked peer's keys once the allocation is torn down.
+#
+# The invitation reaches the task through Secrets Manager, not a stack
+# parameter: it carries the control server's ML-KEM-1024 and ML-DSA-87
+# public keys (about 11 KB encoded), and CloudFormation rejects any
+# parameter value over 4096 bytes. cloudformationdriver writes it to
+# karst-aven-<allocation id>-invitation before CreateStack, the ECS agent
+# injects it as KARST_INVITATION at task start using the launch defaults'
+# execution role, and Destroy deletes the secret with the stack. Neither the
+# stack nor the task definition ever holds the key.
 
 AWSTemplateFormatVersion: "2010-09-09"
 
@@ -56,15 +65,16 @@ Parameters:
   PoolId:
     Type: String
     Description: The aven allocation's id -- the karst:pool tag value.
-  Invitation:
+  InvitationSecretArn:
     Type: String
-    NoEcho: true
     Description: >
-      karst-invite-v1 invitation around a single-use, minutes-scoped
-      aven-enroll key. NoEcho keeps it out of DescribeStacks; the task
-      definition's environment still holds it, so anyone who can read task
-      definitions in this account can see a key that is spent within
-      minutes of launch.
+      Secrets Manager secret (karst-aven-<allocation id>-invitation) holding
+      the karst-invite-v1 invitation around a single-use, minutes-scoped
+      aven-enroll key. The invitation carries the control server's full
+      post-quantum public keys, so it is far over CloudFormation's
+      4096-byte parameter limit; the driver writes it to this secret and the
+      ECS agent injects it at task start, so it never appears in the stack
+      or the task definition.
   PullCredentialsSecretArn:
     Type: String
     Default: ""
@@ -126,9 +136,10 @@ Resources:
           MountPoints:
             - SourceVolume: !Sub "karst-aven-${PoolId}"
               ContainerPath: /data
-          Environment:
+          Secrets:
             - Name: KARST_INVITATION
-              Value: !Ref Invitation
+              ValueFrom: !Ref InvitationSecretArn
+          Environment:
             - Name: KARST_STATE_DIR
               Value: /data/karst
           LogConfiguration:

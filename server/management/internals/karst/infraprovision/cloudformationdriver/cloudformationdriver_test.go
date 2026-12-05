@@ -15,6 +15,8 @@ import (
 	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 
 	"github.com/netbirdio/netbird/management/internals/karst/infraprovision"
 )
@@ -146,8 +148,61 @@ func (f *fakeCFN) completeStack(name string) {
 	})
 }
 
+// fakeSecrets is the Secrets Manager surface createAven/Destroy use for an
+// aven's invitation, with the real service's name-collision and not-found
+// errors.
+type fakeSecrets struct {
+	values      map[string]string
+	createCalls int
+	putCalls    int
+	deleted     []string
+	createErr   error
+}
+
+func newFakeSecrets() *fakeSecrets { return &fakeSecrets{values: map[string]string{}} }
+
+func fakeSecretARN(name string) string {
+	return "arn:aws:secretsmanager:test:000:secret:" + name + "-AbCdEf"
+}
+
+func (f *fakeSecrets) CreateSecret(_ context.Context, in *secretsmanager.CreateSecretInput, _ ...func(*secretsmanager.Options)) (*secretsmanager.CreateSecretOutput, error) {
+	f.createCalls++
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+	name := aws.ToString(in.Name)
+	if _, ok := f.values[name]; ok {
+		return nil, &smtypes.ResourceExistsException{Message: aws.String("already exists")}
+	}
+	f.values[name] = aws.ToString(in.SecretString)
+	return &secretsmanager.CreateSecretOutput{ARN: aws.String(fakeSecretARN(name)), Name: in.Name}, nil
+}
+
+func (f *fakeSecrets) PutSecretValue(_ context.Context, in *secretsmanager.PutSecretValueInput, _ ...func(*secretsmanager.Options)) (*secretsmanager.PutSecretValueOutput, error) {
+	f.putCalls++
+	name := aws.ToString(in.SecretId)
+	if _, ok := f.values[name]; !ok {
+		return nil, &smtypes.ResourceNotFoundException{Message: aws.String("not found")}
+	}
+	f.values[name] = aws.ToString(in.SecretString)
+	return &secretsmanager.PutSecretValueOutput{ARN: aws.String(fakeSecretARN(name)), Name: in.SecretId}, nil
+}
+
+func (f *fakeSecrets) DeleteSecret(_ context.Context, in *secretsmanager.DeleteSecretInput, _ ...func(*secretsmanager.Options)) (*secretsmanager.DeleteSecretOutput, error) {
+	name := aws.ToString(in.SecretId)
+	if _, ok := f.values[name]; !ok {
+		return nil, &smtypes.ResourceNotFoundException{Message: aws.String("not found")}
+	}
+	if !aws.ToBool(in.ForceDeleteWithoutRecovery) {
+		return nil, fmt.Errorf("test expects immediate deletion of %s", name)
+	}
+	delete(f.values, name)
+	f.deleted = append(f.deleted, name)
+	return &secretsmanager.DeleteSecretOutput{Name: in.SecretId}, nil
+}
+
 func testDriver(cfn cfnAPI, ecsFake ecsAPI) *Driver {
-	return &Driver{cfn: cfn, ecs: ecsFake, defaults: LaunchDefaults{
+	return &Driver{cfn: cfn, ecs: ecsFake, secrets: newFakeSecrets(), defaults: LaunchDefaults{
 		ClusterARN: "arn:aws:ecs:test:cluster/karst-test", ExecutionRoleARN: "arn:aws:iam::test:role/exec",
 		CPU: "256", Memory: "512", LogGroup: "/karst/test", SubnetID: "subnet-test", SecurityGroupIDs: []string{"sg-test"},
 	}}
@@ -506,17 +561,27 @@ func TestCreateAven_LaunchesTheAvenStackOnceOnEc2Capacity(t *testing.T) {
 	if first.ID != "karst-aven-alloc-1" {
 		t.Fatalf("instance id = %q, want the aven stack name", first.ID)
 	}
-	if cfn.lastParams["Invitation"] != "karst-invite-v1:secret" || cfn.lastParams["Image"] != "ghcr.io/karst-net/karstd:v2" || cfn.lastParams["Ec2CapacityProviderName"] != "karst-ec2" {
+	secrets := d.secrets.(*fakeSecrets)
+	if cfn.lastParams["InvitationSecretArn"] != fakeSecretARN("karst-aven-alloc-1-invitation") || cfn.lastParams["Image"] != "ghcr.io/karst-net/karstd:v2" || cfn.lastParams["Ec2CapacityProviderName"] != "karst-ec2" {
 		t.Fatalf("params = %v", cfn.lastParams)
+	}
+	if got := secrets.values["karst-aven-alloc-1-invitation"]; got != "karst-invite-v1:secret" {
+		t.Fatalf("invitation secret = %q, want the request's invitation", got)
+	}
+	for key, value := range cfn.lastParams {
+		if strings.Contains(value, "karst-invite-v1") {
+			t.Fatalf("stack parameter %s carries the invitation itself; it must only name the secret", key)
+		}
 	}
 	if _, ok := cfn.lastParams["EnrollToken"]; ok {
 		t.Fatal("an aven stack carries no estavelle enroll token")
 	}
 	second, err := d.Create(ctx, "alloc-1", avenRequest())
-	if err != nil || second.ID != first.ID || cfn.createCalls != 1 {
-		t.Fatalf("retry = %+v, %v after %d CreateStack calls; want the existing stack found", second, err, cfn.createCalls)
+	if err != nil || second.ID != first.ID || cfn.createCalls != 1 || secrets.createCalls != 1 {
+		t.Fatalf("retry = %+v, %v after %d CreateStack / %d CreateSecret calls; want the existing stack found and nothing re-created", second, err, cfn.createCalls, secrets.createCalls)
 	}
-	// Teardown goes through the same stack-name-addressed Drain/Destroy.
+	// Teardown goes through the same stack-name-addressed Drain/Destroy,
+	// and takes the invitation secret with the stack.
 	if err := d.Drain(ctx, first.ID); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
@@ -525,6 +590,106 @@ func TestCreateAven_LaunchesTheAvenStackOnceOnEc2Capacity(t *testing.T) {
 	}
 	if _, ok := cfn.stacks[first.ID]; ok {
 		t.Fatal("aven stack still exists after Destroy")
+	}
+	if _, ok := secrets.values["karst-aven-alloc-1-invitation"]; ok {
+		t.Fatal("invitation secret still exists after Destroy")
+	}
+	// A repeated Destroy (the stack and secret already gone) still succeeds.
+	if _, err := d.Destroy(ctx, first.ID); err != nil {
+		t.Fatalf("second destroy: %v", err)
+	}
+}
+
+// The real invitation carries ML-KEM-1024 and ML-DSA-87 public keys, about
+// 11 KB encoded: CloudFormation rejects any parameter over 4096 bytes, so
+// the stack must never see it.
+func TestCreateAven_KeepsAFullSizeInvitationOutOfStackParameters(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	d := ec2TestDriver(cfn, ecsFake)
+	req := avenRequest()
+	req.Invitation = "karst-invite-v1:" + strings.Repeat("A", 11*1024)
+
+	if _, err := d.Create(context.Background(), "alloc-big", req); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	for key, value := range cfn.lastParams {
+		if len(value) > 4096 {
+			t.Fatalf("stack parameter %s is %d bytes, over CloudFormation's 4096-byte limit", key, len(value))
+		}
+	}
+	if got := d.secrets.(*fakeSecrets).values["karst-aven-alloc-big-invitation"]; got != req.Invitation {
+		t.Fatalf("secret holds %d bytes, want the full %d-byte invitation", len(got), len(req.Invitation))
+	}
+}
+
+func TestCreateAven_DeletesTheSecretWhenCreateStackFails(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	cfn.createErr = fmt.Errorf("ValidationError: boom")
+	d := ec2TestDriver(cfn, ecsFake)
+
+	_, err := d.Create(context.Background(), "alloc-1", avenRequest())
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v, want the CreateStack failure", err)
+	}
+	secrets := d.secrets.(*fakeSecrets)
+	if len(secrets.values) != 0 || len(secrets.deleted) != 1 {
+		t.Fatalf("secrets left = %v, deleted = %v; want the invitation removed", secrets.values, secrets.deleted)
+	}
+}
+
+// A secret left by an attempt that crashed before CreateStack holds a stale
+// invitation; the next attempt overwrites it rather than launching with it.
+func TestCreateAven_OverwritesAStaleInvitationSecret(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	d := ec2TestDriver(cfn, ecsFake)
+	secrets := d.secrets.(*fakeSecrets)
+	secrets.values["karst-aven-alloc-1-invitation"] = "karst-invite-v1:stale"
+
+	if _, err := d.Create(context.Background(), "alloc-1", avenRequest()); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if got := secrets.values["karst-aven-alloc-1-invitation"]; got != "karst-invite-v1:secret" || secrets.putCalls != 1 {
+		t.Fatalf("secret = %q after %d PutSecretValue calls; want the fresh invitation", got, secrets.putCalls)
+	}
+	if cfn.lastParams["InvitationSecretArn"] != fakeSecretARN("karst-aven-alloc-1-invitation") {
+		t.Fatalf("InvitationSecretArn = %q", cfn.lastParams["InvitationSecretArn"])
+	}
+}
+
+func TestCreateAven_ReportsASecretsManagerFailureWithoutLaunching(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	d := ec2TestDriver(cfn, ecsFake)
+	d.secrets.(*fakeSecrets).createErr = fmt.Errorf("AccessDeniedException: not authorized")
+
+	_, err := d.Create(context.Background(), "alloc-1", avenRequest())
+	if err == nil || !strings.Contains(err.Error(), "invitation secret") {
+		t.Fatalf("err = %v, want a failure naming the invitation secret", err)
+	}
+	if cfn.createCalls != 0 {
+		t.Fatal("no stack may be created without its invitation secret")
+	}
+}
+
+// Estavelle stacks keep using env-var enrollment and never touch Secrets
+// Manager on teardown.
+func TestDestroyLeavesSecretsAloneForEstavelleStacks(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	d := testDriver(cfn, ecsFake)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, "alloc-1", infraprovision.CreateRequest{Token: "tok", Image: testImage})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := d.Destroy(ctx, inst.ID); err != nil {
+		t.Fatalf("destroy: %v", err)
+	}
+	if secrets := d.secrets.(*fakeSecrets); secrets.createCalls != 0 || len(secrets.deleted) != 0 {
+		t.Fatalf("estavelle lifecycle touched Secrets Manager: %+v", secrets)
 	}
 }
 

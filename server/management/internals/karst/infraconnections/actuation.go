@@ -9,6 +9,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 
 	"github.com/netbirdio/netbird/management/internals/karst/infraprovision"
 	"github.com/netbirdio/netbird/management/internals/karst/infraprovision/cloudformationdriver"
@@ -87,7 +88,7 @@ func (s *Store) awsActuationDriver(ctx context.Context, record *Account) (infrap
 		ComputeType:              record.LaunchComputeType,
 		Ec2CapacityProviderName:  record.LaunchEc2CapacityProvider,
 	}
-	return cloudformationdriver.New(cloudformation.NewFromConfig(cfg), ecs.NewFromConfig(cfg), defaults), nil
+	return cloudformationdriver.New(cloudformation.NewFromConfig(cfg), ecs.NewFromConfig(cfg), secretsmanager.NewFromConfig(cfg), defaults), nil
 }
 
 func (s *Store) nomadActuationDriver(record *Account) (infraprovision.Driver, error) {
