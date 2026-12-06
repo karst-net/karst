@@ -422,12 +422,36 @@ Resources:
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
-          - Sid: KarstEstavelleManageInstanceStacks
+          # Create and delete need the karst:pool tag cloudformationdriver
+          # puts on every stack it creates (GitHub issue #607): the name
+          # prefix alone also matches a stack an operator happens to name
+          # karst-aven-... or karst-estavelle-..., such as one of these
+          # launch-defaults stacks, which this user must never delete.
+          - Sid: KarstEstavelleCreateInstanceStacks
             Effect: Allow
-            Action:
-              - cloudformation:CreateStack
-              - cloudformation:DescribeStacks
-              - cloudformation:DeleteStack
+            Action: cloudformation:CreateStack
+            Resource:
+              - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/karst-estavelle-*/*"
+              # Aven allocations (ADR-0071): cloudformationdriver's
+              # avenStackNamePrefix, aven-instance.yaml.
+              - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/karst-aven-*/*"
+            Condition:
+              "Null":
+                "aws:RequestTag/karst:pool": "false"
+          - Sid: KarstEstavelleDeleteInstanceStacks
+            Effect: Allow
+            Action: cloudformation:DeleteStack
+            Resource:
+              - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/karst-estavelle-*/*"
+              # Aven allocations (ADR-0071): cloudformationdriver's
+              # avenStackNamePrefix, aven-instance.yaml.
+              - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/karst-aven-*/*"
+            Condition:
+              "Null":
+                "aws:ResourceTag/karst:pool": "false"
+          - Sid: KarstEstavelleDescribeInstanceStacks
+            Effect: Allow
+            Action: cloudformation:DescribeStacks
             Resource:
               - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/karst-estavelle-*/*"
               # Aven allocations (ADR-0071): cloudformationdriver's
@@ -504,14 +528,26 @@ Resources:
           # parameter limit -- and deletes it with the stack. TagResource
           # because CreateSecret sets the karst:pool tag. Scoped to the
           # same karst-aven-* prefix as the stacks.
-          - Sid: KarstAvenManageInvitationSecrets
+          - Sid: KarstAvenCreateInvitationSecrets
             Effect: Allow
             Action:
               - secretsmanager:CreateSecret
-              - secretsmanager:PutSecretValue
-              - secretsmanager:DeleteSecret
               - secretsmanager:TagResource
             Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:karst-aven-*"
+            Condition:
+              "Null":
+                "aws:RequestTag/karst:pool": "false"
+          # Only secrets carrying that tag may be changed or deleted -- the
+          # same karst:pool rule as the instance stacks (GitHub issue #607).
+          - Sid: KarstAvenManageInvitationSecrets
+            Effect: Allow
+            Action:
+              - secretsmanager:PutSecretValue
+              - secretsmanager:DeleteSecret
+            Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:karst-aven-*"
+            Condition:
+              "Null":
+                "aws:ResourceTag/karst:pool": "false"
 
 Outputs:
   ClusterArn:

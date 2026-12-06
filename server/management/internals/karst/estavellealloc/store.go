@@ -412,6 +412,9 @@ func (s *Store) Create(ctx context.Context, draft Allocation) (*Allocation, erro
 		if !connection.Type.SupportsActuation() {
 			return fmt.Errorf("%w: connection type %q does not support estavelle allocation yet", ErrInvalid, connection.Type)
 		}
+		if err := connection.CheckPlacement(allocation.Location, false); err != nil {
+			return fmt.Errorf("%w: %s", ErrInvalid, strings.TrimPrefix(err.Error(), infraconnections.ErrInvalid.Error()+": "))
+		}
 		if err := requireAuthorizedLocation(tx, account, connection, allocation.Location); err != nil {
 			return err
 		}

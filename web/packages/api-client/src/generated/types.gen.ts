@@ -1172,6 +1172,10 @@ export type InfrastructureConnection = {
      */
     launch_ec2_capacity_provider?: string;
     /**
+     * GitHub issue #607. Where launch_subnet_id actually is -- its region (us-west-2) or Local Zone group (us-west-2-den-1) -- derived from the subnet by the server, never set by hand. An allocation against this connection must request this location. Empty until resolved, and then not checked.
+     */
+    readonly launch_location?: string;
+    /**
      * ADR-0067. The Nomad launch shape an ADR-0063 relay allocation actuates against -- meaningful only for a read-write Nomad connection, set via PUT .../nomad-launch-defaults.
      */
     launch_nomad_job_id?: string;
@@ -1192,6 +1196,10 @@ export type InfrastructureConnection = {
      * True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad and kubernetes today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
      */
     supports_allocation: boolean;
+    /**
+     * GitHub issue #607. False for an AWS connection whose launch defaults use Fargate, which cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820) -- the Allocate-an-aven connection picker should flag or hide those. Aven requests against them are refused.
+     */
+    aven_capable?: boolean;
 };
 
 /**
@@ -1603,6 +1611,10 @@ export type InfrastructureConnectionWritable = {
      * True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad and kubernetes today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
      */
     supports_allocation: boolean;
+    /**
+     * GitHub issue #607. False for an AWS connection whose launch defaults use Fargate, which cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820) -- the Allocate-an-aven connection picker should flag or hide those. Aven requests against them are refused.
+     */
+    aven_capable?: boolean;
 };
 
 export type LocationWritable = LocationCreate;

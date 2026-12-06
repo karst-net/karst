@@ -820,3 +820,21 @@ func TestPendingReplacementsAcrossAccountsExcludesFailedAndIdle(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, pending, "a failed replacement must never auto-retry")
 }
+
+// GitHub issue #607: an estavelle requested somewhere other than its AWS
+// connection's launch subnet is refused, not silently placed in that
+// subnet anyway. Fargate is fine for an estavelle.
+func TestCreateRefusesALocationOtherThanTheLaunchSubnets(t *testing.T) {
+	e := fixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	require.NoError(t, e.db.Model(&infraconnections.Account{}).Where("id = ?", "conn-1").
+		Update("launch_location", "us-east-1").Error)
+	_, err := e.store.Create(ctx, e.draft())
+	require.ErrorIs(t, err, ErrInvalid)
+	require.ErrorContains(t, err, "launches in us-east-1")
+
+	require.NoError(t, e.db.Model(&infraconnections.Account{}).Where("id = ?", "conn-1").
+		Update("launch_location", "us-west-2").Error)
+	_, err = e.store.Create(ctx, e.draft())
+	require.NoError(t, err)
+}
