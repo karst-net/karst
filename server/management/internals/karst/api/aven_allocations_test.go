@@ -24,8 +24,8 @@ func avenAllocationRouter(t *testing.T, role types.UserRole) (*mux.Router, *aven
 	t.Helper()
 	e := estavelleAllocationFixture(t)
 	// An aven needs an EC2-backed AWS connection (GitHub issue #607).
-	require.NoError(t, e.db.Model(&infraconnections.Account{}).Where("id = ?", "conn-1").
-		Updates(map[string]any{"launch_compute_type": "ec2", "launch_ec2_capacity_provider": "karst-asg"}).Error)
+	require.NoError(t, e.db.Model(&infraconnections.Placement{}).Where("connection_id = ?", "conn-1").
+		Updates(map[string]any{"compute_type": "ec2", "ec2_capacity_provider": "karst-asg"}).Error)
 	store, err := avenalloc.NewStore(e.db)
 	require.NoError(t, err)
 	store.SetMaxConcurrentAllocations(10)

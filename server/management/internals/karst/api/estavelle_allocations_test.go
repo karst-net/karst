@@ -47,9 +47,10 @@ func estavelleAllocationFixture(t *testing.T) estavelleAllocationEnv {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&infraconnections.Account{}, &types.Group{}, &karstpolicy.Version{}))
+	require.NoError(t, db.AutoMigrate(&infraconnections.Account{}, &infraconnections.Placement{}, &types.Group{}, &karstpolicy.Version{}))
 	connection := infraconnections.Account{ID: "conn-1", AccountID: "a", Type: infraconnections.TypeAWS, Mode: infraconnections.ModeReadWrite, Label: "aws"}
 	require.NoError(t, db.Create(&connection).Error)
+	require.NoError(t, db.Create(&infraconnections.Placement{ID: "pl-1", AccountID: "a", ConnectionID: "conn-1", Location: "us-west-2", Region: "us-west-2"}).Error)
 	group := types.Group{ID: "engineering", AccountID: "a", Name: "Engineering"}
 	require.NoError(t, db.Create(&group).Error)
 	alloc, err := estavellealloc.NewStore(db)

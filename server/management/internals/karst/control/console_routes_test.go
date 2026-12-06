@@ -497,6 +497,20 @@ func consoleMutations() []consoleCase {
 			body: `{"namespace":"default","image":"ghcr.io/karst-net/karst-relay:dev","cpu":"250m","memory":"256Mi"}`,
 			want: []int{http.StatusNotFound}, template: "/karst/v1/infrastructure-connections/{connectionId}/kubernetes-launch-defaults",
 		},
+		{
+			// ADR-0072: an AWS connection's placements -- same "unknown-*"
+			// 404 shape; placement rules are covered in infraconnections'
+			// placement_test.go.
+			name: "add an infrastructure connection placement", method: http.MethodPost,
+			path: "/karst/v1/infrastructure-connections/unknown-connection-id/placements",
+			body: `{"region":"us-west-2","cluster_arn":"c","execution_role_arn":"r","cpu":"256","memory":"512","log_group":"l","subnet_id":"subnet-1","security_group_ids":["sg-1"],"compute_type":"ec2","ec2_capacity_provider":"asg"}`,
+			want: []int{http.StatusNotFound}, template: "/karst/v1/infrastructure-connections/{connectionId}/placements",
+		},
+		{
+			name: "remove an infrastructure connection placement", method: http.MethodDelete,
+			path: "/karst/v1/infrastructure-connections/unknown-connection-id/placements/us-west-2",
+			want: []int{http.StatusNotFound}, template: "/karst/v1/infrastructure-connections/{connectionId}/placements/{location}",
+		},
 	}
 }
 

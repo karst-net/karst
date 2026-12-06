@@ -3,7 +3,7 @@
 
 import type { EnrollmentMetadata, EnrollmentGrant } from "@karst-net/ui";
 
-import type { AllowedRegion, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
+import type { AllowedRegion, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionPlacement, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
 import { authenticatedFetch } from "./auth";
 
 const base = "/api/karst/v1";
@@ -433,6 +433,12 @@ export const api = {
   // against, set once here rather than on the allocation request itself.
   updateInfrastructureConnectionLaunchDefaults: (id: string, defaults: InfrastructureConnectionLaunchDefaults) =>
     request<InfrastructureConnection>(`/infrastructure-connections/${encodeURIComponent(id)}/launch-defaults`, { method: "PUT", body: body(defaults) }),
+  // ADR-0072: an AWS connection's placements, one per location. POST adds
+  // or replaces the placement at the location its subnet is in.
+  putInfrastructureConnectionPlacement: (id: string, defaults: InfrastructureConnectionLaunchDefaults) =>
+    request<InfrastructureConnectionPlacement>(`/infrastructure-connections/${encodeURIComponent(id)}/placements`, { method: "POST", body: body(defaults) }),
+  deleteInfrastructureConnectionPlacement: (id: string, location: string) =>
+    request<void>(`/infrastructure-connections/${encodeURIComponent(id)}/placements/${encodeURIComponent(location || "unresolved")}`, { method: "DELETE" }),
   // ADR-0067: the Nomad analog -- a pre-registered parameterized job ID
   // and datacenter, same full-replace semantics.
   updateInfrastructureConnectionNomadLaunchDefaults: (id: string, defaults: InfrastructureConnectionNomadLaunchDefaults) =>

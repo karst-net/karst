@@ -47,20 +47,52 @@ The server refuses an aven request against an AWS connection whose launch
 defaults use Fargate, and the console marks such connections "Fargate: no
 avens".
 
-#### One connection, one location
+#### Placements: one connection, many locations
 
-A connection launches everything in its one launch subnet. The server looks
-up that subnet's availability zone when launch defaults are saved, and at
-startup for connections saved before it did. It records the result as the
-connection's `launch_location`: the region (`us-west-2`) for a regular zone,
-or the zone group (`us-west-2-den-1`) for a Local Zone. An aven or estavelle
-request for any other location is refused, and the console offers only that
-location. To place allocations in two locations, even two in one region
-such as Oregon and the Denver Local Zone, deploy a launch-defaults stack
-and a connection for each. While a subnet can't be looked up, for example
-because AWS rejects the allocator's credentials, `launch_location` stays
-empty and requests aren't checked against it. The server logs a warning
-and retries at the next restart or the next save of the launch defaults.
+An AWS connection launches allocations in its *placements* (ADR-0072), one
+per location. A placement is one launch-defaults stack. The server keys each
+placement by where its subnet is: the region (`us-west-2`) for a regular
+zone, or the zone group (`us-west-2-den-1`) for a Local Zone. It looks the
+subnet up with the connection's credentials when you add the placement.
+
+An aven or estavelle request for a location without a placement is refused.
+So is an aven aimed at a Fargate placement. The console offers only the
+locations that can take the request.
+
+To run one connection in Oregon, the Denver Local Zone and Virginia:
+
+1. Deploy the allocator once for the AWS account, and use its access key as
+   the connection's secret:
+
+   ```sh
+   aws cloudformation deploy --stack-name karst-allocator \
+     --template-file deploy/aws/scaler/karst-allocator.yaml \
+     --capabilities CAPABILITY_NAMED_IAM
+   ```
+
+2. Deploy one launch-defaults stack per location with
+   `AllocatorUserMode=none`, in that location's region. A Local Zone needs
+   `ComputeType=ec2`, and so does anywhere that should run avens:
+
+   ```sh
+   aws cloudformation deploy --region us-west-2 \
+     --stack-name karst-placement-den \
+     --template-file deploy/aws/scaler/estavelle-launch-defaults.yaml \
+     --capabilities CAPABILITY_NAMED_IAM \
+     --parameter-overrides AvailabilityZone=us-west-2-den-1a ComputeType=ec2 AllocatorUserMode=none
+   ```
+
+3. In Settings, open the connection's **Placements** and add each stack's
+   outputs. Adding a subnet in a location that already has a placement
+   replaces that placement. A placement can't be removed while an
+   allocation still runs in it.
+
+Connections set up before placements keep working. Their launch defaults
+became their first placement. If that placement's subnet couldn't be looked
+up yet, it shows as unresolved and serves any location until it resolves.
+The server retries the lookup at each restart. The old launch-defaults
+endpoint still manages a connection's only placement, and refuses once there
+are two.
 
 #### Allocator permissions
 
@@ -71,6 +103,14 @@ operator gave a matching name, such as the launch-defaults stack above. To
 apply the tag rule to a stack deployed before it existed, redeploy that
 stack. Stacks and secrets the server already created carry the tag, so
 existing allocations can still be deprovisioned.
+
+The account-wide allocator in `karst-allocator.yaml` works in every region,
+and its rules are tag-based in the same way. ECS services, too, may be
+created only with the `karst:pool` tag, and changed or deleted only when
+they carry it. It may tag ECS resources only while creating them, so it
+can't tag a foreign service and then delete it. It may pass only the
+placement stacks' execution roles (`karst-estavelle-execution-*`), and only
+to ECS tasks.
 
 ### Nomad
 

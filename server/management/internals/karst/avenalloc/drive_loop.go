@@ -46,7 +46,7 @@ type Accounts interface {
 
 // infraConnections is infraconnections.Store's ActuationDriver.
 type infraConnections interface {
-	ActuationDriver(ctx context.Context, id string) (infraprovision.Driver, error)
+	ActuationDriver(ctx context.Context, id, location string) (infraprovision.Driver, error)
 }
 
 // enrollKeyExpiry is how long the launched instance has to redeem its key.
@@ -204,7 +204,7 @@ func Invitation(deps Deps, setupKey string) (string, error) {
 // A key minted on an attempt whose launch then fails is deleted before the
 // allocation is failed, so a failure never leaves a live credential behind.
 func provisionStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
-	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID)
+	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
 	if err != nil {
 		return failAllocation(ctx.alloc, store, allocation, err)
 	}
@@ -241,7 +241,7 @@ func provisionStep(ctx scopedContexts, store *Store, deps Deps, allocation Alloc
 // by ID, so a peer an administrator later adds to the group by hand is never
 // mistaken for the aven.
 func enrollStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
-	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID)
+	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
 	if err != nil {
 		return failAllocation(ctx.alloc, store, allocation, err)
 	}
@@ -427,7 +427,7 @@ func revokeStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 // (GitHub issue #611).
 func deprovisionStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
 	if allocation.InstanceID != "" {
-		driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID)
+		driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
 		if err != nil {
 			return failAllocation(ctx.alloc, store, allocation, err)
 		}

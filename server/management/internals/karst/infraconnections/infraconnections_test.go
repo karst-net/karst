@@ -406,7 +406,7 @@ func TestActuationDriverRequiresCompleteAWSLaunchDefaults(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	if _, err := s.ActuationDriver(ctx, rw.ID); !errors.Is(err, ErrInvalid) {
+	if _, err := s.ActuationDriver(ctx, rw.ID, "us-east-1"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("got %v, want ErrInvalid before any launch defaults are configured", err)
 	}
 
@@ -416,7 +416,7 @@ func TestActuationDriverRequiresCompleteAWSLaunchDefaults(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("update launch defaults: %v", err)
 	}
-	driver, err := s.ActuationDriver(ctx, rw.ID)
+	driver, err := s.ActuationDriver(ctx, rw.ID, "us-east-1")
 	if err != nil {
 		t.Fatalf("actuation driver: %v", err)
 	}
@@ -428,7 +428,7 @@ func TestActuationDriverRequiresCompleteAWSLaunchDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create read-only: %v", err)
 	}
-	if _, err := s.ActuationDriver(ctx, ro.ID); !errors.Is(err, ErrInvalid) {
+	if _, err := s.ActuationDriver(ctx, ro.ID, "us-east-1"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("got %v, want ErrInvalid for a read-only connection even with no launch defaults set", err)
 	}
 }
@@ -452,7 +452,7 @@ func TestActuationDriverRequiresAnEc2CapacityProviderWhenComputeTypeIsEc2(t *tes
 	}); err != nil {
 		t.Fatalf("update launch defaults: %v", err)
 	}
-	if _, err := s.ActuationDriver(ctx, rw.ID); !errors.Is(err, ErrInvalid) {
+	if _, err := s.ActuationDriver(ctx, rw.ID, "us-east-1"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("got %v, want ErrInvalid when compute_type is ec2 with no ec2_capacity_provider", err)
 	}
 
@@ -463,7 +463,7 @@ func TestActuationDriverRequiresAnEc2CapacityProviderWhenComputeTypeIsEc2(t *tes
 	}); err != nil {
 		t.Fatalf("update launch defaults: %v", err)
 	}
-	if _, err := s.ActuationDriver(ctx, rw.ID); err != nil {
+	if _, err := s.ActuationDriver(ctx, rw.ID, "us-east-1"); err != nil {
 		t.Fatalf("actuation driver: %v, want no error once ec2_capacity_provider is set", err)
 	}
 }
@@ -476,14 +476,14 @@ func TestActuationDriverRequiresCompleteNomadLaunchDefaults(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	if _, err := s.ActuationDriver(ctx, rw.ID); !errors.Is(err, ErrInvalid) {
+	if _, err := s.ActuationDriver(ctx, rw.ID, "us-east-1"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("got %v, want ErrInvalid before a launch job id is configured", err)
 	}
 
 	if _, err := s.UpdateNomadLaunchDefaults(ctx, rw.ID, UpdateNomadLaunchDefaultsRequest{JobID: "relay-launch", Datacenter: "dc1"}); err != nil {
 		t.Fatalf("update nomad launch defaults: %v", err)
 	}
-	driver, err := s.ActuationDriver(ctx, rw.ID)
+	driver, err := s.ActuationDriver(ctx, rw.ID, "us-east-1")
 	if err != nil {
 		t.Fatalf("actuation driver: %v", err)
 	}
@@ -501,7 +501,7 @@ func TestActuationDriverRequiresCompleteKubernetesLaunchDefaults(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	if _, err := s.ActuationDriver(ctx, rw.ID); !errors.Is(err, ErrInvalid) {
+	if _, err := s.ActuationDriver(ctx, rw.ID, "us-east-1"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("got %v, want ErrInvalid before launch defaults are configured", err)
 	}
 
@@ -510,7 +510,7 @@ func TestActuationDriverRequiresCompleteKubernetesLaunchDefaults(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("update kubernetes launch defaults: %v", err)
 	}
-	driver, err := s.ActuationDriver(ctx, rw.ID)
+	driver, err := s.ActuationDriver(ctx, rw.ID, "us-east-1")
 	if err != nil {
 		t.Fatalf("actuation driver: %v", err)
 	}
@@ -526,7 +526,7 @@ func TestActuationDriverRejectsAConnectionTypeWithNoDriver(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := s.ActuationDriver(ctx, gcp.ID); !errors.Is(err, ErrUnsupportedType) {
+	if _, err := s.ActuationDriver(ctx, gcp.ID, "us-east-1"); !errors.Is(err, ErrUnsupportedType) {
 		t.Fatalf("got %v, want ErrUnsupportedType for a GCP connection", err)
 	}
 }

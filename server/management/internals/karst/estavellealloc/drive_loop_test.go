@@ -93,7 +93,7 @@ type fakeInfraConnections struct {
 	err    error
 }
 
-func (f fakeInfraConnections) ActuationDriver(context.Context, string) (infraprovision.Driver, error) {
+func (f fakeInfraConnections) ActuationDriver(context.Context, string, string) (infraprovision.Driver, error) {
 	if f.err != nil {
 		return nil, f.err
 	}

@@ -1516,10 +1516,48 @@ paths:
         Sets the AWS launch shape (AMI/instance type/subnet/security
         groups) an ADR-0063 relay allocation against this connection
         actuates -- refused for any connection that is not currently a
-        read-write AWS connection.
+        read-write AWS connection. ADR-0072: this replaces the connection's
+        only placement, and is refused once it has more than one -- use
+        /placements instead.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/InfrastructureConnectionLaunchDefaults'}}}}
       responses:
         '200': {description: Updated connection, content: {application/json: {schema: {$ref: '#/components/schemas/InfrastructureConnection'}}}}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
+  /infrastructure-connections/{connectionId}/placements:
+    parameters: [{name: connectionId, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: listInfrastructureConnectionPlacements
+      tags: [settings]
+      description: ADR-0072. The locations a read-write AWS connection launches allocations in.
+      responses:
+        '200': {description: Placements, by location, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/InfrastructureConnectionPlacement'}}}}}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: putInfrastructureConnectionPlacement
+      tags: [settings]
+      description: >-
+        ADR-0072. Requires the admin or owner role. Adds a placement from a
+        launch-defaults stack's outputs, or replaces the one already at its
+        location. The location is the subnet's region or Local Zone group,
+        looked up with the connection's own credentials -- a subnet that
+        cannot be looked up, or Fargate in a Local Zone, is refused.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/InfrastructureConnectionLaunchDefaults'}}}}
+      responses:
+        '200': {description: The saved placement, content: {application/json: {schema: {$ref: '#/components/schemas/InfrastructureConnectionPlacement'}}}}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
+  /infrastructure-connections/{connectionId}/placements/{location}:
+    parameters:
+      - {name: connectionId, in: path, required: true, schema: {type: string}}
+      - {name: location, in: path, required: true, schema: {type: string}, description: 'The placement''s location, or "unresolved" for a placement whose subnet has not been looked up yet.'}
+    delete:
+      operationId: deleteInfrastructureConnectionPlacement
+      tags: [settings]
+      description: ADR-0072. Requires the admin or owner role. Refused while an allocation not yet deprovisioned runs in this placement.
+      responses:
+        '204': {description: Removed}
         '422': {$ref: '#/components/responses/ValidationError'}
         default: {$ref: '#/components/responses/Error'}
   /infrastructure-connections/{connectionId}/nomad-launch-defaults:
@@ -2533,7 +2571,27 @@ components:
         launch_kubernetes_memory: {type: string}
         launch_kubernetes_service_account: {type: string}
         supports_allocation: {type: boolean, description: 'True if this connection''s type has a registered relay-allocation driver (ADR-0067) -- aws, nomad and kubernetes today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.'}
-        aven_capable: {type: boolean, description: 'GitHub issue #607. False for an AWS connection whose launch defaults use Fargate, which cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820) -- the Allocate-an-aven connection picker should flag or hide those. Aven requests against them are refused.'}
+        aven_capable: {type: boolean, description: 'ADR-0072. False for an AWS connection none of whose placements runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820). Aven requests are refused unless the placement at their location is EC2.'}
+        placements: {type: array, items: {$ref: '#/components/schemas/InfrastructureConnectionPlacement'}, description: 'ADR-0072. The locations an AWS connection launches in.'}
+    InfrastructureConnectionPlacement:
+      type: object
+      description: ADR-0072. One location an AWS connection launches in -- a launch-defaults stack's outputs, keyed by where its subnet is.
+      required: [location, region, cluster_arn, execution_role_arn, cpu, memory, log_group, subnet_id, security_group_ids, compute_type, aven_capable, created_at]
+      properties:
+        location: {type: string, description: 'Region (us-west-2) or Local Zone group (us-west-2-den-1), derived from the subnet. Empty for a placement whose subnet has not been looked up yet; it serves any location until then.'}
+        region: {type: string}
+        cluster_arn: {type: string}
+        execution_role_arn: {type: string}
+        cpu: {type: string}
+        memory: {type: string}
+        log_group: {type: string}
+        subnet_id: {type: string}
+        security_group_ids: {type: array, items: {type: string}}
+        pull_credentials_secret_arn: {type: string}
+        compute_type: {type: string, enum: [fargate, ec2]}
+        ec2_capacity_provider: {type: string}
+        aven_capable: {type: boolean, description: True for ec2 with a capacity provider. Fargate cannot run an aven.}
+        created_at: {type: string, format: date-time}
     InfrastructureConnectionLaunchDefaults:
       type: object
       additionalProperties: false

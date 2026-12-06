@@ -84,7 +84,7 @@ type estavelleGrantStore interface {
 // against a connection, so this package depends on infraconnections.Store's
 // method set, not its storage internals.
 type infraConnections interface {
-	ActuationDriver(ctx context.Context, id string) (infraprovision.Driver, error)
+	ActuationDriver(ctx context.Context, id, location string) (infraprovision.Driver, error)
 }
 
 // enrollTokenExpiry bounds how long the token minted for a newly created
@@ -247,7 +247,7 @@ func driveOne(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Al
 // allocation request named one (Store.Create) -- empty just means "use
 // the connection's own launch default," passed through unchanged.
 func provisionStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Allocation) error {
-	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID)
+	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
 	if err != nil {
 		return failAllocation(ctx.alloc, store, allocation, StateRequested, err)
 	}
@@ -280,7 +280,7 @@ func provisionStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocati
 // re-read every time, never cached in this process, for the same
 // restart-survival reason.
 func grantStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Allocation) error {
-	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID)
+	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
 	if err != nil {
 		return failAllocation(ctx.alloc, store, allocation, allocation.State, err)
 	}
@@ -353,7 +353,7 @@ func deprovisionStep(ctx scopedContexts, store *Store, deps AllocateDeps, alloca
 		_, err := store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateDeprovisioning, StateDeprovisioned, "", "", "")
 		return err
 	}
-	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID)
+	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
 	if err != nil {
 		return failAllocation(ctx.alloc, store, allocation, StateDeprovisioning, err)
 	}
@@ -451,7 +451,7 @@ func driveReplacement(ctx scopedContexts, store *Store, deps AllocateDeps, alloc
 // helper's own doc comment. The old instance (allocation.InstanceID) is
 // never touched here.
 func replaceProvisionStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Allocation) error {
-	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID)
+	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
 	if err != nil {
 		return failReplacement(ctx.alloc, store, allocation, ReplacementStateProvisioning, err)
 	}
@@ -522,7 +522,7 @@ func replacementIsAdmitting(ctx scopedContexts, deps AllocateDeps, driver infrap
 // touching the old instance -- the issue's own explicit failure-handling
 // requirement.
 func replaceAdmitStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Allocation) error {
-	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID)
+	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
 	if err != nil {
 		return failReplacement(ctx.alloc, store, allocation, ReplacementStateAdmitting, err)
 	}
@@ -556,7 +556,7 @@ func replaceAdmitStep(ctx scopedContexts, store *Store, deps AllocateDeps, alloc
 // instance time to be told and migrate, exactly as deprovisionStep already
 // relies on for ordinary teardown.
 func replaceDrainStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Allocation) error {
-	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID)
+	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
 	if err != nil {
 		return failReplacement(ctx.alloc, store, allocation, ReplacementStateDraining, err)
 	}
@@ -574,7 +574,7 @@ func replaceDrainStep(ctx scopedContexts, store *Store, deps AllocateDeps, alloc
 // idempotent once nothing is left, mirroring deprovisionStep's identical
 // assumption) rather than creating anything new.
 func replaceDestroyStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Allocation) error {
-	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID)
+	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
 	if err != nil {
 		return failReplacement(ctx.alloc, store, allocation, ReplacementStateDestroying, err)
 	}

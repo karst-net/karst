@@ -5,7 +5,9 @@ import { expect, test } from "@playwright/test";
 import { AxeBuilder } from "@axe-core/playwright";
 
 const avenInventory = { schema_version: 1, avens: [], unresolved_routes: [], unsupported_routes: [] };
-const connection = { id: "conn-aws", type: "aws", mode: "read_write", label: "Primary AWS", created_at: "2026-01-01T00:00:00Z", supports_allocation: true };
+// ADR-0072: an AWS connection offers only locations it has a placement in.
+const placement = { location: "us-west-2", region: "us-west-2", cluster_arn: "arn:aws:ecs:us-west-2:111111111111:cluster/karst", execution_role_arn: "arn:aws:iam::111111111111:role/karst-estavelle-execution-x", cpu: "256", memory: "512", log_group: "/karst/estavelle", subnet_id: "subnet-1", security_group_ids: ["sg-1"], compute_type: "fargate", aven_capable: false, created_at: "2026-01-01T00:00:00Z" };
+const connection = { id: "conn-aws", type: "aws", mode: "read_write", label: "Primary AWS", created_at: "2026-01-01T00:00:00Z", supports_allocation: true, placements: [placement] };
 const resources = [{ code: "us-west-2", name: "US West (Oregon)", kind: "region", lat: 45.84, lon: -119.7 }];
 const group = { id: "group-engineering", name: "engineering", peers_count: 32, resources_count: 0 };
 // requireAuthorizedLocation (server) and AllocateEstavelle's own picker (console)
