@@ -371,27 +371,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return nil
         }
         var routes = status.peers.flatMap(\.allowedIps).filter { !isDefaultRoute($0) }
-        // Carries each active exit route's backing-peer readiness, not just
-        // its prefix — see `networkSettings(fromStatusJSON:)`'s own doc
-        // comment for why that gate exists. Without this, the exit peer
-        // finishing its handshake after activation (the common case: it
-        // takes a disco round trip or more) would never cross
-        // `pollHealth()`'s signature check, and the default route this
-        // method already correctly withheld at activation would stay
-        // withheld forever instead of being added once the peer is actually
-        // up.
-        routes += (status.control?.routing.routes ?? [])
-            .filter { $0.kind == "exit" && $0.role == "recipient" && $0.active }
-            .map { "\($0.prefix)@\(hasEstablishedPeer(forPrefix: $0.prefix, in: status.peers))" }
+        routes += selectedExitPrefixes(in: status)
         return (status.addresses.sorted() + ["|"] + routes.sorted()).joined(separator: ",")
     }
 
-    /// Whether any peer currently offering `prefix` in its `allowedIps` has
-    /// a live, established session — shared by `networkSettings(fromStatusJSON:)`
-    /// and `routeSignature(fromStatusJSON:)` so the gate and the signature
-    /// that must track it can never drift apart.
-    private static func hasEstablishedPeer(forPrefix prefix: String, in peers: [EngineStatus.Peer]) -> Bool {
-        peers.contains { $0.established && $0.allowedIps.contains(prefix) }
+    /// The default prefixes of the exit this device has selected: the
+    /// recipient exit rows whose `route_id` is `selected_exit`. Empty when
+    /// nothing is selected, or the selected offer is no longer offered.
+    ///
+    /// Keyed on the selection, not on a row's `active`: `active` (like
+    /// `exit_route_active`) now also requires the exit's peer to be up,
+    /// while the route must be in place from the moment the exit is chosen
+    /// so traffic fails closed instead of leaking (GitHub issue #609).
+    private static func selectedExitPrefixes(in status: EngineStatus) -> [String] {
+        guard let routing = status.control?.routing, let selected = routing.selectedExit else {
+            return []
+        }
+        return routing.routes
+            .filter { $0.kind == "exit" && $0.role == "recipient" && $0.routeId == selected }
+            .map(\.prefix)
     }
 
     /// `EngineHandle.start` on an 8 MiB worker thread, waited for
@@ -577,12 +575,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// `addresses`, then routes every peer's `allowed_ips` through the
     /// tunnel — the standard AllowedIPs-as-routes mapping every
     /// WireGuard-shaped client uses, not a scheme invented for this file —
-    /// plus, if this device currently has a live exit route (#160,
-    /// `RoutingJson.exit_route_active`/`.routes`, only present under
+    /// plus, if this device has selected an exit (#160, #609:
+    /// `RoutingJson.selected_exit`/`.routes`, only present under
     /// `StatusJson.control`, which `EngineHandle.status_json()` always has:
     /// it is both ends of its own admin socket), the same full-default-route
-    /// prefix (`0.0.0.0/0`/`::/0`) an exit offer already carries literally,
-    /// not a scheme this file invents from `exit_route_active` alone.
+    /// prefix (`0.0.0.0/0`/`::/0`) that exit's offer already carries
+    /// literally, not a scheme this file invents.
     ///
     /// **What this does, beyond the single call `startTunnel` makes.**
     /// This function itself only ever builds settings from whichever JSON
@@ -638,22 +636,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // route — that is the inbound side of the exact opposite
         // relationship.
         //
-        // `active` alone is not enough, either: it means *consented and
-        // selected*, not *working*. Found the same way the unconsented-offer
-        // case above was: a client whose exit peer's session was still
-        // `established == false` (stuck negotiating — a dead relay, a NAT
-        // that will never resolve, anything) got `includedRoutes` set to
-        // the full default route anyway, since `active` had already gone
-        // true at selection time. Every packet the Mac sent then routed
-        // into a tunnel with no live session to carry it — the same
-        // black-holed-internet failure the comment above exists to avoid,
-        // just reached through "selected but not yet connected" instead of
-        // "offered but not yet consented." Requiring an established peer
-        // that actually offers this exact prefix closes both the same way.
-        for route in status.control?.routing.routes ?? []
-        where route.kind == "exit" && route.role == "recipient" && route.active
-            && hasEstablishedPeer(forPrefix: route.prefix, in: status.peers) {
-            addRoute(route.prefix, toIPv4: &ipv4Routes, ipv6: &ipv6Routes)
+        // **A selected exit fails closed** (GitHub issue #609). The default
+        // route goes in as soon as the exit is selected, not once its peer's
+        // session is up. Until then the engine has no session to send the
+        // traffic on and drops it, rather than letting it leave through the
+        // Mac's own uplink while the user believes it leaves through the
+        // exit. An earlier version held the route back until the peer was
+        // established, so a stuck session (a dead relay, a NAT that never
+        // resolves) would not black-hole the Mac's internet. That traded a
+        // visible outage for a silent leak, which is the worse failure for
+        // an exit the user picked on purpose: they can always see
+        // `exit_route_active = false` (still connecting) and run
+        // `karst aven exit disable`. Unconsented offers are still kept out
+        // (the `isDefaultRoute` filter above), so only a deliberate selection
+        // ever captures the default route.
+        for prefix in selectedExitPrefixes(in: status) {
+            addRoute(prefix, toIPv4: &ipv4Routes, ipv6: &ipv6Routes)
         }
 
         // A non-empty string is required even though a full mesh has no
@@ -1030,15 +1028,9 @@ enum PacketTunnelProviderError: LocalizedError {
 private struct EngineStatus: Decodable {
     struct Peer: Decodable {
         let allowedIps: [String]
-        /// Mirrors `PeerJson.established` (`run.rs`) — a live, up session,
-        /// not merely a configured one. Gates whether an active exit route
-        /// backed by this peer may actually capture the default route; see
-        /// `networkSettings(fromStatusJSON:)`.
-        let established: Bool
 
         enum CodingKeys: String, CodingKey {
             case allowedIps = "allowed_ips"
-            case established
         }
     }
 
@@ -1051,10 +1043,10 @@ private struct EngineStatus: Decodable {
         let routing: Routing
     }
 
-    /// Mirrors `RoutingJson`. Only `routes` is read here — `offers`,
-    /// `selected_exit`, `gateway_active`/`gateway_error` describe *why*
-    /// routing is in its current state, which belongs in a status display,
-    /// not in what `setTunnelNetworkSettings` needs to act on.
+    /// Mirrors `RoutingJson`. `routes` and `selected_exit` decide which exit
+    /// owns the default route; `offers`, `gateway_active`/`gateway_error`
+    /// describe *why* routing is in its current state, which belongs in a
+    /// status display, not in what `setTunnelNetworkSettings` acts on.
     struct Routing: Decodable {
         let routes: [Route]
         let selectedExit: String?
