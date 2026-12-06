@@ -57,6 +57,18 @@ const KIND_COMPLIANCE_PERMIT: u8 = 6;
 /// version was designed to make cheap.
 pub const REFRESH: Duration = Duration::from_secs(60);
 
+/// The longest one [`Client::sync`] may take, connect included (GitHub issue
+/// #610).
+///
+/// The held connection's HTTP/2 keepalive only guards a session that is
+/// already up. Nothing else bounds the connect, the session handshake or a
+/// request, so a peer that stops answering partway through one (a NAT
+/// mapping lost while the host slept, say) would leave `sync` waiting
+/// forever, with the refresh loop that calls it stopped behind it. Generous
+/// next to a healthy sync: a reconnect plus every request it makes, including
+/// the 5-second compliance report and permit request.
+pub const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Anything that stopped the node from reaching the server.
 #[derive(Debug)]
 pub enum Error {
@@ -411,6 +423,8 @@ pub struct Client {
     /// Outlives any one `Connection`, the same way `pushed` does and for the
     /// same reason.
     push_telemetry: Arc<karst_control_client::transport::PushTelemetry>,
+    /// [`SYNC_TIMEOUT`], except in tests that cannot wait that long.
+    sync_timeout: Duration,
     /// The relay this node has chosen to hold — `ponor-v1.md` §9.1.
     ///
     /// Reported on every netmap request. Empty until something has been
@@ -617,6 +631,7 @@ impl Client {
             pending_permit: PermitUpdate::Unchanged,
             pushed: Arc::new(tokio::sync::Notify::new()),
             push_telemetry: Arc::new(karst_control_client::transport::PushTelemetry::default()),
+            sync_timeout: SYNC_TIMEOUT,
             kem_public: keys.kem_pk.to_bytes().clone(),
             netmap: Netmap::new(),
             bedrock: crate::bedrock::Log::new(),
@@ -819,8 +834,31 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`Error::Server`] if the server refuses or cannot be reached.
+    /// [`Error::Server`] if the server refuses or cannot be reached, or does
+    /// not finish within [`SYNC_TIMEOUT`].
     pub async fn sync(&mut self) -> Result<Outcome, Error> {
+        let limit = self.sync_timeout;
+        if let Ok(result) = tokio::time::timeout(limit, self.sync_unbounded()).await {
+            return result;
+        }
+        // Cancelling is safe at any await in `sync_unbounded`: each request is
+        // its single await, with state only changed after it returns, and the
+        // connection is out of `self.conn` while one is in flight, so the
+        // dropped future took it with it. Clearing it again only makes that
+        // explicit: a connection that stalled once is never reused.
+        self.conn = None;
+        Err(Error::Server(format!(
+            "the control server did not answer within {}s; reconnecting",
+            limit.as_secs()
+        )))
+    }
+
+    #[cfg(test)]
+    fn set_sync_timeout(&mut self, limit: Duration) {
+        self.sync_timeout = limit;
+    }
+
+    async fn sync_unbounded(&mut self) -> Result<Outcome, Error> {
         self.ensure_connected().await?;
         // Taken out rather than borrowed in place: `fetch`/`fetch_bedrock`
         // take `&mut self` *and* `&mut Connection`, which `self.conn` cannot
@@ -2166,6 +2204,53 @@ mod tests {
 
     fn keys() -> karst_noise::handshake::StaticKeys {
         karst_noise::handshake::StaticKeys::from_seed(&[0x21; 64])
+    }
+
+    /// GitHub issue #610: a server that accepts the connection and then never
+    /// answers must not hold `sync` (and the refresh loop behind it) forever.
+    /// Before the deadline, this sync never returned.
+    #[test]
+    fn a_silent_server_times_the_sync_out_instead_of_hanging_it() {
+        let dir = Scratch::new("silent-server");
+        let _ = std::fs::remove_file(dir.join("id.key"));
+
+        // Accepts every connection, reads nothing and writes nothing.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten() {
+                held.push(stream);
+            }
+        });
+
+        let mut silent = section(dir.path(), None);
+        silent.server = format!("http://{address}");
+        let mut client = Client::new(&silent, dir.path(), &keys()).expect("client");
+        client.set_sync_timeout(Duration::from_millis(300));
+
+        // Run on its own thread, so a regression fails here instead of
+        // hanging the test binary.
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            let result = runtime.block_on(client.sync());
+            let _ = done.send((result.map(|_| ()), client.conn.is_none()));
+        });
+        let (result, dropped) = outcome
+            .recv_timeout(Duration::from_secs(10))
+            .expect("sync against a silent server never returned");
+        match result {
+            Err(Error::Server(m)) => assert!(m.contains("did not answer"), "{m}"),
+            other => panic!("expected the sync to time out, got {other:?}"),
+        }
+        assert!(
+            dropped,
+            "a connection that stalled must not be kept for reuse"
+        );
     }
 
     /// A mistyped pin must stop the daemon at startup with the field name in
