@@ -43,6 +43,35 @@ redeploy adds the `karst-aven-*` stack permission to the allocator policy and
 opens UDP 51820 in the security group. Each aven runs as one ECS service from
 `deploy/aws/scaler/aven-instance.yaml`, on the cluster's EC2 capacity.
 
+The server refuses an aven request against an AWS connection whose launch
+defaults use Fargate, and the console marks such connections "Fargate: no
+avens".
+
+#### One connection, one location
+
+A connection launches everything in its one launch subnet. The server looks
+up that subnet's availability zone when launch defaults are saved, and at
+startup for connections saved before it did. It records the result as the
+connection's `launch_location`: the region (`us-west-2`) for a regular zone,
+or the zone group (`us-west-2-den-1`) for a Local Zone. An aven or estavelle
+request for any other location is refused, and the console offers only that
+location. To place allocations in two locations, even two in one region
+such as Oregon and the Denver Local Zone, deploy a launch-defaults stack
+and a connection for each. While a subnet can't be looked up, for example
+because AWS rejects the allocator's credentials, `launch_location` stays
+empty and requests aren't checked against it. The server logs a warning
+and retries at the next restart or the next save of the launch defaults.
+
+#### Allocator permissions
+
+The allocator user may create `karst-aven-*` and `karst-estavelle-*` stacks
+and secrets only with the `karst:pool` tag. It may delete or overwrite only
+stacks and secrets that carry that tag. The tag keeps it away from stacks an
+operator gave a matching name, such as the launch-defaults stack above. To
+apply the tag rule to a stack deployed before it existed, redeploy that
+stack. Stacks and secrets the server already created carry the tag, so
+existing allocations can still be deprovisioned.
+
 ### Nomad
 
 Register a second parameterized job and set its ID as **Aven job ID** in the

@@ -2809,6 +2809,8 @@ type GroupLocation struct {
 
 // InfrastructureConnection defines model for InfrastructureConnection.
 type InfrastructureConnection struct {
+	// AvenCapable GitHub issue #607. False for an AWS connection whose launch defaults use Fargate, which cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820) -- the Allocate-an-aven connection picker should flag or hide those. Aven requests against them are refused.
+	AvenCapable      *bool      `json:"aven_capable,omitempty"`
 	CreatedAt        *time.Time `json:"created_at,omitempty"`
 	Id               *string    `json:"id,omitempty"`
 	Label            *string    `json:"label,omitempty"`
@@ -2831,8 +2833,11 @@ type InfrastructureConnection struct {
 	// LaunchKubernetesNamespace ADR-0067. The Kubernetes launch shape an ADR-0063 relay allocation actuates against -- meaningful only for a read-write Kubernetes connection, set via PUT .../kubernetes-launch-defaults.
 	LaunchKubernetesNamespace      *string `json:"launch_kubernetes_namespace,omitempty"`
 	LaunchKubernetesServiceAccount *string `json:"launch_kubernetes_service_account,omitempty"`
-	LaunchLogGroup                 *string `json:"launch_log_group,omitempty"`
-	LaunchMemory                   *string `json:"launch_memory,omitempty"`
+
+	// LaunchLocation GitHub issue #607. Where launch_subnet_id actually is -- its region (us-west-2) or Local Zone group (us-west-2-den-1) -- derived from the subnet by the server, never set by hand. An allocation against this connection must request this location. Empty until resolved, and then not checked.
+	LaunchLocation *string `json:"launch_location,omitempty"`
+	LaunchLogGroup *string `json:"launch_log_group,omitempty"`
+	LaunchMemory   *string `json:"launch_memory,omitempty"`
 
 	// LaunchNomadAvenJobId ADR-0071. The parameterized job aven allocations dispatch on this connection.
 	LaunchNomadAvenJobId  *string `json:"launch_nomad_aven_job_id,omitempty"`

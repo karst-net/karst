@@ -67,6 +67,7 @@ import (
 	"time"
 
 	"github.com/rs/xid"
+	log "github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 
 	"github.com/netbirdio/netbird/management/internals/karst/geo"
@@ -249,14 +250,22 @@ type Account struct {
 	LaunchPullCredentialsSecretARN string   `gorm:"column:launch_pull_credentials_secret_arn"`
 	LaunchComputeType              string   `gorm:"column:launch_compute_type"`
 	LaunchEc2CapacityProvider      string   `gorm:"column:launch_ec2_capacity_provider"`
-	LaunchNomadJobID               string   `gorm:"column:launch_nomad_job_id"`
-	LaunchNomadDatacenter          string   `gorm:"column:launch_nomad_datacenter"`
-	LaunchNomadAvenJobID           string   `gorm:"column:launch_nomad_aven_job_id"`
-	LaunchKubernetesNamespace      string   `gorm:"column:launch_kubernetes_namespace"`
-	LaunchKubernetesImage          string   `gorm:"column:launch_kubernetes_image"`
-	LaunchKubernetesCPU            string   `gorm:"column:launch_kubernetes_cpu"`
-	LaunchKubernetesMemory         string   `gorm:"column:launch_kubernetes_memory"`
-	LaunchKubernetesServiceAccount string   `gorm:"column:launch_kubernetes_service_account"`
+	// LaunchLocation is where LaunchSubnetID actually is: its region for a
+	// regular availability zone (us-west-2), or its zone group for a Local
+	// Zone (us-west-2-den-1) -- the same codes an allocation's location
+	// uses. Derived from the subnet, never set by hand (GitHub issue #607):
+	// LaunchRegion alone cannot tell a Local Zone from its parent region.
+	// Empty means not resolved yet, and allocations are then not checked
+	// against it.
+	LaunchLocation                 string `gorm:"column:launch_location"`
+	LaunchNomadJobID               string `gorm:"column:launch_nomad_job_id"`
+	LaunchNomadDatacenter          string `gorm:"column:launch_nomad_datacenter"`
+	LaunchNomadAvenJobID           string `gorm:"column:launch_nomad_aven_job_id"`
+	LaunchKubernetesNamespace      string `gorm:"column:launch_kubernetes_namespace"`
+	LaunchKubernetesImage          string `gorm:"column:launch_kubernetes_image"`
+	LaunchKubernetesCPU            string `gorm:"column:launch_kubernetes_cpu"`
+	LaunchKubernetesMemory         string `gorm:"column:launch_kubernetes_memory"`
+	LaunchKubernetesServiceAccount string `gorm:"column:launch_kubernetes_service_account"`
 }
 
 func (Account) TableName() string { return "karst_cloud_accounts" }
@@ -317,6 +326,7 @@ type Response struct {
 	LaunchPullCredentialsSecretARN string     `json:"launch_pull_credentials_secret_arn,omitempty"`
 	LaunchComputeType              string     `json:"launch_compute_type,omitempty"`
 	LaunchEc2CapacityProvider      string     `json:"launch_ec2_capacity_provider,omitempty"`
+	LaunchLocation                 string     `json:"launch_location,omitempty"`
 	LaunchNomadJobID               string     `json:"launch_nomad_job_id,omitempty"`
 	LaunchNomadDatacenter          string     `json:"launch_nomad_datacenter,omitempty"`
 	LaunchNomadAvenJobID           string     `json:"launch_nomad_aven_job_id,omitempty"`
@@ -329,6 +339,9 @@ type Response struct {
 	// read-only convenience so a console caller never has to duplicate
 	// that type-list itself (ADR-0067).
 	SupportsAllocation bool `json:"supports_allocation"`
+	// AvenCapable is Account.AvenCapable: false for an AWS connection whose
+	// launch defaults use Fargate, which cannot run an aven.
+	AvenCapable bool `json:"aven_capable"`
 }
 
 func (a *Account) ToResponse() Response {
@@ -347,6 +360,8 @@ func (a *Account) ToResponse() Response {
 		LaunchKubernetesCPU: a.LaunchKubernetesCPU, LaunchKubernetesMemory: a.LaunchKubernetesMemory,
 		LaunchKubernetesServiceAccount: a.LaunchKubernetesServiceAccount,
 		SupportsAllocation:             a.Type.SupportsActuation(),
+		LaunchLocation:                 a.LaunchLocation,
+		AvenCapable:                    a.Type.SupportsActuation() && a.AvenCapable(),
 	}
 }
 
@@ -409,6 +424,9 @@ type Store struct {
 	db          *gorm.DB
 	enc         *crypt.FieldEncrypt
 	allocations AllocationReferenceChecker
+	// subnetZone looks up a subnet's availability zone name -- awsSubnetZone,
+	// except in tests.
+	subnetZone func(ctx context.Context, rawSecret, region, subnetID string) (string, error)
 }
 
 // SetAllocationReferenceChecker wires Delete's cross-package reference
@@ -431,7 +449,7 @@ func NewStore(db *gorm.DB, enc *crypt.FieldEncrypt) (*Store, error) {
 	if err := db.AutoMigrate(&Account{}); err != nil {
 		return nil, fmt.Errorf("cloud accounts: migrate: %w", err)
 	}
-	return &Store{db: db, enc: enc}, nil
+	return &Store{db: db, enc: enc, subnetZone: awsSubnetZone}, nil
 }
 
 // Create validates, encrypts, and stores a new connection.
@@ -598,10 +616,12 @@ func (s *Store) UpdateLaunchDefaults(ctx context.Context, id string, req UpdateL
 		LaunchComputeType:              req.ComputeType,
 		LaunchEc2CapacityProvider:      req.EC2CapacityProvider,
 	}
+	// Cleared with the rest and re-resolved below: the subnet may have
+	// changed, and a stale location would wrongly refuse or admit requests.
 	err = s.db.WithContext(ctx).Model(&record).
 		Select("LaunchRegion", "LaunchClusterARN", "LaunchExecutionRoleARN", "LaunchCPU", "LaunchMemory",
 			"LaunchLogGroup", "LaunchSubnetID", "LaunchSecurityGroupIDs", "LaunchPullCredentialsSecretARN",
-			"LaunchComputeType", "LaunchEc2CapacityProvider").
+			"LaunchComputeType", "LaunchEc2CapacityProvider", "LaunchLocation").
 		Updates(update).Error
 	if err != nil {
 		return nil, fmt.Errorf("cloud accounts: update launch defaults: %w", err)
@@ -611,7 +631,62 @@ func (s *Store) UpdateLaunchDefaults(ctx context.Context, id string, req UpdateL
 	record.LaunchSubnetID, record.LaunchSecurityGroupIDs = update.LaunchSubnetID, update.LaunchSecurityGroupIDs
 	record.LaunchPullCredentialsSecretARN = update.LaunchPullCredentialsSecretARN
 	record.LaunchComputeType, record.LaunchEc2CapacityProvider = update.LaunchComputeType, update.LaunchEc2CapacityProvider
+	record.LaunchLocation = s.resolveLaunchLocation(ctx, &record)
 	return &record, nil
+}
+
+// resolveLaunchLocation looks up where record's launch subnet is and
+// persists it as LaunchLocation, returning it. Best-effort: a connection
+// whose lookup fails (no subnet yet, a permission or network error) keeps
+// an empty LaunchLocation and is retried at the next boot's
+// BackfillLaunchLocations; allocations against it are simply not checked
+// against a location meanwhile, which is how every connection behaved
+// before GitHub issue #607.
+func (s *Store) resolveLaunchLocation(ctx context.Context, record *Account) string {
+	if record.Type != TypeAWS || record.Mode != ModeReadWrite || record.LaunchSubnetID == "" || record.LaunchRegion == "" || s.enc == nil {
+		return ""
+	}
+	secret, err := s.enc.Decrypt(record.Secret)
+	if err != nil {
+		log.WithContext(ctx).Warnf("karst: connection %s: cannot resolve its launch location: decrypt secret: %v", record.ID, err)
+		return ""
+	}
+	zone, err := s.subnetZone(ctx, secret, record.LaunchRegion, record.LaunchSubnetID)
+	if err != nil {
+		log.WithContext(ctx).Warnf("karst: connection %s: cannot resolve its launch location from subnet %s: %v", record.ID, record.LaunchSubnetID, err)
+		return ""
+	}
+	location := launchLocationFromZone(zone)
+	if location == "" {
+		log.WithContext(ctx).Warnf("karst: connection %s: subnet %s reports an unrecognized availability zone %q", record.ID, record.LaunchSubnetID, zone)
+		return ""
+	}
+	if err := s.db.WithContext(ctx).Model(&Account{}).Where("account_id = ? AND id = ?", record.AccountID, record.ID).
+		Update("launch_location", location).Error; err != nil {
+		log.WithContext(ctx).Warnf("karst: connection %s: cannot record its launch location: %v", record.ID, err)
+		return ""
+	}
+	return location
+}
+
+// BackfillLaunchLocations resolves LaunchLocation for every read-write AWS
+// connection that has launch defaults but no location yet -- connections
+// configured before GitHub issue #607, or whose last lookup failed. One
+// DescribeSubnets call per such connection; run once at boot, across all
+// accounts.
+func (s *Store) BackfillLaunchLocations(ctx context.Context) {
+	var pending []Account
+	if err := s.db.WithContext(ctx).
+		Where("provider = ? AND mode = ? AND launch_subnet_id <> '' AND (launch_location IS NULL OR launch_location = '')", TypeAWS, ModeReadWrite).
+		Find(&pending).Error; err != nil {
+		log.WithContext(ctx).Warnf("karst: cannot list connections to backfill launch locations: %v", err)
+		return
+	}
+	for i := range pending {
+		if location := s.resolveLaunchLocation(ctx, &pending[i]); location != "" {
+			log.WithContext(ctx).Infof("karst: connection %s launches in %s", pending[i].ID, location)
+		}
+	}
 }
 
 // UpdateNomadLaunchDefaultsRequest is Settings' own way to set or change

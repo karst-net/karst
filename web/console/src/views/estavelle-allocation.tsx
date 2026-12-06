@@ -66,6 +66,8 @@ export function AllocateEstavelle({ onClose, onAllocated }: { onClose: () => voi
   // fallback for the same reason.
   const authorizedKeys = new Set((authorizedLocations.value ?? []).map(l => `${l.lat},${l.lon}`));
   const isAuthorized = (r: DiscoveredResource) => {
+    // A connection launches only where its launch subnet is (issue #607).
+    if (selectedConnection?.launch_location && r.code !== selectedConnection.launch_location) return false;
     const lat = r.lat ?? selectedConnection?.lat;
     const lon = r.lon ?? selectedConnection?.lon;
     return lat !== undefined && lon !== undefined && authorizedKeys.has(`${lat},${lon}`);
@@ -93,7 +95,7 @@ export function AllocateEstavelle({ onClose, onAllocated }: { onClose: () => voi
       <label>Name<input required maxLength={63} value={name} onChange={event => setName(event.target.value)} /></label>
       <label>Infrastructure connection<select aria-label="Infrastructure connection" required value={connectionId} onChange={event => { setConnectionId(event.target.value); setResourceCode(""); }}>
         <option value="">Choose one…</option>
-        {(infraConnections.value ?? []).map(c => <option key={c.id} value={c.id}>{c.label || c.type} ({c.type.toUpperCase()})</option>)}
+        {(infraConnections.value ?? []).map(c => <option key={c.id} value={c.id}>{c.label || c.type} ({c.type.toUpperCase()}{c.launch_location ? `, ${c.launch_location}` : ""})</option>)}
       </select></label>
       {!infraConnections.loading && (infraConnections.value ?? []).length === 0 && <p className="lede">{(infraConnectionsResource.value ?? []).length === 0 ? "Add an infrastructure connection in Settings first." : "None of your infrastructure connections can provision an estavelle yet — only AWS and Nomad connections can. Add one in Settings, or install/register an estavelle instead."}</p>}
       {connectionId && (resources.loading || authorizedLocations.loading

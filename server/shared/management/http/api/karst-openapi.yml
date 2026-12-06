@@ -2523,6 +2523,7 @@ components:
         launch_pull_credentials_secret_arn: {type: string, description: 'Optional. An AWS Secrets Manager secret ARN (holding {"username","password"}) the ECS task execution role may read to pull a private ghcr.io/karst-net/karst-estavelle image -- empty (the default) means an anonymous/public pull, unchanged from before this field existed.'}
         launch_compute_type: {type: string, enum: [fargate, ec2], description: 'fargate (the default, including empty) for a normal AZ/region. ec2 for a Local Zone target -- AWS Fargate is not supported there at all -- actuating instead against the EC2 capacity provider launch_ec2_capacity_provider names.'}
         launch_ec2_capacity_provider: {type: string, description: Required when launch_compute_type is ec2, meaningless (and left empty) for the default, fargate, path.}
+        launch_location: {type: string, readOnly: true, description: 'GitHub issue #607. Where launch_subnet_id actually is -- its region (us-west-2) or Local Zone group (us-west-2-den-1) -- derived from the subnet by the server, never set by hand. An allocation against this connection must request this location. Empty until resolved, and then not checked.'}
         launch_nomad_job_id: {type: string, description: 'ADR-0067. The Nomad launch shape an ADR-0063 relay allocation actuates against -- meaningful only for a read-write Nomad connection, set via PUT .../nomad-launch-defaults.'}
         launch_nomad_datacenter: {type: string}
         launch_nomad_aven_job_id: {type: string, description: ADR-0071. The parameterized job aven allocations dispatch on this connection.}
@@ -2532,6 +2533,7 @@ components:
         launch_kubernetes_memory: {type: string}
         launch_kubernetes_service_account: {type: string}
         supports_allocation: {type: boolean, description: 'True if this connection''s type has a registered relay-allocation driver (ADR-0067) -- aws, nomad and kubernetes today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.'}
+        aven_capable: {type: boolean, description: 'GitHub issue #607. False for an AWS connection whose launch defaults use Fargate, which cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820) -- the Allocate-an-aven connection picker should flag or hide those. Aven requests against them are refused.'}
     InfrastructureConnectionLaunchDefaults:
       type: object
       additionalProperties: false

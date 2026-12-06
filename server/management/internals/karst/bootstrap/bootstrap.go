@@ -501,6 +501,10 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	// place both stores already exist, rather than through NewStore's own
 	// signature (see AllocationReferenceChecker's own doc comment for why).
 	infraConnectionStore.SetAllocationReferenceChecker(allocationReferenceCheckers{relayAllocationStore, avenAllocationStore})
+	// GitHub issue #607: record where each AWS connection configured before
+	// launch_location existed actually launches. One DescribeSubnets per
+	// such connection, off the boot path.
+	go infraConnectionStore.BackfillLaunchLocations(context.Background())
 	// ADR-0045's 2026-11-04 addendum / ADR-0063's own addendum: the
 	// in-process AWS actuation loop, replacing the external
 	// `karst-scaler allocate` Rust process this package used to depend

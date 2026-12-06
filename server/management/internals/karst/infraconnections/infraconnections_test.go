@@ -44,6 +44,11 @@ func newTestStore(t *testing.T, enc *crypt.FieldEncrypt) *Store {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
+	// Never reach AWS from a test: an unknown subnet, as for a real
+	// connection whose lookup fails.
+	store.subnetZone = func(context.Context, string, string, string) (string, error) {
+		return "", errors.New("no AWS in tests")
+	}
 	return store
 }
 

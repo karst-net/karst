@@ -116,3 +116,36 @@ func (s *Store) kubernetesActuationDriver(record *Account) (infraprovision.Drive
 	}
 	return kubernetesdriver.New(clientset, record.LaunchKubernetesNamespace, defaults), nil
 }
+
+// CheckPlacement is the request-time check an allocation's connection must
+// pass before anything is persisted (GitHub issue #607), so a request that
+// can never be placed fails now with a reason instead of later as an
+// opaque CloudFormation error. Only AWS connections carry a launch subnet
+// whose location is known; every other type passes.
+//
+//   - A location different from LaunchLocation is refused: the driver
+//     places every allocation in the connection's one launch subnet, so
+//     honouring a different location is impossible, and silently ignoring
+//     it (as before) put relays and exits somewhere other than where they
+//     were asked for. An unresolved LaunchLocation is not checked.
+//   - An aven needs EC2 capacity: it runs in bridge mode with /dev/net/tun,
+//     NET_ADMIN, forwarding sysctls and host UDP 51820, none of which
+//     Fargate offers (deploy/aws/scaler/aven-instance.yaml).
+func (a Account) CheckPlacement(location string, aven bool) error {
+	if a.Type != TypeAWS {
+		return nil
+	}
+	if a.LaunchLocation != "" && location != a.LaunchLocation {
+		return fmt.Errorf("%w: this connection launches in %s (its launch subnet's location), not %s -- use a connection whose launch defaults are in %s", ErrInvalid, a.LaunchLocation, location, location)
+	}
+	if aven && (a.LaunchComputeType != "ec2" || a.LaunchEc2CapacityProvider == "") {
+		return fmt.Errorf("%w: an aven needs EC2 capacity, and this connection's launch defaults use Fargate -- set compute_type to ec2 with an ec2_capacity_provider", ErrInvalid)
+	}
+	return nil
+}
+
+// AvenCapable reports whether an aven can be placed on this connection at
+// all, location aside -- what the console uses to flag a connection.
+func (a Account) AvenCapable() bool {
+	return a.CheckPlacement(a.LaunchLocation, true) == nil
+}

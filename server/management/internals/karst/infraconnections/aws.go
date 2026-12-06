@@ -71,6 +71,44 @@ func awsConfig(ctx context.Context, rawSecret, region string) (aws.Config, error
 	)
 }
 
+// awsSubnetZone returns the availability zone name subnetID is in. The
+// allocator user estavelle-launch-defaults.yaml creates may already call
+// ec2:DescribeSubnets.
+func awsSubnetZone(ctx context.Context, rawSecret, region, subnetID string) (string, error) {
+	cfg, err := awsConfig(ctx, rawSecret, region)
+	if err != nil {
+		return "", err
+	}
+	out, err := ec2.NewFromConfig(cfg).DescribeSubnets(ctx, &ec2.DescribeSubnetsInput{SubnetIds: []string{subnetID}})
+	if err != nil {
+		return "", err
+	}
+	if len(out.Subnets) != 1 {
+		return "", fmt.Errorf("subnet %s not found", subnetID)
+	}
+	return aws.ToString(out.Subnets[0].AvailabilityZone), nil
+}
+
+// launchLocationFromZone maps an availability zone name to the location
+// code allocations use: a zone's name is its region's or zone group's
+// name plus one letter, so dropping that letter gives "us-west-2" for
+// us-west-2a and "us-west-2-den-1" for the Denver Local Zone's
+// us-west-2-den-1a. "" for anything not of that shape.
+func launchLocationFromZone(zone string) string {
+	if len(zone) < 2 {
+		return ""
+	}
+	last := zone[len(zone)-1]
+	if last < 'a' || last > 'z' {
+		return ""
+	}
+	base := zone[:len(zone)-1]
+	if base[len(base)-1] < '0' || base[len(base)-1] > '9' {
+		return ""
+	}
+	return base
+}
+
 func discoverAWS(ctx context.Context, rawSecret string, mode Mode) ([]DiscoveredRegion, error) {
 	cfg, err := awsConfig(ctx, rawSecret, awsBootstrapRegion)
 	if err != nil {

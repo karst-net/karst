@@ -36,7 +36,8 @@ func fixture(t *testing.T) env {
 	store, err := NewStore(db)
 	require.NoError(t, err)
 	store.SetMaxConcurrentAllocations(100)
-	connection := infraconnections.Account{ID: "conn-1", AccountID: "a", Type: infraconnections.TypeAWS, Mode: infraconnections.ModeReadWrite, Label: "aws"}
+	connection := infraconnections.Account{ID: "conn-1", AccountID: "a", Type: infraconnections.TypeAWS, Mode: infraconnections.ModeReadWrite, Label: "aws",
+		LaunchComputeType: "ec2", LaunchEc2CapacityProvider: "karst-asg"}
 	require.NoError(t, db.Create(&connection).Error)
 	group := types.Group{ID: "everyone", AccountID: "a", Name: "Everyone"}
 	require.NoError(t, db.Create(&group).Error)
@@ -181,4 +182,35 @@ func TestCreateExpandsABareReleaseTagToTheKarstdImage(t *testing.T) {
 	created, err = e.store.Create(scoped(), draft)
 	require.NoError(t, err)
 	require.Equal(t, "registry.example/karstd@sha256:abc", created.Image, "a full reference is kept as given")
+}
+
+// GitHub issue #607: a request that can never be placed on its connection
+// is refused at Create, before anything is persisted.
+func TestCreateRefusesAnAvenItsConnectionCannotPlace(t *testing.T) {
+	t.Run("Fargate launch defaults", func(t *testing.T) {
+		e := fixture(t)
+		require.NoError(t, e.db.Model(&infraconnections.Account{}).Where("id = ?", e.connectionID).
+			Updates(map[string]any{"launch_compute_type": "fargate", "launch_ec2_capacity_provider": ""}).Error)
+		_, err := e.store.Create(scoped(), e.draft())
+		require.ErrorIs(t, err, ErrInvalid)
+		require.ErrorContains(t, err, "needs EC2 capacity")
+	})
+	t.Run("a location other than the launch subnet's", func(t *testing.T) {
+		e := fixture(t)
+		require.NoError(t, e.db.Model(&infraconnections.Account{}).Where("id = ?", e.connectionID).
+			Update("launch_location", "us-west-2-den-1").Error)
+		_, err := e.store.Create(scoped(), e.draft())
+		require.ErrorIs(t, err, ErrInvalid)
+		require.ErrorContains(t, err, "launches in us-west-2-den-1")
+		var count int64
+		require.NoError(t, e.db.Model(&Allocation{}).Count(&count).Error)
+		require.Zero(t, count, "nothing is persisted")
+	})
+	t.Run("the launch subnet's own location", func(t *testing.T) {
+		e := fixture(t)
+		require.NoError(t, e.db.Model(&infraconnections.Account{}).Where("id = ?", e.connectionID).
+			Update("launch_location", "us-west-2").Error)
+		_, err := e.store.Create(scoped(), e.draft())
+		require.NoError(t, err)
+	})
 }
