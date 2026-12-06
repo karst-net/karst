@@ -5,6 +5,7 @@ package cloudformationdriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -85,6 +86,10 @@ type fakeCFN struct {
 	// live AWS account, where CloudFormation accepts the delete request
 	// but a resource inside the stack never actually goes away.
 	deleteFails bool
+	// deleteSlow, when set, leaves a deleted stack DELETE_IN_PROGRESS --
+	// an ECS service drain that outlasts Destroy's own wait (GitHub issue
+	// #611). Removing it from stacks finishes the deletion.
+	deleteSlow bool
 }
 
 type fakeStack struct {
@@ -131,6 +136,12 @@ func (f *fakeCFN) DeleteStack(_ context.Context, in *cloudformation.DeleteStackI
 	f.deletedStacks = append(f.deletedStacks, name)
 	if f.deleteFails {
 		f.stacks[name].status = cftypes.StackStatusDeleteFailed
+		return &cloudformation.DeleteStackOutput{}, nil
+	}
+	if f.deleteSlow {
+		if stack, ok := f.stacks[name]; ok {
+			stack.status = cftypes.StackStatusDeleteInProgress
+		}
 		return &cloudformation.DeleteStackOutput{}, nil
 	}
 	delete(f.stacks, name)
@@ -353,6 +364,91 @@ func TestDestroyReportsAStackThatFailsToDelete(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "DELETE_FAILED") {
 		t.Fatalf("destroy error %q does not mention DELETE_FAILED", err.Error())
+	}
+}
+
+// shortDestroyTimeout makes Destroy give up waiting at its first check.
+func shortDestroyTimeout(t *testing.T) {
+	t.Helper()
+	saved := destroyTimeout
+	destroyTimeout = 0
+	t.Cleanup(func() { destroyTimeout = saved })
+}
+
+// GitHub issue #611: a stack still DELETE_IN_PROGRESS when Destroy's wait
+// runs out is reported as ErrStillDeleting, not as a failure, and with the
+// TLS server name it read before deleting. A retry then drains nothing and
+// succeeds once the stack is gone.
+func TestDestroyReportsAStackStillDeletingAsRetryable(t *testing.T) {
+	shortDestroyTimeout(t)
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	cfn.deleteSlow = true
+	d := testDriver(cfn, ecsFake)
+	ctx := context.Background()
+
+	created, err := d.Create(ctx, "alloc-slow", infraprovision.CreateRequest{ControlAPIBase: "https://control.example", Token: "tok-slow", Image: testImage})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	wantName, err := d.TLSServerName(ctx, created.ID)
+	if err != nil || wantName == "" {
+		t.Fatalf("precondition: TLSServerName = %q, %v", wantName, err)
+	}
+
+	gotName, err := d.Destroy(ctx, created.ID)
+	if !errors.Is(err, infraprovision.ErrStillDeleting) {
+		t.Fatalf("destroy: got %v, want an error wrapping ErrStillDeleting", err)
+	}
+	var driverErr *infraprovision.DriverError
+	if errors.As(err, &driverErr) {
+		t.Fatalf("destroy: still deleting must not be reported as a DriverError: %v", err)
+	}
+	if !strings.Contains(err.Error(), "DELETE_IN_PROGRESS") {
+		t.Fatalf("destroy error %q does not say the stack is DELETE_IN_PROGRESS", err)
+	}
+	if gotName != wantName {
+		t.Fatalf("got tls server name %q alongside ErrStillDeleting, want %q", gotName, wantName)
+	}
+
+	if err := d.Drain(ctx, created.ID); err != nil {
+		t.Fatalf("drain of a stack already deleting: %v, want nil", err)
+	}
+
+	delete(cfn.stacks, created.ID) // CloudFormation finishes the deletion.
+	if _, err := d.Destroy(ctx, created.ID); err != nil {
+		t.Fatalf("destroy once the stack is gone: %v", err)
+	}
+}
+
+// An aven's invitation secret outlives a slow deletion and goes with the
+// stack once it is gone.
+func TestDestroyKeepsTheAvenSecretUntilTheStackIsGone(t *testing.T) {
+	shortDestroyTimeout(t)
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	cfn.deleteSlow = true
+	d := ec2TestDriver(cfn, ecsFake)
+	ctx := context.Background()
+
+	created, err := d.Create(ctx, "alloc-slow-aven", avenRequest())
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	secrets := d.secrets.(*fakeSecrets)
+	if _, err := d.Destroy(ctx, created.ID); !errors.Is(err, infraprovision.ErrStillDeleting) {
+		t.Fatalf("destroy: got %v, want ErrStillDeleting", err)
+	}
+	if _, ok := secrets.values["karst-aven-alloc-slow-aven-invitation"]; !ok {
+		t.Fatal("invitation secret deleted while its stack is still being deleted")
+	}
+
+	delete(cfn.stacks, created.ID)
+	if _, err := d.Destroy(ctx, created.ID); err != nil {
+		t.Fatalf("destroy once the stack is gone: %v", err)
+	}
+	if _, ok := secrets.values["karst-aven-alloc-slow-aven-invitation"]; ok {
+		t.Fatal("invitation secret still exists after its stack is gone")
 	}
 }
 

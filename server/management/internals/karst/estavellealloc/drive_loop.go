@@ -361,13 +361,21 @@ func deprovisionStep(ctx scopedContexts, store *Store, deps AllocateDeps, alloca
 		return failAllocation(ctx.alloc, store, allocation, StateDeprovisioning, err)
 	}
 	tlsServerName, err := driver.Destroy(ctx.infra, allocation.InstanceID)
-	if err != nil {
+	stillDeleting := errors.Is(err, infraprovision.ErrStillDeleting)
+	if err != nil && (!stillDeleting || time.Since(allocation.UpdatedAt) > infraprovision.DeletionTimeout) {
 		return failAllocation(ctx.alloc, store, allocation, StateDeprovisioning, err)
 	}
+	// Deenrolled even while the deletion is still under way: a retry made
+	// mid-deletion may no longer be able to read the name (GitHub issue
+	// #611), and the instance is going regardless.
 	if tlsServerName != "" {
 		if err := deps.Deenroll.DeleteByTLSServerName(ctx.estavelle, tlsServerName); err != nil && !errors.Is(err, estavellereg.ErrNotFound) {
 			return failAllocation(ctx.alloc, store, allocation, StateDeprovisioning, err)
 		}
+	}
+	if stillDeleting {
+		log.WithField("allocation_id", allocation.ID).Infof("karst: estavelle allocation: %v; checking again next tick", err)
+		return nil
 	}
 	_, err = store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateDeprovisioning, StateDeprovisioned, "", "", "")
 	return err
@@ -571,13 +579,19 @@ func replaceDestroyStep(ctx scopedContexts, store *Store, deps AllocateDeps, all
 		return failReplacement(ctx.alloc, store, allocation, ReplacementStateDestroying, err)
 	}
 	tlsServerName, err := driver.Destroy(ctx.infra, allocation.InstanceID)
-	if err != nil {
+	stillDeleting := errors.Is(err, infraprovision.ErrStillDeleting)
+	if err != nil && (!stillDeleting || time.Since(allocation.ReplacementUpdatedAt) > infraprovision.DeletionTimeout) {
 		return failReplacement(ctx.alloc, store, allocation, ReplacementStateDestroying, err)
 	}
+	// As in deprovisionStep: deenroll while the name is still readable.
 	if tlsServerName != "" {
 		if err := deps.Deenroll.DeleteByTLSServerName(ctx.estavelle, tlsServerName); err != nil && !errors.Is(err, estavellereg.ErrNotFound) {
 			return failReplacement(ctx.alloc, store, allocation, ReplacementStateDestroying, err)
 		}
+	}
+	if stillDeleting {
+		log.WithField("allocation_id", allocation.ID).Infof("karst: estavelle allocation: replacement: %v; checking again next tick", err)
+		return nil
 	}
 	// Re-read the new instance's own registration rather than carrying
 	// anything cached from replaceAdmitStep -- the same never-cache-across-

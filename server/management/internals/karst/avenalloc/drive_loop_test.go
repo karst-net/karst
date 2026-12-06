@@ -170,6 +170,7 @@ type fakeDriver struct {
 	requests   []infraprovision.CreateRequest
 	drained    []string
 	destroyed  []string
+	destroyErr error
 	instanceID string
 }
 
@@ -191,7 +192,7 @@ func (d *fakeDriver) Drain(_ context.Context, id string) error {
 
 func (d *fakeDriver) Destroy(_ context.Context, id string) (string, error) {
 	d.destroyed = append(d.destroyed, id)
-	return "", nil
+	return "", d.destroyErr
 }
 
 type fakeConnections struct{ driver infraprovision.Driver }
@@ -405,6 +406,65 @@ func TestEnroll_TimesOutAnInstanceThatNeverEnrolls(t *testing.T) {
 	a := current(t, e, created.ID)
 	require.Equal(t, StateFailed, a.State)
 	require.Contains(t, a.FailureReason, "did not enroll")
+}
+
+// readyThenRevoked drives a fresh allocation to ready, requests its
+// deprovisioning and runs the revoke step, leaving it in deprovisioning.
+func readyThenRevoked(t *testing.T, e env, accounts *fakeAccounts, deps Deps) Allocation {
+	t.Helper()
+	created, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+	tick(t, e, deps)
+	accounts.enroll(current(t, e, created.ID).GroupID)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	a := current(t, e, created.ID)
+	require.Equal(t, StateReady, a.State, a.FailureReason)
+	_, err = e.store.RequestDeprovision(scoped(), a.ID, a.Revision)
+	require.NoError(t, err)
+	tick(t, e, deps)
+	a = current(t, e, created.ID)
+	require.Equal(t, StateDeprovisioning, a.State, a.FailureReason)
+	return a
+}
+
+// GitHub issue #611: a stack still deleting when the driver's own wait runs
+// out is waited on, not failed, and the teardown finishes once it is gone.
+func TestDeprovision_WaitsOutADeletionStillInProgress(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	a := readyThenRevoked(t, e, accounts, deps)
+
+	driver.destroyErr = fmt.Errorf("stack %s is DELETE_IN_PROGRESS after 2m0s: %w", driver.instanceID, infraprovision.ErrStillDeleting)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateDeprovisioning, a.State, "still deleting is not a failure: %s", a.FailureReason)
+	require.Contains(t, accounts.groups, a.GroupID, "the group goes only once the instance is gone")
+	require.Len(t, driver.destroyed, 2, "Destroy is called again on each tick")
+
+	driver.destroyErr = nil
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateDeprovisioned, a.State, a.FailureReason)
+	require.Empty(t, accounts.groups)
+}
+
+// A deletion that is still in progress long past DeletionTimeout is stuck,
+// and fails the allocation with the driver's own reason.
+func TestDeprovision_FailsADeletionStuckPastTheTimeout(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	a := readyThenRevoked(t, e, accounts, deps)
+
+	driver.destroyErr = fmt.Errorf("stack %s is DELETE_IN_PROGRESS after 2m0s: %w", driver.instanceID, infraprovision.ErrStillDeleting)
+	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", a.ID).Update("updated_at", time.Now().Add(-infraprovision.DeletionTimeout-time.Minute)).Error)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateFailed, a.State)
+	require.Contains(t, a.FailureReason, "DELETE_IN_PROGRESS")
 }
 
 func TestRoute_IsIdempotentAcrossACrashBeforeTheTransition(t *testing.T) {

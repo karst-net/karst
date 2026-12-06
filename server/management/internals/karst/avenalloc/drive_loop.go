@@ -422,7 +422,9 @@ func revokeStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 
 // deprovisionStep destroys the instance, then the group. Idempotent: the
 // drivers treat an already-gone instance as success, and a missing group is
-// success here.
+// success here. A deletion still under way when the driver's own wait runs
+// out is waited on across ticks, up to infraprovision.DeletionTimeout
+// (GitHub issue #611).
 func deprovisionStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
 	if allocation.InstanceID != "" {
 		driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID)
@@ -433,6 +435,10 @@ func deprovisionStep(ctx scopedContexts, store *Store, deps Deps, allocation All
 			return failAllocation(ctx.alloc, store, allocation, err)
 		}
 		if _, err := driver.Destroy(ctx.infra, allocation.InstanceID); err != nil {
+			if errors.Is(err, infraprovision.ErrStillDeleting) && time.Since(allocation.UpdatedAt) <= infraprovision.DeletionTimeout {
+				log.WithField("allocation_id", allocation.ID).Infof("karst: aven allocation: %v; checking again next tick", err)
+				return nil
+			}
 			return failAllocation(ctx.alloc, store, allocation, err)
 		}
 	}

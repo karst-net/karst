@@ -24,7 +24,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"time"
 )
 
 // Instance is one provider-specific thing a Driver created, as it exists
@@ -109,6 +111,21 @@ type DriverError struct {
 
 func (e *DriverError) Error() string { return e.Msg }
 
+// ErrStillDeleting is what Destroy wraps when it started an instance's
+// deletion but its own bounded wait ran out before the deletion finished
+// (GitHub issue #611). Not a failure: the deletion carries on without the
+// caller, which waits and calls Destroy again on a later tick. Destroy may
+// still return the instance's TLSServerName alongside it, since a retry
+// made mid-deletion may no longer be able to read it.
+var ErrStillDeleting = errors.New("the instance is still being deleted")
+
+// DeletionTimeout is how long a caller keeps waiting out ErrStillDeleting,
+// counted from when its teardown step began, before it gives up and fails
+// the allocation: far longer than a healthy CloudFormation delete of an ECS
+// service and its capacity provider, short enough that a stuck one surfaces
+// the same working day.
+const DeletionTimeout = 30 * time.Minute
+
 // Driver is what estavellealloc's reconciliation loop drives a named
 // allocation through, once per tick, regardless of which infrastructure
 // connection backs it -- see the package doc comment for why this is not
@@ -131,7 +148,8 @@ type Driver interface {
 	Drain(ctx context.Context, instanceID string) error
 	// Destroy removes instanceID for good and returns its TLSServerName
 	// if still discoverable (so the caller can deenroll the matching
-	// estavellereg row), "" if not.
+	// estavellereg row), "" if not. An error wrapping ErrStillDeleting
+	// means the deletion is under way but unfinished: call it again later.
 	Destroy(ctx context.Context, instanceID string) (string, error)
 }
 
