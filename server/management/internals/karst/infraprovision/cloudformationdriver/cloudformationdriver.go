@@ -92,10 +92,15 @@ const (
 // (DELETE_FAILED -- seen in practice from an IAM policy that denied
 // DeregisterTaskDefinition) is invisible to the caller, which goes on to
 // mark the allocation deprovisioned anyway.
-const (
-	destroyTimeout      = 120 * time.Second
-	destroyPollInterval = 5 * time.Second
-)
+//
+// Running out of destroyTimeout while the stack is still DELETE_IN_PROGRESS
+// is not a failure (GitHub issue #611): draining an ECS service and removing
+// its capacity provider routinely takes longer. Destroy reports it as
+// infraprovision.ErrStillDeleting and the caller polls again on a later
+// tick. A var only so tests need not wait two minutes.
+var destroyTimeout = 120 * time.Second
+
+const destroyPollInterval = 5 * time.Second
 
 // instanceTemplate is deploy/aws/scaler/estavelle-instance.yaml, verbatim.
 // go:embed cannot reach outside this Go module's own tree (server/go.mod)
@@ -755,6 +760,12 @@ func (d *Driver) Drain(ctx context.Context, stackName string) error {
 		return &infraprovision.DriverError{Msg: err.Error()}
 	}
 	if serviceArn == "" {
+		// A stack already being deleted (a teardown retried after Destroy's
+		// own wait ran out, GitHub issue #611) has nothing left to drain:
+		// deleting it stops its service.
+		if stack, err := describeStack(ctx, d.cfn, stackName); err == nil && stack.StackStatus == cftypes.StackStatusDeleteInProgress {
+			return nil
+		}
 		return &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s has no service to drain yet", stackName)}
 	}
 	zero := int32(0)
@@ -844,7 +855,7 @@ func (d *Driver) Destroy(ctx context.Context, stackName string) (string, error) 
 			return "", &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s is %s", stackName, stack.StackStatus)}
 		}
 		if time.Now().After(deadline) {
-			return "", &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s did not finish deleting within %s", stackName, destroyTimeout)}
+			return tlsServerName, fmt.Errorf("stack %s is %s after %s: %w", stackName, stack.StackStatus, destroyTimeout, infraprovision.ErrStillDeleting)
 		}
 		select {
 		case <-ctx.Done():

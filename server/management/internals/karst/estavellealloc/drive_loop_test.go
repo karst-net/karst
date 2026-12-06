@@ -6,6 +6,7 @@ package estavellealloc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -82,10 +83,9 @@ func (f *fakeDriver) Drain(_ context.Context, instanceID string) error {
 func (f *fakeDriver) Destroy(_ context.Context, instanceID string) (string, error) {
 	f.destroyed = true
 	f.destroyedInstanceIDs = append(f.destroyedInstanceIDs, instanceID)
-	if f.destroyErr != nil {
-		return "", f.destroyErr
-	}
-	return f.destroyName, nil
+	// The name rides along with an error, as the real drivers return it
+	// alongside infraprovision.ErrStillDeleting.
+	return f.destroyName, f.destroyErr
 }
 
 type fakeInfraConnections struct {
@@ -356,6 +356,50 @@ func TestRevokeThenDeprovisionTearsDownInReverseOrder(t *testing.T) {
 	require.Equal(t, []string{"alloc-x.aws.karst.internal"}, de.deenr.deleted)
 }
 
+// GitHub issue #611: a stack still deleting when the driver's own wait runs
+// out keeps the allocation in deprovisioning, not failed. The registry row
+// is deenrolled at once, while the driver can still name it: a retry made
+// mid-deletion may no longer be able to.
+func TestDeprovisionWaitsOutADeletionStillInProgressAndDeenrollsAtOnce(t *testing.T) {
+	const name = "alloc-x.aws.karst.internal"
+	driver := &fakeDriver{instance: infraprovision.Instance{ID: "i-1", TLSServerName: name}, tlsServerName: name, destroyName: name}
+	de := newDriveEnv(t, driver, &estavellereg.StoredEstavelle{AccountID: "a", ID: "relay-1", TLSServerName: name})
+	created, err := de.store.Create(de.ctx.alloc, de.draft())
+	require.NoError(t, err)
+	require.NoError(t, provisionStep(de.ctx, de.store, de.deps, *created))
+	provisioning, err := de.store.Get(de.ctx.alloc, created.ID)
+	require.NoError(t, err)
+	require.NoError(t, grantStep(de.ctx, de.store, de.deps, *provisioning))
+	ready, err := de.store.Get(de.ctx.alloc, created.ID)
+	require.NoError(t, err)
+	revoking, err := de.store.RequestDeprovision(de.ctx.alloc, ready.ID, ready.Revision)
+	require.NoError(t, err)
+	require.NoError(t, revokeStep(de.ctx, de.store, de.deps, *revoking))
+
+	driver.destroyErr = fmt.Errorf("stack i-1 is DELETE_IN_PROGRESS after 2m0s: %w", infraprovision.ErrStillDeleting)
+	deprovisioning, err := de.store.Get(de.ctx.alloc, created.ID)
+	require.NoError(t, err)
+	require.NoError(t, deprovisionStep(de.ctx, de.store, de.deps, *deprovisioning))
+	waiting, err := de.store.Get(de.ctx.alloc, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateDeprovisioning, waiting.State, "still deleting is not a failure: %s", waiting.FailureReason)
+	require.Equal(t, []string{name}, de.deenr.deleted, "deenrolled while the name is still readable")
+
+	// The next tick: the stack is gone, and the driver can no longer name it.
+	driver.destroyErr, driver.destroyName = nil, ""
+	require.NoError(t, deprovisionStep(de.ctx, de.store, de.deps, *waiting))
+	final, err := de.store.Get(de.ctx.alloc, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateDeprovisioned, final.State, final.FailureReason)
+	require.Equal(t, []string{name}, de.deenr.deleted)
+
+	// Past DeletionTimeout, the same report fails the allocation instead.
+	stuck := *waiting
+	stuck.UpdatedAt = time.Now().Add(-infraprovision.DeletionTimeout - time.Minute)
+	driver.destroyErr = fmt.Errorf("stack i-1 is DELETE_IN_PROGRESS after 2m0s: %w", infraprovision.ErrStillDeleting)
+	require.ErrorIs(t, deprovisionStep(de.ctx, de.store, de.deps, stuck), infraprovision.ErrStillDeleting)
+}
+
 func TestDriveOneFailsClosedOnAnUnrecognizedState(t *testing.T) {
 	de := newDriveEnv(t, &fakeDriver{}, nil)
 	created, err := de.store.Create(de.ctx.alloc, de.draft())
@@ -522,8 +566,19 @@ func TestReplacementFullSequenceCutsOverOnlyAfterTheOldInstanceIsGone(t *testing
 	require.NoError(t, err)
 	require.Equal(t, ReplacementStateDestroying, destroying.ReplacementState)
 
+	// GitHub issue #611: the old stack is still deleting. Deenroll it, keep
+	// waiting, and do not cut over yet.
+	driver.destroyErr = fmt.Errorf("stack i-1 is DELETE_IN_PROGRESS after 2m0s: %w", infraprovision.ErrStillDeleting)
 	require.NoError(t, replaceDestroyStep(de.ctx, de.store, de.deps, *destroying))
-	require.Equal(t, []string{"i-1"}, driver.destroyedInstanceIDs, "only the old instance is destroyed")
+	stillDestroying, err := de.store.Get(de.ctx.alloc, ready.ID)
+	require.NoError(t, err)
+	require.Equal(t, ReplacementStateDestroying, stillDestroying.ReplacementState, stillDestroying.ReplacementFailureReason)
+	require.Equal(t, "i-1", stillDestroying.InstanceID, "no cutover while the old instance is still being deleted")
+	require.Equal(t, []string{"old.aws.karst.internal"}, de.deenr.deleted)
+
+	driver.destroyErr, driver.destroyName = nil, ""
+	require.NoError(t, replaceDestroyStep(de.ctx, de.store, de.deps, *stillDestroying))
+	require.Equal(t, []string{"i-1", "i-1"}, driver.destroyedInstanceIDs, "only the old instance is destroyed")
 	require.Equal(t, []string{"old.aws.karst.internal"}, de.deenr.deleted)
 
 	final, err := de.store.Get(de.ctx.alloc, ready.ID)
