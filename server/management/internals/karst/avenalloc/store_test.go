@@ -32,13 +32,15 @@ func fixture(t *testing.T) env {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&infraconnections.Account{}, &types.Group{}))
+	require.NoError(t, db.AutoMigrate(&infraconnections.Account{}, &infraconnections.Placement{}, &types.Group{}))
 	store, err := NewStore(db)
 	require.NoError(t, err)
 	store.SetMaxConcurrentAllocations(100)
-	connection := infraconnections.Account{ID: "conn-1", AccountID: "a", Type: infraconnections.TypeAWS, Mode: infraconnections.ModeReadWrite, Label: "aws",
-		LaunchComputeType: "ec2", LaunchEc2CapacityProvider: "karst-asg"}
+	connection := infraconnections.Account{ID: "conn-1", AccountID: "a", Type: infraconnections.TypeAWS, Mode: infraconnections.ModeReadWrite, Label: "aws"}
 	require.NoError(t, db.Create(&connection).Error)
+	// An EC2 placement in us-west-2 (ADR-0072): avens need EC2 capacity.
+	require.NoError(t, db.Create(&infraconnections.Placement{ID: "pl-1", AccountID: "a", ConnectionID: "conn-1", Location: "us-west-2", Region: "us-west-2",
+		ComputeType: "ec2", Ec2CapacityProvider: "karst-asg"}).Error)
 	group := types.Group{ID: "everyone", AccountID: "a", Name: "Everyone"}
 	require.NoError(t, db.Create(&group).Error)
 	// cloudcatalog's own coordinates for us-west-2.
@@ -184,33 +186,54 @@ func TestCreateExpandsABareReleaseTagToTheKarstdImage(t *testing.T) {
 	require.Equal(t, "registry.example/karstd@sha256:abc", created.Image, "a full reference is kept as given")
 }
 
-// GitHub issue #607: a request that can never be placed on its connection
-// is refused at Create, before anything is persisted.
+// ADR-0072: a request its connection has no placement for is refused at
+// Create, before anything is persisted.
 func TestCreateRefusesAnAvenItsConnectionCannotPlace(t *testing.T) {
-	t.Run("Fargate launch defaults", func(t *testing.T) {
+	t.Run("a Fargate placement", func(t *testing.T) {
 		e := fixture(t)
-		require.NoError(t, e.db.Model(&infraconnections.Account{}).Where("id = ?", e.connectionID).
-			Updates(map[string]any{"launch_compute_type": "fargate", "launch_ec2_capacity_provider": ""}).Error)
+		require.NoError(t, e.db.Model(&infraconnections.Placement{}).Where("id = ?", "pl-1").
+			Updates(map[string]any{"compute_type": "fargate", "ec2_capacity_provider": ""}).Error)
 		_, err := e.store.Create(scoped(), e.draft())
 		require.ErrorIs(t, err, ErrInvalid)
 		require.ErrorContains(t, err, "needs EC2 capacity")
 	})
-	t.Run("a location other than the launch subnet's", func(t *testing.T) {
+	t.Run("no placement at the location", func(t *testing.T) {
 		e := fixture(t)
-		require.NoError(t, e.db.Model(&infraconnections.Account{}).Where("id = ?", e.connectionID).
-			Update("launch_location", "us-west-2-den-1").Error)
+		require.NoError(t, e.db.Model(&infraconnections.Placement{}).Where("id = ?", "pl-1").
+			Update("location", "us-west-2-den-1").Error)
 		_, err := e.store.Create(scoped(), e.draft())
 		require.ErrorIs(t, err, ErrInvalid)
-		require.ErrorContains(t, err, "launches in us-west-2-den-1")
+		require.ErrorContains(t, err, "no placement in us-west-2 (it launches in: us-west-2-den-1)")
 		var count int64
 		require.NoError(t, e.db.Model(&Allocation{}).Count(&count).Error)
 		require.Zero(t, count, "nothing is persisted")
 	})
-	t.Run("the launch subnet's own location", func(t *testing.T) {
+	t.Run("a second placement at the location", func(t *testing.T) {
 		e := fixture(t)
-		require.NoError(t, e.db.Model(&infraconnections.Account{}).Where("id = ?", e.connectionID).
-			Update("launch_location", "us-west-2").Error)
+		require.NoError(t, e.db.Model(&infraconnections.Placement{}).Where("id = ?", "pl-1").
+			Update("location", "us-west-2-den-1").Error)
+		require.NoError(t, e.db.Create(&infraconnections.Placement{ID: "pl-2", AccountID: "a", ConnectionID: "conn-1", Location: "us-west-2", Region: "us-west-2",
+			ComputeType: "ec2", Ec2CapacityProvider: "karst-asg"}).Error)
 		_, err := e.store.Create(scoped(), e.draft())
 		require.NoError(t, err)
 	})
+	t.Run("no placement at all", func(t *testing.T) {
+		e := fixture(t)
+		require.NoError(t, e.db.Where("1 = 1").Delete(&infraconnections.Placement{}).Error)
+		_, err := e.store.Create(scoped(), e.draft())
+		require.ErrorIs(t, err, ErrInvalid)
+		require.ErrorContains(t, err, "no placement yet")
+	})
+}
+
+func TestHasNonTerminalAllocationsAtIsPerLocation(t *testing.T) {
+	e := fixture(t)
+	_, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+	inUse, err := e.store.HasNonTerminalAllocationsAt(context.Background(), "a", e.connectionID, "us-west-2")
+	require.NoError(t, err)
+	require.True(t, inUse)
+	inUse, err = e.store.HasNonTerminalAllocationsAt(context.Background(), "a", e.connectionID, "us-east-1")
+	require.NoError(t, err)
+	require.False(t, inUse)
 }

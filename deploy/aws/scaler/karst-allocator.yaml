@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the Karst contributors.
+#
+# The allocator IAM user for an AWS infrastructure connection (ADR-0072):
+# deploy this once per AWS account, in any region. Its access key is the
+# connection's secret. Every location the connection places estavelles and
+# avens in is then a placement stack, estavelle-launch-defaults.yaml
+# deployed with AllocatorUserMode=none, added to the connection in the console.
+#
+#   aws cloudformation deploy \
+#     --stack-name karst-allocator \
+#     --template-file deploy/aws/scaler/karst-allocator.yaml \
+#     --capabilities CAPABILITY_NAMED_IAM
+#
+# As with estavelle-launch-defaults.yaml, mint the access key outside
+# CloudFormation, so the secret never sits in stack outputs:
+#
+#   user=$(aws cloudformation describe-stacks --stack-name karst-allocator \
+#     --query "Stacks[0].Outputs[?OutputKey=='AllocatorUserName'].OutputValue" --output text)
+#   aws iam create-access-key --user-name "$user"
+#
+# Scope. One user reaches every region, so the policy is bounded by what
+# Karst itself creates, not by a region or a cluster ARN:
+#
+# - Stacks, ECS services and invitation secrets may be created only with
+#   the karst:pool tag, and changed or deleted only when they carry it.
+#   cloudformationdriver tags all three with the allocation id.
+# - ecs:TagResource is allowed only as part of CreateService or
+#   RegisterTaskDefinition (ecs:CreateAction), so the user cannot tag a
+#   foreign service karst:pool and then delete it.
+# - iam:PassRole is limited to placement stacks' execution roles
+#   (karst-estavelle-execution-<stack>), passed to ECS tasks only.
+#
+# An existing connection whose launch-defaults stack created its own
+# allocator user keeps working unchanged. To move it to this user: deploy
+# this stack, mint a key, replace the connection's secret, then redeploy
+# each launch-defaults stack with AllocatorUserMode=none to delete its user.
+
+AWSTemplateFormatVersion: "2010-09-09"
+
+Description: >
+  Karst allocator IAM user (ADR-0072): one per AWS account, used by every
+  placement of an AWS infrastructure connection.
+
+Resources:
+  AllocatorUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub "karst-allocator-${AWS::StackName}"
+
+  AllocatorPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: karst-allocate
+      Users:
+        - !Ref AllocatorUser
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: KarstCreateInstanceStacks
+            Effect: Allow
+            Action: cloudformation:CreateStack
+            Resource:
+              - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/karst-estavelle-*/*"
+              - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/karst-aven-*/*"
+            Condition:
+              "Null":
+                "aws:RequestTag/karst:pool": "false"
+          - Sid: KarstDeleteInstanceStacks
+            Effect: Allow
+            Action: cloudformation:DeleteStack
+            Resource:
+              - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/karst-estavelle-*/*"
+              - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/karst-aven-*/*"
+            Condition:
+              "Null":
+                "aws:ResourceTag/karst:pool": "false"
+          - Sid: KarstDescribeInstanceStacks
+            Effect: Allow
+            Action: cloudformation:DescribeStacks
+            Resource:
+              - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/karst-estavelle-*/*"
+              - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/karst-aven-*/*"
+          # The instance stacks run with this user's permissions, so these
+          # are what CloudFormation uses to create each allocation's ECS
+          # service and task definition.
+          - Sid: KarstCreateServices
+            Effect: Allow
+            Action: ecs:CreateService
+            Resource: "*"
+            Condition:
+              "Null":
+                "aws:RequestTag/karst:pool": "false"
+          - Sid: KarstManageServices
+            Effect: Allow
+            Action:
+              - ecs:UpdateService
+              - ecs:DeleteService
+            Resource: "*"
+            Condition:
+              "Null":
+                "aws:ResourceTag/karst:pool": "false"
+          - Sid: KarstReadServices
+            Effect: Allow
+            Action: ecs:DescribeServices
+            Resource: "*"
+          - Sid: KarstManageTaskDefinitions
+            Effect: Allow
+            Action:
+              - ecs:RegisterTaskDefinition
+              - ecs:DeregisterTaskDefinition
+              - ecs:DescribeTaskDefinition
+            Resource: "*"
+          - Sid: KarstTagOnCreateOnly
+            Effect: Allow
+            Action: ecs:TagResource
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "ecs:CreateAction":
+                  - CreateService
+                  - RegisterTaskDefinition
+          - Sid: KarstPassExecutionRoles
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/karst-estavelle-execution-*"
+            Condition:
+              StringEquals:
+                "iam:PassedToService": ecs-tasks.amazonaws.com
+          # Placements' locations are looked up from their subnets.
+          - Sid: KarstDescribeNetworking
+            Effect: Allow
+            Action:
+              - ec2:DescribeSubnets
+              - ec2:DescribeSecurityGroups
+            Resource: "*"
+          - Sid: KarstCreateInvitationSecrets
+            Effect: Allow
+            Action:
+              - secretsmanager:CreateSecret
+              - secretsmanager:TagResource
+            Resource: !Sub "arn:aws:secretsmanager:*:${AWS::AccountId}:secret:karst-aven-*"
+            Condition:
+              "Null":
+                "aws:RequestTag/karst:pool": "false"
+          - Sid: KarstManageInvitationSecrets
+            Effect: Allow
+            Action:
+              - secretsmanager:PutSecretValue
+              - secretsmanager:DeleteSecret
+            Resource: !Sub "arn:aws:secretsmanager:*:${AWS::AccountId}:secret:karst-aven-*"
+            Condition:
+              "Null":
+                "aws:ResourceTag/karst:pool": "false"
+
+Outputs:
+  AllocatorUserName:
+    Description: Mint this user's access key with `aws iam create-access-key`, outside CloudFormation.
+    Value: !Ref AllocatorUser

@@ -197,7 +197,7 @@ func (d *fakeDriver) Destroy(_ context.Context, id string) (string, error) {
 
 type fakeConnections struct{ driver infraprovision.Driver }
 
-func (c fakeConnections) ActuationDriver(context.Context, string) (infraprovision.Driver, error) {
+func (c fakeConnections) ActuationDriver(context.Context, string, string) (infraprovision.Driver, error) {
 	return c.driver, nil
 }
 

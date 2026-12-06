@@ -1101,6 +1101,24 @@ func (e InfrastructureConnectionLaunchDefaultsComputeType) Valid() bool {
 	}
 }
 
+// Defines values for InfrastructureConnectionPlacementComputeType.
+const (
+	InfrastructureConnectionPlacementComputeTypeEc2     InfrastructureConnectionPlacementComputeType = "ec2"
+	InfrastructureConnectionPlacementComputeTypeFargate InfrastructureConnectionPlacementComputeType = "fargate"
+)
+
+// Valid indicates whether the value is a known member of the InfrastructureConnectionPlacementComputeType enum.
+func (e InfrastructureConnectionPlacementComputeType) Valid() bool {
+	switch e {
+	case InfrastructureConnectionPlacementComputeTypeEc2:
+		return true
+	case InfrastructureConnectionPlacementComputeTypeFargate:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NocComponentHealth.
 const (
 	NocComponentHealthConfirmed NocComponentHealth = "confirmed"
@@ -2809,7 +2827,7 @@ type GroupLocation struct {
 
 // InfrastructureConnection defines model for InfrastructureConnection.
 type InfrastructureConnection struct {
-	// AvenCapable GitHub issue #607. False for an AWS connection whose launch defaults use Fargate, which cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820) -- the Allocate-an-aven connection picker should flag or hide those. Aven requests against them are refused.
+	// AvenCapable ADR-0072. False for an AWS connection none of whose placements runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820). Aven requests are refused unless the placement at their location is EC2.
 	AvenCapable      *bool      `json:"aven_capable,omitempty"`
 	CreatedAt        *time.Time `json:"created_at,omitempty"`
 	Id               *string    `json:"id,omitempty"`
@@ -2856,6 +2874,9 @@ type InfrastructureConnection struct {
 	LocationLabel          *string                      `json:"location_label,omitempty"`
 	Lon                    *float32                     `json:"lon,omitempty"`
 	Mode                   InfrastructureConnectionMode `json:"mode"`
+
+	// Placements ADR-0072. The locations an AWS connection launches in.
+	Placements *[]InfrastructureConnectionPlacement `json:"placements,omitempty"`
 
 	// Status Empty until the first resources (Discover) call completes.
 	Status *InfrastructureConnectionStatus `json:"status,omitempty"`
@@ -2936,6 +2957,30 @@ type InfrastructureConnectionNomadLaunchDefaults struct {
 	Datacenter *string `json:"datacenter,omitempty"`
 	JobId      *string `json:"job_id,omitempty"`
 }
+
+// InfrastructureConnectionPlacement ADR-0072. One location an AWS connection launches in -- a launch-defaults stack's outputs, keyed by where its subnet is.
+type InfrastructureConnectionPlacement struct {
+	// AvenCapable True for ec2 with a capacity provider. Fargate cannot run an aven.
+	AvenCapable         bool                                         `json:"aven_capable"`
+	ClusterArn          string                                       `json:"cluster_arn"`
+	ComputeType         InfrastructureConnectionPlacementComputeType `json:"compute_type"`
+	Cpu                 string                                       `json:"cpu"`
+	CreatedAt           time.Time                                    `json:"created_at"`
+	Ec2CapacityProvider *string                                      `json:"ec2_capacity_provider,omitempty"`
+	ExecutionRoleArn    string                                       `json:"execution_role_arn"`
+
+	// Location Region (us-west-2) or Local Zone group (us-west-2-den-1), derived from the subnet. Empty for a placement whose subnet has not been looked up yet; it serves any location until then.
+	Location                 string   `json:"location"`
+	LogGroup                 string   `json:"log_group"`
+	Memory                   string   `json:"memory"`
+	PullCredentialsSecretArn *string  `json:"pull_credentials_secret_arn,omitempty"`
+	Region                   string   `json:"region"`
+	SecurityGroupIds         []string `json:"security_group_ids"`
+	SubnetId                 string   `json:"subnet_id"`
+}
+
+// InfrastructureConnectionPlacementComputeType defines model for InfrastructureConnectionPlacement.ComputeType.
+type InfrastructureConnectionPlacementComputeType string
 
 // Location defines model for Location.
 type Location struct {
@@ -3923,6 +3968,9 @@ type UpdateInfrastructureConnectionLaunchDefaultsJSONRequestBody = Infrastructur
 
 // UpdateInfrastructureConnectionNomadLaunchDefaultsJSONRequestBody defines body for UpdateInfrastructureConnectionNomadLaunchDefaults for application/json ContentType.
 type UpdateInfrastructureConnectionNomadLaunchDefaultsJSONRequestBody = InfrastructureConnectionNomadLaunchDefaults
+
+// PutInfrastructureConnectionPlacementJSONRequestBody defines body for PutInfrastructureConnectionPlacement for application/json ContentType.
+type PutInfrastructureConnectionPlacementJSONRequestBody = InfrastructureConnectionLaunchDefaults
 
 // CreateDeviceInvitationJSONRequestBody defines body for CreateDeviceInvitation for application/json ContentType.
 type CreateDeviceInvitationJSONRequestBody = DeviceInvitationDraft

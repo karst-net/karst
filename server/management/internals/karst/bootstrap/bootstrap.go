@@ -1003,6 +1003,20 @@ func invalidateLegacyEnrollmentGrants(db *gorm.DB) error {
 // an aven allocation on it is not yet deprovisioned.
 type allocationReferenceCheckers []infraconnections.AllocationReferenceChecker
 
+func (c allocationReferenceCheckers) HasNonTerminalAllocationsAt(ctx context.Context, accountID, connectionID, location string) (bool, error) {
+	for _, checker := range c {
+		at, ok := checker.(infraconnections.PlacementReferenceChecker)
+		if !ok {
+			continue
+		}
+		inUse, err := at.HasNonTerminalAllocationsAt(ctx, accountID, connectionID, location)
+		if err != nil || inUse {
+			return inUse, err
+		}
+	}
+	return false, nil
+}
+
 func (c allocationReferenceCheckers) HasNonTerminalAllocations(ctx context.Context, accountID, connectionID string) (bool, error) {
 	for _, checker := range c {
 		inUse, err := checker.HasNonTerminalAllocations(ctx, accountID, connectionID)

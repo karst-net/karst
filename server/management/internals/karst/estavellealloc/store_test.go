@@ -35,7 +35,7 @@ func fixture(t *testing.T) env {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&infraconnections.Account{}, &types.Group{}))
+	require.NoError(t, db.AutoMigrate(&infraconnections.Account{}, &infraconnections.Placement{}, &types.Group{}))
 	store, err := NewStore(db)
 	require.NoError(t, err)
 	// Create refuses every request until this is set (ADR-0045 §6 bullet
@@ -45,6 +45,7 @@ func fixture(t *testing.T) env {
 	store.SetMaxConcurrentAllocations(100)
 	connection := infraconnections.Account{ID: "conn-1", AccountID: "a", Type: infraconnections.TypeAWS, Mode: infraconnections.ModeReadWrite, Label: "aws"}
 	require.NoError(t, db.Create(&connection).Error)
+	require.NoError(t, db.Create(&infraconnections.Placement{ID: "pl-1", AccountID: "a", ConnectionID: "conn-1", Location: "us-west-2", Region: "us-west-2"}).Error)
 	group := types.Group{ID: "engineering", AccountID: "a", Name: "Engineering"}
 	require.NoError(t, db.Create(&group).Error)
 	// draft()'s own "us-west-2" location must already be authorized --
@@ -555,6 +556,7 @@ func TestCreateRefusesOverTheConfiguredConcurrencyCeiling(t *testing.T) {
 	// A different account's own ceiling is independent.
 	otherAccount := infraconnections.Account{ID: "conn-2", AccountID: "b", Type: infraconnections.TypeAWS, Mode: infraconnections.ModeReadWrite, Label: "aws"}
 	require.NoError(t, e.db.Create(&otherAccount).Error)
+	require.NoError(t, e.db.Create(&infraconnections.Placement{ID: "pl-b", AccountID: "b", ConnectionID: "conn-2", Location: "us-west-2", Region: "us-west-2"}).Error)
 	otherGroup := types.Group{ID: "eng-b", AccountID: "b", Name: "Engineering"}
 	require.NoError(t, e.db.Create(&otherGroup).Error)
 	otherLocation := locationreg.StoredLocation{AccountID: "b", ID: "loc-b", Lat: 45.8696, Lon: -119.6880, Label: "US West (Oregon)"}
@@ -821,20 +823,21 @@ func TestPendingReplacementsAcrossAccountsExcludesFailedAndIdle(t *testing.T) {
 	require.Empty(t, pending, "a failed replacement must never auto-retry")
 }
 
-// GitHub issue #607: an estavelle requested somewhere other than its AWS
-// connection's launch subnet is refused, not silently placed in that
-// subnet anyway. Fargate is fine for an estavelle.
-func TestCreateRefusesALocationOtherThanTheLaunchSubnets(t *testing.T) {
+// ADR-0072: an estavelle requested where its AWS connection has no
+// placement is refused, not silently placed elsewhere. Fargate is fine for
+// an estavelle.
+func TestCreateRefusesALocationWithoutAPlacement(t *testing.T) {
 	e := fixture(t)
 	ctx := WithAccount(context.Background(), "a")
-	require.NoError(t, e.db.Model(&infraconnections.Account{}).Where("id = ?", "conn-1").
-		Update("launch_location", "us-east-1").Error)
+	require.NoError(t, e.db.Model(&infraconnections.Placement{}).Where("id = ?", "pl-1").
+		Update("location", "us-east-1").Error)
 	_, err := e.store.Create(ctx, e.draft())
 	require.ErrorIs(t, err, ErrInvalid)
-	require.ErrorContains(t, err, "launches in us-east-1")
+	require.ErrorContains(t, err, "no placement in us-west-2")
 
-	require.NoError(t, e.db.Model(&infraconnections.Account{}).Where("id = ?", "conn-1").
-		Update("launch_location", "us-west-2").Error)
+	// The unkeyed placement serves any location.
+	require.NoError(t, e.db.Model(&infraconnections.Placement{}).Where("id = ?", "pl-1").
+		Update("location", "").Error)
 	_, err = e.store.Create(ctx, e.draft())
 	require.NoError(t, err)
 }

@@ -257,15 +257,18 @@ type Account struct {
 	// LaunchRegion alone cannot tell a Local Zone from its parent region.
 	// Empty means not resolved yet, and allocations are then not checked
 	// against it.
-	LaunchLocation                 string `gorm:"column:launch_location"`
-	LaunchNomadJobID               string `gorm:"column:launch_nomad_job_id"`
-	LaunchNomadDatacenter          string `gorm:"column:launch_nomad_datacenter"`
-	LaunchNomadAvenJobID           string `gorm:"column:launch_nomad_aven_job_id"`
-	LaunchKubernetesNamespace      string `gorm:"column:launch_kubernetes_namespace"`
-	LaunchKubernetesImage          string `gorm:"column:launch_kubernetes_image"`
-	LaunchKubernetesCPU            string `gorm:"column:launch_kubernetes_cpu"`
-	LaunchKubernetesMemory         string `gorm:"column:launch_kubernetes_memory"`
-	LaunchKubernetesServiceAccount string `gorm:"column:launch_kubernetes_service_account"`
+	LaunchLocation string `gorm:"column:launch_location"`
+	// Placements are this connection's AWS placements (ADR-0072), filled by
+	// List and get; not a column.
+	Placements                     []Placement `gorm:"-"`
+	LaunchNomadJobID               string      `gorm:"column:launch_nomad_job_id"`
+	LaunchNomadDatacenter          string      `gorm:"column:launch_nomad_datacenter"`
+	LaunchNomadAvenJobID           string      `gorm:"column:launch_nomad_aven_job_id"`
+	LaunchKubernetesNamespace      string      `gorm:"column:launch_kubernetes_namespace"`
+	LaunchKubernetesImage          string      `gorm:"column:launch_kubernetes_image"`
+	LaunchKubernetesCPU            string      `gorm:"column:launch_kubernetes_cpu"`
+	LaunchKubernetesMemory         string      `gorm:"column:launch_kubernetes_memory"`
+	LaunchKubernetesServiceAccount string      `gorm:"column:launch_kubernetes_service_account"`
 }
 
 func (Account) TableName() string { return "karst_cloud_accounts" }
@@ -339,9 +342,39 @@ type Response struct {
 	// read-only convenience so a console caller never has to duplicate
 	// that type-list itself (ADR-0067).
 	SupportsAllocation bool `json:"supports_allocation"`
-	// AvenCapable is Account.AvenCapable: false for an AWS connection whose
-	// launch defaults use Fargate, which cannot run an aven.
+	// AvenCapable is false for an AWS connection none of whose placements
+	// runs on EC2: Fargate cannot run an aven.
 	AvenCapable bool `json:"aven_capable"`
+	// Placements are the locations an AWS connection launches in (ADR-0072).
+	Placements []PlacementResponse `json:"placements,omitempty"`
+}
+
+// avenCapable: an AWS connection needs an EC2 placement; the other
+// allocation-capable types take avens as they are.
+func (a *Account) avenCapable() bool {
+	if !a.Type.SupportsActuation() {
+		return false
+	}
+	if a.Type != TypeAWS {
+		return true
+	}
+	for _, p := range a.Placements {
+		if p.AvenCapable() {
+			return true
+		}
+	}
+	return false
+}
+
+func placementResponses(placements []Placement) []PlacementResponse {
+	if len(placements) == 0 {
+		return nil
+	}
+	out := make([]PlacementResponse, len(placements))
+	for i, p := range placements {
+		out[i] = p.ToResponse()
+	}
+	return out
 }
 
 func (a *Account) ToResponse() Response {
@@ -361,7 +394,8 @@ func (a *Account) ToResponse() Response {
 		LaunchKubernetesServiceAccount: a.LaunchKubernetesServiceAccount,
 		SupportsAllocation:             a.Type.SupportsActuation(),
 		LaunchLocation:                 a.LaunchLocation,
-		AvenCapable:                    a.Type.SupportsActuation() && a.AvenCapable(),
+		AvenCapable:                    a.avenCapable(),
+		Placements:                     placementResponses(a.Placements),
 	}
 }
 
@@ -446,8 +480,11 @@ func NewStore(db *gorm.DB, enc *crypt.FieldEncrypt) (*Store, error) {
 	if db == nil {
 		return nil, fmt.Errorf("cloud accounts: nil database")
 	}
-	if err := db.AutoMigrate(&Account{}); err != nil {
+	if err := db.AutoMigrate(&Account{}, &Placement{}); err != nil {
 		return nil, fmt.Errorf("cloud accounts: migrate: %w", err)
+	}
+	if err := migrateLaunchDefaultsToPlacements(db); err != nil {
+		return nil, fmt.Errorf("cloud accounts: migrate launch defaults to placements: %w", err)
 	}
 	return &Store{db: db, enc: enc, subnetZone: awsSubnetZone}, nil
 }
@@ -511,6 +548,9 @@ func (s *Store) List(ctx context.Context) ([]Account, error) {
 	var rows []Account
 	if err := s.db.WithContext(ctx).Where("account_id = ?", accountID).Order("created_at").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("cloud accounts: list: %w", err)
+	}
+	if err := s.attachPlacements(ctx, rows); err != nil {
+		return nil, fmt.Errorf("cloud accounts: list placements: %w", err)
 	}
 	return rows, nil
 }
@@ -603,6 +643,12 @@ func (s *Store) UpdateLaunchDefaults(ctx context.Context, id string, req UpdateL
 	if record.Type != TypeAWS || record.Mode != ModeReadWrite {
 		return nil, fmt.Errorf("%w: launch defaults only apply to a read-write AWS connection", ErrInvalid)
 	}
+	// ADR-0072: this endpoint manages a connection's only placement.
+	if count, err := s.countPlacements(ctx, record.ID); err != nil {
+		return nil, fmt.Errorf("cloud accounts: count placements: %w", err)
+	} else if count > 1 {
+		return nil, fmt.Errorf("%w: this connection has %d placements -- change them under placements instead", ErrInvalid, count)
+	}
 	update := Account{
 		LaunchRegion:                   req.Region,
 		LaunchClusterARN:               req.ClusterARN,
@@ -631,8 +677,11 @@ func (s *Store) UpdateLaunchDefaults(ctx context.Context, id string, req UpdateL
 	record.LaunchSubnetID, record.LaunchSecurityGroupIDs = update.LaunchSubnetID, update.LaunchSecurityGroupIDs
 	record.LaunchPullCredentialsSecretARN = update.LaunchPullCredentialsSecretARN
 	record.LaunchComputeType, record.LaunchEc2CapacityProvider = update.LaunchComputeType, update.LaunchEc2CapacityProvider
+	if err := s.replaceSolePlacement(ctx, &record, req); err != nil {
+		return nil, fmt.Errorf("cloud accounts: update placement: %w", err)
+	}
 	record.LaunchLocation = s.resolveLaunchLocation(ctx, &record)
-	return &record, nil
+	return s.withPlacements(ctx, &record)
 }
 
 // resolveLaunchLocation looks up where record's launch subnet is and
@@ -665,6 +714,14 @@ func (s *Store) resolveLaunchLocation(ctx context.Context, record *Account) stri
 		Update("launch_location", location).Error; err != nil {
 		log.WithContext(ctx).Warnf("karst: connection %s: cannot record its launch location: %v", record.ID, err)
 		return ""
+	}
+	// Key the unkeyed placement the legacy endpoint or the migration made
+	// for this same subnet (ADR-0072). Fails only if the connection already
+	// has a placement at that location, which then keeps serving it.
+	if err := s.db.WithContext(ctx).Model(&Placement{}).
+		Where("connection_id = ? AND location = '' AND subnet_id = ?", record.ID, record.LaunchSubnetID).
+		Update("location", location).Error; err != nil {
+		log.WithContext(ctx).Warnf("karst: connection %s: cannot key its placement as %s: %v", record.ID, location, err)
 	}
 	return location
 }
@@ -808,6 +865,15 @@ func (s *Store) get(ctx context.Context, id string) (*Account, error) {
 	}
 	record.Secret = decrypted
 	return &record, nil
+}
+
+// withPlacements fills record.Placements.
+func (s *Store) withPlacements(ctx context.Context, record *Account) (*Account, error) {
+	rows := []Account{*record}
+	if err := s.attachPlacements(ctx, rows); err != nil {
+		return nil, fmt.Errorf("cloud accounts: list placements: %w", err)
+	}
+	return &rows[0], nil
 }
 
 // recordDiscoveryResult updates a row's Status/LastValidatedAt/LastError

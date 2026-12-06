@@ -300,11 +300,11 @@ func (s *Store) Create(ctx context.Context, draft Allocation) (*Allocation, erro
 		if !connection.Type.SupportsActuation() {
 			return fmt.Errorf("%w: connection type %q does not support aven allocation yet", ErrInvalid, connection.Type)
 		}
-		if err := connection.CheckPlacement(allocation.Location, true); err != nil {
-			return fmt.Errorf("%w: %s", ErrInvalid, strings.TrimPrefix(err.Error(), infraconnections.ErrInvalid.Error()+": "))
-		}
 		if err := estavellealloc.RequireAuthorizedLocation(tx, account, connection, allocation.Location); err != nil {
 			return fmt.Errorf("%w: %s", ErrInvalid, strings.TrimPrefix(err.Error(), estavellealloc.ErrInvalid.Error()+": "))
+		}
+		if err := infraconnections.CheckPlacement(tx, connection, allocation.Location, true); err != nil {
+			return fmt.Errorf("%w: %s", ErrInvalid, strings.TrimPrefix(err.Error(), infraconnections.ErrInvalid.Error()+": "))
 		}
 		var nonTerminal int64
 		if err := tx.Model(&Allocation{}).Where("account_id = ? AND state != ?", account, StateDeprovisioned).Count(&nonTerminal).Error; err != nil {
@@ -499,6 +499,16 @@ func (s *Store) HasNonTerminalAllocations(ctx context.Context, accountID, infraC
 	var count int64
 	err := s.db.WithContext(ctx).Model(&Allocation{}).
 		Where("account_id = ? AND infra_connection_id = ? AND state != ?", accountID, infraConnectionID, StateDeprovisioned).
+		Count(&count).Error
+	return count > 0, err
+}
+
+// HasNonTerminalAllocationsAt is HasNonTerminalAllocations for one
+// location of the connection: infraconnections.PlacementReferenceChecker.
+func (s *Store) HasNonTerminalAllocationsAt(ctx context.Context, accountID, infraConnectionID, location string) (bool, error) {
+	var count int64
+	err := s.db.WithContext(ctx).Model(&Allocation{}).
+		Where("account_id = ? AND infra_connection_id = ? AND location = ? AND state != ?", accountID, infraConnectionID, location, StateDeprovisioned).
 		Count(&count).Error
 	return count > 0, err
 }

@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import { Dialog, EmptyState, Observed } from "@karst-net/ui";
-import type { InfrastructureConnection } from "@karst-net/api-client";
+import type { InfrastructureConnectionPlacement, InfrastructureConnection } from "@karst-net/api-client";
 import { api } from "../api";
 import { Failure, Notice, Rows, useMutation, useResource } from "../common";
 import { TutorialHint } from "../tutorial";
@@ -24,16 +24,18 @@ type LaunchDefaultsDraft = {
   logGroup: string; subnetId: string; securityGroupIds: string; pullCredentialsSecretArn: string;
   computeType: "fargate" | "ec2"; ec2CapacityProvider: string;
 };
-function blankLaunchDefaultsDraft(connection: InfrastructureConnection): LaunchDefaultsDraft {
+/** A placement's fields as a draft (ADR-0072): blank to add one, or an
+ *  existing placement's to replace it. */
+function blankLaunchDefaultsDraft(placement?: InfrastructureConnectionPlacement): LaunchDefaultsDraft {
   return {
-    region: connection.launch_region ?? "", clusterArn: connection.launch_cluster_arn ?? "",
-    executionRoleArn: connection.launch_execution_role_arn ?? "", cpu: connection.launch_cpu ?? "",
-    memory: connection.launch_memory ?? "", logGroup: connection.launch_log_group ?? "",
-    subnetId: connection.launch_subnet_id ?? "",
-    securityGroupIds: (connection.launch_security_group_ids ?? []).join(", "),
-    pullCredentialsSecretArn: connection.launch_pull_credentials_secret_arn ?? "",
-    computeType: connection.launch_compute_type ?? "fargate",
-    ec2CapacityProvider: connection.launch_ec2_capacity_provider ?? "",
+    region: placement?.region ?? "", clusterArn: placement?.cluster_arn ?? "",
+    executionRoleArn: placement?.execution_role_arn ?? "", cpu: placement?.cpu ?? "256",
+    memory: placement?.memory ?? "512", logGroup: placement?.log_group ?? "",
+    subnetId: placement?.subnet_id ?? "",
+    securityGroupIds: (placement?.security_group_ids ?? []).join(", "),
+    pullCredentialsSecretArn: placement?.pull_credentials_secret_arn ?? "",
+    computeType: placement?.compute_type ?? "ec2",
+    ec2CapacityProvider: placement?.ec2_capacity_provider ?? "",
   };
 }
 
@@ -166,9 +168,19 @@ export function InfrastructureConnections() {
       compute_type: launchDefaultsDraft.computeType,
       ec2_capacity_provider: launchDefaultsDraft.ec2CapacityProvider.trim(),
     };
-    if (await run(() => api.updateInfrastructureConnectionLaunchDefaults(launchDefaultsFor.id, defaults), `Launch defaults for ${launchDefaultsFor.label || launchDefaultsFor.type} were saved.`)) {
-      setLaunchDefaultsFor(undefined);
+    if (await run(() => api.putInfrastructureConnectionPlacement(launchDefaultsFor.id, defaults), `The placement for ${launchDefaultsFor.label || launchDefaultsFor.type} was saved.`)) {
+      setLaunchDefaultsDraft(undefined);
     }
+  };
+
+  // The dialog reads placements from the reloaded list, so a save or a
+  // removal shows at once.
+  const placementsConnection = (infraConnections.value ?? []).find((c) => c.id === launchDefaultsFor?.id) ?? launchDefaultsFor;
+  const removePlacement = (placement: InfrastructureConnectionPlacement) => {
+    if (!launchDefaultsFor) return;
+    const where = placement.location || "the unresolved placement";
+    if (!confirm(`Remove the ${where} placement? Allocations can no longer be requested there. Refused while one still runs there.`)) return;
+    void run(() => api.deleteInfrastructureConnectionPlacement(launchDefaultsFor.id, placement.location), `The ${where} placement was removed.`);
   };
 
   const saveNomadLaunchDefaults = async () => {
@@ -209,7 +221,7 @@ export function InfrastructureConnections() {
             <td><Observed at={connection.created_at} /></td>
             <td>
               {connection.type === "aws" && connection.mode === "read_write" &&
-                <button onClick={() => { setLaunchDefaultsFor(connection); setLaunchDefaultsDraft(blankLaunchDefaultsDraft(connection)); }}>Launch defaults</button>}
+                <button onClick={() => { setLaunchDefaultsFor(connection); setLaunchDefaultsDraft((connection.placements ?? []).length === 0 ? blankLaunchDefaultsDraft() : undefined); }}>Placements ({(connection.placements ?? []).length})</button>}
               {connection.type === "nomad" && connection.mode === "read_write" &&
                 <button onClick={() => { setNomadLaunchDefaultsFor(connection); setNomadLaunchDefaultsDraft(blankNomadLaunchDefaultsDraft(connection)); }}>Launch defaults</button>}
               {connection.type === "kubernetes" && connection.mode === "read_write" &&
@@ -289,8 +301,20 @@ export function InfrastructureConnections() {
       </form>
     </Dialog>
 
-    <Dialog open={Boolean(launchDefaultsFor)} title="Launch defaults" onClose={() => setLaunchDefaultsFor(undefined)}>
-      <p>The AWS shape an estavelle allocated against {launchDefaultsFor?.label || launchDefaultsFor?.type} on the Estavelle allocations page actually launches as — set once here, not on the allocation itself.</p>
+    <Dialog open={Boolean(launchDefaultsFor)} title="Placements" onClose={() => setLaunchDefaultsFor(undefined)}>
+      <p>The locations {launchDefaultsFor?.label || launchDefaultsFor?.type} launches estavelles and avens in: one per launch-defaults stack (<code>estavelle-launch-defaults.yaml</code>), keyed by the location of its subnet. Allocations can only be requested where there is a placement, and avens only on EC2.</p>
+      {(placementsConnection?.placements ?? []).length > 0 && <table>
+        <thead><tr><th>Location</th><th>Compute</th><th>Subnet</th><th>Avens</th><th /></tr></thead>
+        <tbody>{(placementsConnection?.placements ?? []).map((placement) => <tr key={placement.location || "unresolved"}>
+          <td>{placement.location ? <code>{placement.location}</code> : <span className="lede">Not resolved yet (serves any location)</span>}</td>
+          <td>{placement.compute_type === "ec2" ? "EC2" : "Fargate"}</td>
+          <td><code>{placement.subnet_id}</code></td>
+          <td>{placement.aven_capable ? "Yes" : "No (Fargate)"}</td>
+          <td><button onClick={() => setLaunchDefaultsDraft(blankLaunchDefaultsDraft(placement))}>Edit</button>{" "}<button className="danger" onClick={() => removePlacement(placement)}>Remove</button></td>
+        </tr>)}</tbody>
+      </table>}
+      {!launchDefaultsDraft && <div className="actions"><button type="button" onClick={() => setLaunchDefaultsFor(undefined)}>Close</button><button className="primary" onClick={() => setLaunchDefaultsDraft(blankLaunchDefaultsDraft())}>Add placement</button></div>}
+      {launchDefaultsDraft && <p className="lede">Paste the stack's outputs. The location comes from the subnet; saving a subnet in a location that already has a placement replaces it.</p>}
       {launchDefaultsDraft && <form onSubmit={(event) => { event.preventDefault(); void saveLaunchDefaults(); }}>
         <label>Region<input aria-label="Launch region" placeholder="us-east-1" required value={launchDefaultsDraft.region} onChange={(event) => setLaunchDefaultsDraft((current) => current && { ...current, region: event.target.value })} /></label>
         <label>Cluster ARN<input aria-label="Launch cluster ARN" placeholder="arn:aws:ecs:us-east-1:111111111111:cluster/karst-estavelle-launch-defaults-cluster" required value={launchDefaultsDraft.clusterArn} onChange={(event) => setLaunchDefaultsDraft((current) => current && { ...current, clusterArn: event.target.value })} /></label>
@@ -302,12 +326,12 @@ export function InfrastructureConnections() {
         <label>Security group IDs<textarea aria-label="Launch security group IDs" rows={3} placeholder={"sg-0123456789abcdef0\nsg-0123456789abcdef1"} required value={launchDefaultsDraft.securityGroupIds} onChange={(event) => setLaunchDefaultsDraft((current) => current && { ...current, securityGroupIds: event.target.value })} /></label>
         <label>Pull credentials secret ARN (optional)<input aria-label="Launch pull credentials secret ARN" placeholder="arn:aws:secretsmanager:us-east-1:111111111111:secret:karst-estavelle-ghcr-pull" value={launchDefaultsDraft.pullCredentialsSecretArn} onChange={(event) => setLaunchDefaultsDraft((current) => current && { ...current, pullCredentialsSecretArn: event.target.value })} /></label>
         <label>Compute type<select aria-label="Launch compute type" value={launchDefaultsDraft.computeType} onChange={(event) => setLaunchDefaultsDraft((current) => current && { ...current, computeType: event.target.value as "fargate" | "ec2" })}>
-          <option value="fargate">Fargate (normal AZ/region)</option>
-          <option value="ec2">EC2 (Local Zone -- Fargate is not supported there)</option>
+          <option value="ec2">EC2 (runs avens and estavelles; required in a Local Zone)</option>
+          <option value="fargate">Fargate (estavelles only, regular zones only)</option>
         </select></label>
         <label>EC2 capacity provider (required if compute type is EC2)<input aria-label="Launch EC2 capacity provider" placeholder="karst-estavelle-launch-defaults-asg" value={launchDefaultsDraft.ec2CapacityProvider} onChange={(event) => setLaunchDefaultsDraft((current) => current && { ...current, ec2CapacityProvider: event.target.value })} /></label>
         <p className="lede">One per line or comma-separated.</p>
-        <div className="actions"><button type="button" onClick={() => setLaunchDefaultsFor(undefined)}>Cancel</button><button className="primary" type="submit">Save launch defaults</button></div>
+        <div className="actions"><button type="button" onClick={() => (placementsConnection?.placements ?? []).length > 0 ? setLaunchDefaultsDraft(undefined) : setLaunchDefaultsFor(undefined)}>Cancel</button><button className="primary" type="submit">Save placement</button></div>
       </form>}
     </Dialog>
 

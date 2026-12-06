@@ -7,6 +7,7 @@ import type { AvenAllocation, DiscoveredResource } from "@karst-net/api-client";
 import { api } from "../api";
 import { Failure, Notice, Rows, useMutation, usePolledResource, useResource } from "../common";
 import { avenAllocationStatus, avenCapabilities, parseSubnets } from "../aven-allocation-status";
+import { placementAllows, placementSummary } from "../placements";
 import { recentKarstReleases } from "../karst-releases";
 import { GroupPicker } from "./access";
 
@@ -87,8 +88,8 @@ function ProvisionAven({ onClose, onProvisioned }: { onClose: () => void; onProv
   const connection = connections.find(c => c.id === connectionId);
   const authorized = new Set((authorizedLocations.value ?? []).map(l => `${l.lat},${l.lon}`));
   const locations = (resources.value ?? []).filter(r => {
-    // A connection launches only where its launch subnet is (issue #607).
-    if (connection?.launch_location && r.code !== connection.launch_location) return false;
+    // Only where the connection has an EC2 placement (ADR-0072).
+    if (!placementAllows(connection, r.code, true)) return false;
     const lat = r.lat ?? connection?.lat; const lon = r.lon ?? connection?.lon;
     return lat !== undefined && lon !== undefined && authorized.has(`${lat},${lon}`);
   });
@@ -115,9 +116,9 @@ function ProvisionAven({ onClose, onProvisioned }: { onClose: () => void; onProv
       <p className="lede">Clients see it as the route <code>aven-{(name.trim() || "name").toLowerCase().replaceAll(" ", "-")}</code> when choosing an exit.</p>
       <label>Infrastructure connection<select aria-label="Infrastructure connection" required value={connectionId} onChange={event => { setConnectionId(event.target.value); setLocation(""); }}>
         <option value="">Choose one…</option>
-        {connections.map(c => <option key={c.id} value={c.id}>{c.label || c.type} ({c.type.toUpperCase()}{c.launch_location ? `, ${c.launch_location}` : ""}{c.aven_capable === false ? ", Fargate: no avens" : ""})</option>)}
+        {connections.map(c => <option key={c.id} value={c.id}>{c.label || c.type} ({c.type.toUpperCase()}{placementSummary(c, true)})</option>)}
       </select></label>
-      {connection?.type === "aws" && connection.aven_capable === false && <p role="status">This AWS connection launches on Fargate, which cannot run an aven (no NET_ADMIN or TUN device). Redeploy its launch defaults with ComputeType=ec2 and set compute type and EC2 capacity provider in Settings first.</p>}
+      {connection?.type === "aws" && connection.aven_capable === false && <p role="status">This AWS connection has no EC2 placement, and Fargate cannot run an aven (no NET_ADMIN or TUN device). Deploy a launch-defaults stack with ComputeType=ec2 and add it under Placements in Settings first.</p>}
       {connection?.type === "nomad" && !connection.launch_nomad_aven_job_id && <p role="status">This Nomad connection has no aven job. Register a parameterized karstd job and set it as the aven job ID in Settings first.</p>}
       {connectionId && (resources.loading || authorizedLocations.loading
         ? <p>Loading locations…</p>
@@ -126,9 +127,7 @@ function ProvisionAven({ onClose, onProvisioned }: { onClose: () => void; onProv
             <option value="">Choose one…</option>
             {locations.map(r => <option key={r.code} value={r.code}>{r.name ? `${r.name} (${r.code})` : r.code}</option>)}
           </select></label>
-          {locations.length === 0 && <p className="lede">{connection?.launch_location
-            ? <>This connection launches only in <code>{connection.launch_location}</code>, which is not authorized yet — add it on the Authorized locations page first.</>
-            : "None of this connection's locations are authorized yet — add one on the Authorized locations page first."}</p>}</>)}
+          {locations.length === 0 && <p className="lede">None of this connection's EC2 placement locations are authorized yet — add one on the Authorized locations page, or add a placement under Settings.</p>}</>)}
       <fieldset><legend>Offers</legend>
         <label><input type="checkbox" checked={exitV4} onChange={event => setExitV4(event.target.checked)} />IPv4 internet exit (0.0.0.0/0)</label>
         <label><input type="checkbox" checked={exitV6} onChange={event => setExitV6(event.target.checked)} />IPv6 internet exit (::/0)</label>

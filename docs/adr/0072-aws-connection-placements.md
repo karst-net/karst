@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # ADR-0072: AWS connection placements — one connection, many locations
 
-- **Status:** Proposed
+- **Status:** Accepted (implementation notes below)
 - **Date:** 2026-12-06
 - **Deciders:** Project owner (issue #607)
 - **Related:** [#607](https://github.com/karst-net/karst/issues/607), [#606](https://github.com/karst-net/karst/issues/606), ADR-0045, ADR-0063, ADR-0067, ADR-0071
@@ -181,3 +181,31 @@ placement to EC2.
 - We support AWS Organizations, and allocation should cross accounts with
   an assumed role instead of a user's access key. Placements would then
   carry a role ARN.
+
+---
+
+## Implementation notes
+
+The implementation differs from the proposal in four places, each to keep
+something that already works.
+
+- **No separate `karst-placement.yaml`.** The placement stack is
+  `estavelle-launch-defaults.yaml` with the new `AllocatorUserMode=none`.
+  Existing stacks, whose default is `create`, keep their own allocator user
+  unchanged. A second copy of a 550-line template would only drift.
+- **ECS services are scoped by `karst:pool`, not by a `karst:placement`
+  cluster tag.** `ecs:CreateService` accepts no condition on the cluster's
+  tags. Every service the server creates already carries `karst:pool`
+  (since `9296d23c`), so the stack and secret rule applies to services too:
+  create only with the tag, update or delete only when it is present.
+  `ecs:TagResource` is allowed only with `ecs:CreateAction` set to
+  `CreateService` or `RegisterTaskDefinition`, which closes the "tag a
+  foreign service, then delete it" path the Negative section names. The IAM
+  policy simulator confirms each of these rules.
+- **`iam:PassRole` is scoped by role name, not path.** Placement stacks name
+  their execution role `karst-estavelle-execution-<stack>`. Moving existing
+  roles under `/karst/` would replace them under running services.
+- **No "add from stack name" in the console yet.** Placements are added by
+  pasting the stack's outputs, as launch defaults were. The template now
+  also outputs `Region` and `ComputeType`.
+

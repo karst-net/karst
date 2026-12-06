@@ -412,11 +412,11 @@ func (s *Store) Create(ctx context.Context, draft Allocation) (*Allocation, erro
 		if !connection.Type.SupportsActuation() {
 			return fmt.Errorf("%w: connection type %q does not support estavelle allocation yet", ErrInvalid, connection.Type)
 		}
-		if err := connection.CheckPlacement(allocation.Location, false); err != nil {
-			return fmt.Errorf("%w: %s", ErrInvalid, strings.TrimPrefix(err.Error(), infraconnections.ErrInvalid.Error()+": "))
-		}
 		if err := requireAuthorizedLocation(tx, account, connection, allocation.Location); err != nil {
 			return err
+		}
+		if err := infraconnections.CheckPlacement(tx, connection, allocation.Location, false); err != nil {
+			return fmt.Errorf("%w: %s", ErrInvalid, strings.TrimPrefix(err.Error(), infraconnections.ErrInvalid.Error()+": "))
 		}
 		// ADR-0045 §6 bullet 4, applied to this actuator by its
 		// 2026-11-04 addendum: each non-terminal allocation is one real,
@@ -1037,6 +1037,16 @@ func (s *Store) HasNonTerminalAllocations(ctx context.Context, accountID, infraC
 	var count int64
 	err := s.db.WithContext(ctx).Model(&Allocation{}).
 		Where("account_id = ? AND infra_connection_id = ? AND state != ?", accountID, infraConnectionID, StateDeprovisioned).
+		Count(&count).Error
+	return count > 0, err
+}
+
+// HasNonTerminalAllocationsAt is HasNonTerminalAllocations for one
+// location of the connection: infraconnections.PlacementReferenceChecker.
+func (s *Store) HasNonTerminalAllocationsAt(ctx context.Context, accountID, infraConnectionID, location string) (bool, error) {
+	var count int64
+	err := s.db.WithContext(ctx).Model(&Allocation{}).
+		Where("account_id = ? AND infra_connection_id = ? AND location = ? AND state != ?", accountID, infraConnectionID, location, StateDeprovisioned).
 		Count(&count).Error
 	return count > 0, err
 }

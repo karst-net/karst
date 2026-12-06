@@ -314,6 +314,11 @@ type infraConnectionReadWriter interface {
 	// analog (ADR-0067): the Pod shape (image/cpu/memory/service account)
 	// a named relay allocation against a Kubernetes connection actuates.
 	UpdateKubernetesLaunchDefaults(ctx context.Context, id string, req infraconnections.UpdateKubernetesLaunchDefaultsRequest) (*infraconnections.Account, error)
+	// ListPlacements, PutPlacement and DeletePlacement manage an AWS
+	// connection's placements (ADR-0072).
+	ListPlacements(ctx context.Context, connectionID string) ([]infraconnections.Placement, error)
+	PutPlacement(ctx context.Context, connectionID string, req infraconnections.UpdateLaunchDefaultsRequest) (*infraconnections.Placement, error)
+	DeletePlacement(ctx context.Context, connectionID, location string) error
 }
 
 // tenancyReader is ADR-0037's read side: which other accounts the
@@ -715,6 +720,9 @@ func RegisterEndpoints(nodes nodeReader, peers peerReader, peerWriter peerWriter
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/launch-defaults", h.infraConnectionUpdateLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/nomad-launch-defaults", h.infraConnectionUpdateNomadLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/kubernetes-launch-defaults", h.infraConnectionUpdateKubernetesLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
+	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/placements", h.infraConnectionListPlacements).Methods(http.MethodGet, http.MethodOptions)
+	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/placements", h.infraConnectionPutPlacement).Methods(http.MethodPost)
+	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/placements/{location}", h.infraConnectionDeletePlacement).Methods(http.MethodDelete, http.MethodOptions)
 	karstRouter.HandleFunc("/regions", h.regionsList).Methods(http.MethodGet, http.MethodOptions)
 	karstRouter.HandleFunc("/regions", h.regionsCreate).Methods(http.MethodPost, http.MethodOptions)
 	karstRouter.HandleFunc("/regions/{provider}/{region}", h.regionsDelete).Methods(http.MethodDelete, http.MethodOptions)
@@ -3505,6 +3513,83 @@ func (h *handler) infraConnectionUpdateLaunchDefaults(w http.ResponseWriter, r *
 		return
 	}
 	util.WriteJSONObject(r.Context(), w, connection.ToResponse())
+}
+
+// placementsPreamble is the shared gate for the placement endpoints
+// (ADR-0072): read for anyone signed in, changes for the same admin role
+// as launch defaults, since a placement decides where billable instances
+// run.
+func (h *handler) placementsPreamble(w http.ResponseWriter, r *http.Request, write bool) bool {
+	if _, err := nbcontext.GetUserAuthFromContext(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return false
+	}
+	if h.infraConnections == nil {
+		util.WriteError(r.Context(), status.Errorf(status.PreconditionFailed, "infrastructure connections are not configured"), w)
+		return false
+	}
+	if write {
+		if err := requireInfraConnectionAdminRole(r.Context()); err != nil {
+			util.WriteError(r.Context(), err, w)
+			return false
+		}
+	}
+	return true
+}
+
+func writePlacementError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, infraconnections.ErrNotFound) {
+		util.WriteError(r.Context(), status.Errorf(status.NotFound, "infrastructure connection or placement not found"), w)
+		return
+	}
+	util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "%s", err), w)
+}
+
+func (h *handler) infraConnectionListPlacements(w http.ResponseWriter, r *http.Request) {
+	if !h.placementsPreamble(w, r, false) {
+		return
+	}
+	placements, err := h.infraConnections.ListPlacements(r.Context(), mux.Vars(r)["connectionId"])
+	if err != nil {
+		writePlacementError(w, r, err)
+		return
+	}
+	resp := make([]infraconnections.PlacementResponse, 0, len(placements))
+	for _, p := range placements {
+		resp = append(resp, p.ToResponse())
+	}
+	util.WriteJSONObject(r.Context(), w, resp)
+}
+
+// infraConnectionPutPlacement adds a placement, or replaces the one at the
+// location its subnet is in -- the location is derived, so POST to the
+// collection rather than PUT to a path the caller cannot know yet.
+func (h *handler) infraConnectionPutPlacement(w http.ResponseWriter, r *http.Request) {
+	if !h.placementsPreamble(w, r, true) {
+		return
+	}
+	var req infraconnections.UpdateLaunchDefaultsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		util.WriteErrorResponse("couldn't parse JSON request", http.StatusBadRequest, w)
+		return
+	}
+	placement, err := h.infraConnections.PutPlacement(r.Context(), mux.Vars(r)["connectionId"], req)
+	if err != nil {
+		writePlacementError(w, r, err)
+		return
+	}
+	util.WriteJSONObject(r.Context(), w, placement.ToResponse())
+}
+
+func (h *handler) infraConnectionDeletePlacement(w http.ResponseWriter, r *http.Request) {
+	if !h.placementsPreamble(w, r, true) {
+		return
+	}
+	if err := h.infraConnections.DeletePlacement(r.Context(), mux.Vars(r)["connectionId"], mux.Vars(r)["location"]); err != nil {
+		writePlacementError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // infraConnectionUpdateNomadLaunchDefaults is

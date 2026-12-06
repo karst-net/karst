@@ -1197,9 +1197,39 @@ export type InfrastructureConnection = {
      */
     supports_allocation: boolean;
     /**
-     * GitHub issue #607. False for an AWS connection whose launch defaults use Fargate, which cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820) -- the Allocate-an-aven connection picker should flag or hide those. Aven requests against them are refused.
+     * ADR-0072. False for an AWS connection none of whose placements runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820). Aven requests are refused unless the placement at their location is EC2.
      */
     aven_capable?: boolean;
+    /**
+     * ADR-0072. The locations an AWS connection launches in.
+     */
+    placements?: Array<InfrastructureConnectionPlacement>;
+};
+
+/**
+ * ADR-0072. One location an AWS connection launches in -- a launch-defaults stack's outputs, keyed by where its subnet is.
+ */
+export type InfrastructureConnectionPlacement = {
+    /**
+     * Region (us-west-2) or Local Zone group (us-west-2-den-1), derived from the subnet. Empty for a placement whose subnet has not been looked up yet; it serves any location until then.
+     */
+    location: string;
+    region: string;
+    cluster_arn: string;
+    execution_role_arn: string;
+    cpu: string;
+    memory: string;
+    log_group: string;
+    subnet_id: string;
+    security_group_ids: Array<string>;
+    pull_credentials_secret_arn?: string;
+    compute_type: 'fargate' | 'ec2';
+    ec2_capacity_provider?: string;
+    /**
+     * True for ec2 with a capacity provider. Fargate cannot run an aven.
+     */
+    aven_capable: boolean;
+    created_at: string;
 };
 
 /**
@@ -1612,9 +1642,13 @@ export type InfrastructureConnectionWritable = {
      */
     supports_allocation: boolean;
     /**
-     * GitHub issue #607. False for an AWS connection whose launch defaults use Fargate, which cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820) -- the Allocate-an-aven connection picker should flag or hide those. Aven requests against them are refused.
+     * ADR-0072. False for an AWS connection none of whose placements runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820). Aven requests are refused unless the placement at their location is EC2.
      */
     aven_capable?: boolean;
+    /**
+     * ADR-0072. The locations an AWS connection launches in.
+     */
+    placements?: Array<InfrastructureConnectionPlacement>;
 };
 
 export type LocationWritable = LocationCreate;
@@ -5148,6 +5182,103 @@ export type UpdateInfrastructureConnectionLaunchDefaultsResponses = {
 };
 
 export type UpdateInfrastructureConnectionLaunchDefaultsResponse = UpdateInfrastructureConnectionLaunchDefaultsResponses[keyof UpdateInfrastructureConnectionLaunchDefaultsResponses];
+
+export type ListInfrastructureConnectionPlacementsData = {
+    body?: never;
+    path: {
+        connectionId: string;
+    };
+    query?: never;
+    url: '/infrastructure-connections/{connectionId}/placements';
+};
+
+export type ListInfrastructureConnectionPlacementsErrors = {
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type ListInfrastructureConnectionPlacementsError = ListInfrastructureConnectionPlacementsErrors[keyof ListInfrastructureConnectionPlacementsErrors];
+
+export type ListInfrastructureConnectionPlacementsResponses = {
+    /**
+     * Placements
+     */
+    200: Array<InfrastructureConnectionPlacement>;
+};
+
+export type ListInfrastructureConnectionPlacementsResponse = ListInfrastructureConnectionPlacementsResponses[keyof ListInfrastructureConnectionPlacementsResponses];
+
+export type PutInfrastructureConnectionPlacementData = {
+    body: InfrastructureConnectionLaunchDefaults;
+    path: {
+        connectionId: string;
+    };
+    query?: never;
+    url: '/infrastructure-connections/{connectionId}/placements';
+};
+
+export type PutInfrastructureConnectionPlacementErrors = {
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type PutInfrastructureConnectionPlacementError = PutInfrastructureConnectionPlacementErrors[keyof PutInfrastructureConnectionPlacementErrors];
+
+export type PutInfrastructureConnectionPlacementResponses = {
+    /**
+     * The saved placement
+     */
+    200: InfrastructureConnectionPlacement;
+};
+
+export type PutInfrastructureConnectionPlacementResponse = PutInfrastructureConnectionPlacementResponses[keyof PutInfrastructureConnectionPlacementResponses];
+
+export type DeleteInfrastructureConnectionPlacementData = {
+    body?: never;
+    path: {
+        connectionId: string;
+        /**
+         * The placement's location, or "unresolved" for a placement whose subnet has not been looked up yet.
+         */
+        location: string;
+    };
+    query?: never;
+    url: '/infrastructure-connections/{connectionId}/placements/{location}';
+};
+
+export type DeleteInfrastructureConnectionPlacementErrors = {
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type DeleteInfrastructureConnectionPlacementError = DeleteInfrastructureConnectionPlacementErrors[keyof DeleteInfrastructureConnectionPlacementErrors];
+
+export type DeleteInfrastructureConnectionPlacementResponses = {
+    /**
+     * Removed
+     */
+    204: void;
+};
+
+export type DeleteInfrastructureConnectionPlacementResponse = DeleteInfrastructureConnectionPlacementResponses[keyof DeleteInfrastructureConnectionPlacementResponses];
 
 export type UpdateInfrastructureConnectionNomadLaunchDefaultsData = {
     body: InfrastructureConnectionNomadLaunchDefaults;

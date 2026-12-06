@@ -24,6 +24,11 @@
 # tag, never an AMI id, and there is no operator-run AMI-build pipeline to
 # maintain for this at all.
 #
+# ADR-0072: with AllocatorUserMode=none this stack is one *placement* of a
+# connection whose allocator user comes from karst-allocator.yaml (one per
+# AWS account); add it to the connection in the console with its stack
+# name. Deploy one per location. Leave AllocatorUser at its default,
+# create, for a stack that is the whole of its connection, as before.
 # Deploy:
 #   aws cloudformation deploy \
 #     --stack-name karst-estavelle-launch-defaults \
@@ -146,8 +151,20 @@ Parameters:
       Scaling Group of ECS-optimized EC2 instances as a second capacity
       provider on the same cluster.
 
+  AllocatorUserMode:
+    Type: String
+    Default: create
+    AllowedValues: [create, none]
+    Description: >
+      create (the default) gives this stack its own allocator IAM user, as
+      before ADR-0072. none makes it a placement stack only: the
+      connection's allocator user comes from karst-allocator.yaml, deployed
+      once per AWS account, and one connection can then use many of these
+      stacks, one per location.
+
 Conditions:
   UseEc2Capacity: !Equals [!Ref ComputeType, ec2]
+  CreateAllocator: !Equals [!Ref AllocatorUserMode, create]
 
 Resources:
   EstavelleVpc:
@@ -405,6 +422,7 @@ Resources:
 
   AllocatorUser:
     Type: AWS::IAM::User
+    Condition: CreateAllocator
     Properties:
       UserName: !Sub "karst-estavelle-allocator-${AWS::StackName}"
 
@@ -415,6 +433,7 @@ Resources:
   # ("karst-estavelle-<allocation id>").
   AllocatorPolicy:
     Type: AWS::IAM::Policy
+    Condition: CreateAllocator
     Properties:
       PolicyName: karst-estavelle-allocate
       Users:
@@ -573,6 +592,7 @@ Outputs:
       console.
     Value: !Ref EstavellePullCredentialsSecret
   AllocatorUserName:
+    Condition: CreateAllocator
     Description: >
       IAM user to mint an access key for (see this file's header comment --
       CloudFormation never sees or stores the key itself).
@@ -584,3 +604,9 @@ Outputs:
       defaults (InfrastructureConnectionLaunchDefaults.ec2_capacity_provider)
       alongside compute_type=ec2.
     Value: !If [UseEc2Capacity, !Ref EstavelleEc2CapacityProvider, ""]
+  Region:
+    Description: Placement -- the region the console calls AWS in for this placement.
+    Value: !Ref AWS::Region
+  ComputeType:
+    Description: Placement -- fargate or ec2, as deployed.
+    Value: !Ref ComputeType
