@@ -181,7 +181,7 @@ reading both recognizes the same numbers:
 | `karst_relay_dropped` | counter | Packets dropped by the bounded queue to the relay worker |
 | `karst_route_offers` | gauge | Route offers this node's netmap currently carries |
 | `karst_gateway_active` | gauge | Whether this node is currently forwarding as a subnet/exit gateway |
-| `karst_exit_route_active` | gauge | Whether an exit-route offer is currently selected and installed |
+| `karst_exit_route_active` | gauge | Whether an exit-route offer is currently selected, installed, and backed by an exit peer with an established session (so traffic can actually leave through it) |
 
 A node-exporter `textfile` collector or a cron job wrapping `karst metrics`
 is enough for most deployments — see `06-subnet-routers-and-exit-nodes.md`'s

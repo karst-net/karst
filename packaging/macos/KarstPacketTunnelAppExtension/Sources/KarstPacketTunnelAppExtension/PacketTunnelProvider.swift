@@ -258,10 +258,21 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return nil
         }
         var routes = status.peers.flatMap(\.allowedIps).filter { !isDefaultRoute($0) }
-        routes += (status.control?.routing.routes ?? [])
-            .filter { $0.kind == "exit" && $0.role == "recipient" && $0.active }
-            .map(\.prefix)
+        routes += selectedExitPrefixes(in: status)
         return (status.addresses.sorted() + ["|"] + routes.sorted()).joined(separator: ",")
+    }
+
+    /// The default prefixes of the selected exit, as in `KarstPacketTunnel`:
+    /// keyed on `selected_exit`, not a row's `active` (which also requires
+    /// the exit's peer to be up), so a selected exit fails closed while its
+    /// peer connects (GitHub issue #609).
+    private static func selectedExitPrefixes(in status: EngineStatus) -> [String] {
+        guard let routing = status.control?.routing, let selected = routing.selectedExit else {
+            return []
+        }
+        return routing.routes
+            .filter { $0.kind == "exit" && $0.role == "recipient" && $0.routeId == selected }
+            .map(\.prefix)
     }
 
     private static func startEngineOnLargeStack(configPath: String, socketPath: String, fd: Int32) throws -> EngineHandle {
@@ -365,9 +376,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 addRoute(allowed, toIPv4: &ipv4Routes, ipv6: &ipv6Routes)
             }
         }
-        for route in status.control?.routing.routes ?? []
-        where route.kind == "exit" && route.role == "recipient" && route.active {
-            addRoute(route.prefix, toIPv4: &ipv4Routes, ipv6: &ipv6Routes)
+        for prefix in selectedExitPrefixes(in: status) {
+            addRoute(prefix, toIPv4: &ipv4Routes, ipv6: &ipv6Routes)
         }
 
         let tunnelRemoteAddress = ipv4Addresses.first ?? ipv6Addresses.first ?? "127.0.0.1"

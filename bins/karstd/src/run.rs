@@ -1187,7 +1187,12 @@ fn run_engine(
                                 let exit_route_active = exit_policy_ctl
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .active();
+                                    .active()
+                                    && exit_peer_established(
+                                        &current,
+                                        selected.as_deref(),
+                                        engine_ctl,
+                                    );
                                 let gateway_active = gateway_ctl
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1242,7 +1247,12 @@ fn run_engine(
                                 let exit_route_active = exit_policy_ctl
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .active();
+                                    .active()
+                                    && exit_peer_established(
+                                        &current,
+                                        selected.as_deref(),
+                                        engine_ctl,
+                                    );
                                 let gateway_active = gateway_ctl
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1352,7 +1362,12 @@ fn run_engine(
                                 let exit_route_active = exit_policy_ctl
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .active();
+                                    .active()
+                                    && exit_peer_established(
+                                        &current,
+                                        selected.as_deref(),
+                                        engine_ctl,
+                                    );
                                 let gateway_active = gateway_ctl
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4647,8 +4662,45 @@ mod metrics_report_tests {
     }
 }
 
+/// Whether the selected exit offer's backing peer has a live session: some
+/// established peer carries the offer's own default prefix in its
+/// `allowed_ips`.
+///
+/// Part of what `exit_route_active` reports (GitHub issue #609). On Linux the
+/// policy manager only activates once this holds (`reconcile_exit`), so it
+/// adds nothing there. On macOS the policy manager only records the selection
+/// and the Network Extension provider owns the route, which it installs at
+/// selection so traffic fails closed while the peer connects. Without this,
+/// `exit_route_active` read `true` the moment an exit was chosen, while
+/// nothing could carry its traffic yet.
+fn exit_peer_established(config: &Config, selected_exit: Option<&str>, engine: &Engine) -> bool {
+    exit_peer_established_among(config, selected_exit, &engine.status())
+}
+
+/// [`exit_peer_established`] over an already-read peer list.
+fn exit_peer_established_among(
+    config: &Config,
+    selected_exit: Option<&str>,
+    peers: &[crate::engine::PeerStatus],
+) -> bool {
+    let Some(offer) = selected_exit.and_then(|selected| {
+        config.route_offers.iter().find(|offer| {
+            offer.route_id == selected
+                && offer.kind == crate::route_offer::Kind::Exit
+                && offer.role == crate::route_offer::Role::Recipient
+        })
+    }) else {
+        return false;
+    };
+    let prefix = offer.prefix.to_string();
+    peers
+        .iter()
+        .any(|peer| peer.established && peer.allowed_ips.contains(&prefix))
+}
+
 /// The selected exit route, but only if it is still a real `Exit`/`Recipient`
-/// offer in `config` *and* actually installed — the same three-way check
+/// offer in `config` *and* actually installed and carrying traffic
+/// (`exit_route_installed` includes [`exit_peer_established`]) — the same check
 /// `routing_report`'s `[routing]` section and `metrics_report`'s
 /// `karst_exit_route_active` gauge must agree on, so a stale selection
 /// left over from a netmap that no longer offers it does not read as active
@@ -6802,6 +6854,62 @@ mod route_tests {
             &[],
         )
         .expect("exit offer")
+    }
+
+    fn peer_status(established: bool, allowed_ips: &[&str]) -> crate::engine::PeerStatus {
+        crate::engine::PeerStatus {
+            name: "exit".to_owned(),
+            node_id: vec![1],
+            hint: String::new(),
+            endpoint: None,
+            established,
+            rekeying: false,
+            allowed_ips: allowed_ips.iter().map(|ip| (*ip).to_owned()).collect(),
+            psk_is_fallback: false,
+            suite: String::new(),
+            transport: crate::engine::Transport::Estavelle,
+            tx_bytes: 0,
+            rx_bytes: 0,
+        }
+    }
+
+    /// GitHub issue #609: a selected exit is not active until a peer that
+    /// carries its default prefix has a live session, so status never claims
+    /// an exit that nothing can carry traffic through yet.
+    #[test]
+    fn an_exit_counts_as_up_only_once_its_peer_is_established() {
+        let mut cfg = config(&["100.64.0.1/16"], &[&["0.0.0.0/0"]]);
+        cfg.route_offers.push(exit_offer("exit-eu"));
+        cfg.route_offers
+            .push(subnet_offer("office", "10.20.0.0/16"));
+        let connecting = [peer_status(false, &["100.64.0.2/32", "0.0.0.0/0"])];
+        let up = [peer_status(true, &["100.64.0.2/32", "0.0.0.0/0"])];
+        let up_without_default = [peer_status(true, &["100.64.0.2/32"])];
+
+        assert!(!super::exit_peer_established_among(
+            &cfg,
+            Some("exit-eu"),
+            &connecting
+        ));
+        assert!(super::exit_peer_established_among(
+            &cfg,
+            Some("exit-eu"),
+            &up
+        ));
+        assert!(
+            !super::exit_peer_established_among(&cfg, Some("exit-eu"), &up_without_default),
+            "an established peer that does not carry the exit's prefix is not its backing peer"
+        );
+        assert!(!super::exit_peer_established_among(&cfg, None, &up));
+        assert!(!super::exit_peer_established_among(
+            &cfg,
+            Some("not-offered"),
+            &up
+        ));
+        assert!(
+            !super::exit_peer_established_among(&cfg, Some("office"), &up),
+            "a subnet offer is not an exit"
+        );
     }
 
     #[test]

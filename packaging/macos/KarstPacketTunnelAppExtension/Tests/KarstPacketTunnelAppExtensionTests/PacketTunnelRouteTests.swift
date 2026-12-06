@@ -15,13 +15,14 @@ final class PacketTunnelRouteTests: XCTestCase {
     private func status(
         addresses: [String] = ["100.64.0.1/10"],
         allowedIPs: [[String]] = [],
-        routes: [[String: Any]] = []
+        routes: [[String: Any]] = [],
+        selectedExit: String? = nil
     ) throws -> String {
         let object: [String: Any] = [
             "addresses": addresses,
             "mtu": 1280,
             "peers": allowedIPs.map { ["allowed_ips": $0] },
-            "control": ["routing": ["routes": routes]],
+            "control": ["routing": ["routes": routes, "selected_exit": selectedExit ?? NSNull()] as [String: Any]],
         ]
         return String(data: try JSONSerialization.data(withJSONObject: object), encoding: .utf8)!
     }
@@ -38,16 +39,17 @@ final class PacketTunnelRouteTests: XCTestCase {
         }.sorted()
     }
 
-    func testPeerRoutesAndActiveRecipientExitRoutesBecomeTunnelRoutes() throws {
+    func testPeerRoutesAndTheSelectedRecipientExitBecomeTunnelRoutes() throws {
         let settings = try PacketTunnelProvider.networkSettings(fromStatusJSON: status(
             addresses: ["100.64.0.1/10", "fd00::1/64"],
             allowedIPs: [["100.64.0.0/10", "fd00::/64"]],
             routes: [
-                ["prefix": "0.0.0.0/0", "kind": "exit", "role": "recipient", "active": true],
-                ["prefix": "::/0", "kind": "exit", "role": "recipient", "active": true],
-                ["prefix": "198.51.100.0/24", "kind": "exit", "role": "gateway", "active": true],
-                ["prefix": "203.0.113.0/24", "kind": "exit", "role": "recipient", "active": false],
-            ]
+                ["route_id": "exit-1", "prefix": "0.0.0.0/0", "kind": "exit", "role": "recipient", "active": true],
+                ["route_id": "exit-1", "prefix": "::/0", "kind": "exit", "role": "recipient", "active": true],
+                ["route_id": "exit-1", "prefix": "198.51.100.0/24", "kind": "exit", "role": "gateway", "active": true],
+                ["route_id": "exit-2", "prefix": "203.0.113.0/24", "kind": "exit", "role": "recipient", "active": false],
+            ],
+            selectedExit: "exit-1"
         ))
 
         XCTAssertEqual(settings.tunnelRemoteAddress, "100.64.0.1")
@@ -86,21 +88,51 @@ final class PacketTunnelRouteTests: XCTestCase {
         )
     }
 
+    /// GitHub issue #609: a selected exit fails closed. Its default route is
+    /// in place from the moment it is selected, while its peer is still
+    /// connecting (`active == false` until the session is up), so traffic
+    /// waits for the exit instead of leaving through the Mac's own uplink.
+    func testASelectedExitCapturesTheDefaultRouteBeforeItsPeerConnects() throws {
+        let connecting = try status(
+            addresses: ["100.64.0.1/10"],
+            allowedIPs: [["100.64.0.2/32", "0.0.0.0/0"]],
+            routes: [["route_id": "exit-1", "prefix": "0.0.0.0/0", "kind": "exit", "role": "recipient", "active": false]],
+            selectedExit: "exit-1"
+        )
+        let settings = try PacketTunnelProvider.networkSettings(fromStatusJSON: connecting)
+        XCTAssertEqual(ipv4Routes(settings), ["0.0.0.0/0.0.0.0", "100.64.0.2/255.255.255.255"])
+    }
+
+    /// A selection whose offer is no longer in the netmap captures nothing.
+    func testASelectedExitThatIsNoLongerOfferedDoesNotCaptureTheDefaultRoute() throws {
+        let vanished = try status(
+            addresses: ["100.64.0.1/10"],
+            allowedIPs: [["100.64.0.2/32"]],
+            routes: [["route_id": "exit-2", "prefix": "0.0.0.0/0", "kind": "exit", "role": "recipient", "active": false]],
+            selectedExit: "exit-1"
+        )
+        let settings = try PacketTunnelProvider.networkSettings(fromStatusJSON: vanished)
+        XCTAssertEqual(ipv4Routes(settings), ["100.64.0.2/255.255.255.255"])
+    }
+
     func testRouteSignatureIgnoresOrderButChangesOnWithdrawal() throws {
+        let exit: [[String: Any]] = [["route_id": "exit-1", "prefix": "0.0.0.0/0", "kind": "exit", "role": "recipient", "active": true]]
         let active = try status(
             addresses: ["fd00::1/64", "100.64.0.1/10"],
             allowedIPs: [["fd00::/64", "100.64.0.0/10"]],
-            routes: [["prefix": "0.0.0.0/0", "kind": "exit", "role": "recipient", "active": true]]
+            routes: exit,
+            selectedExit: "exit-1"
         )
         let reordered = try status(
             addresses: ["100.64.0.1/10", "fd00::1/64"],
             allowedIPs: [["100.64.0.0/10", "fd00::/64"]],
-            routes: [["prefix": "0.0.0.0/0", "kind": "exit", "role": "recipient", "active": true]]
+            routes: exit,
+            selectedExit: "exit-1"
         )
         let withdrawn = try status(
             addresses: ["100.64.0.1/10", "fd00::1/64"],
             allowedIPs: [["100.64.0.0/10", "fd00::/64"]],
-            routes: [["prefix": "0.0.0.0/0", "kind": "exit", "role": "recipient", "active": false]]
+            routes: exit
         )
 
         XCTAssertEqual(
