@@ -48,10 +48,12 @@ Resources:
     Properties:
       UserName: !Sub "karst-allocator-${AWS::StackName}"
 
+  # A managed policy, not an inline AWS::IAM::Policy: IAM caps a user's
+  # inline policies at 2,048 bytes in all, and this one is larger.
   AllocatorPolicy:
-    Type: AWS::IAM::Policy
+    Type: AWS::IAM::ManagedPolicy
     Properties:
-      PolicyName: karst-allocate
+      Description: Karst allocator (ADR-0072)
       Users:
         - !Ref AllocatorUser
       PolicyDocument:
