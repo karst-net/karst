@@ -43,7 +43,7 @@ export function AvenAllocations() {
       : <Rows head={<><th>Name</th><th>Where</th><th>Offers</th><th>Offered to</th><th>Status</th><th>Actions</th></>}>
         {(allocations.value ?? []).map(allocation => {
           const status = avenAllocationStatus(allocation);
-          const canDeprovision = allocation.state === "ready" || allocation.state === "failed";
+          const canDeprovision = allocation.state === "ready" || allocation.state === "degraded" || allocation.state === "failed";
           const canRemove = allocation.state === "requested" || allocation.state === "deprovisioned";
           return <tr key={allocation.id}>
             <td><strong>{allocation.name}</strong>{allocation.image && <><br /><code>{allocation.image.split(":").pop()}</code></>}</td>

@@ -6,7 +6,8 @@
 // #592), and drives it through a durable state machine:
 //
 //	requested -> provisioning -> routing -> ready
-//	ready/failed -> revoking -> deprovisioning -> deprovisioned
+//	ready <-> degraded
+//	ready/degraded/failed -> revoking -> deprovisioning -> deprovisioned
 //	any in-flight step -> failed
 //
 // requested: control creates the aven's own system-managed group, mints a
@@ -16,7 +17,9 @@
 // key admits lands in the group, and is bound to the allocation by ID.
 // routing: control creates the allocation's routes (0.0.0.0/0, ::/0, and/or
 // subnets) with the group as their peer group, offered to the permitted
-// groups. Teardown withdraws the routes, deletes the key and the peer, then
+// groups. ready: the worker keeps watching the aven's peer; one offline for
+// longer than offlineThreshold, or gone, is degraded until it reconnects
+// (issue #606). Teardown withdraws the routes, deletes the key and the peer, then
 // destroys the instance and the group -- so nothing is left offering a route
 // through compute the system believes torn down.
 //
@@ -55,6 +58,7 @@ const (
 	StateProvisioning   = "provisioning"
 	StateRouting        = "routing"
 	StateReady          = "ready"
+	StateDegraded       = "degraded"
 	StateRevoking       = "revoking"
 	StateDeprovisioning = "deprovisioning"
 	StateDeprovisioned  = "deprovisioned"
@@ -153,7 +157,11 @@ func validTransition(from, to string) bool {
 		return to == StateRouting || to == StateFailed
 	case StateRouting:
 		return to == StateReady || to == StateFailed
-	case StateReady, StateFailed:
+	case StateReady:
+		return to == StateDegraded || to == StateRevoking
+	case StateDegraded:
+		return to == StateReady || to == StateRevoking
+	case StateFailed:
 		return to == StateRevoking
 	case StateRevoking:
 		return to == StateDeprovisioning || to == StateFailed
@@ -373,7 +381,9 @@ type Progress struct {
 // Transition is one compare-and-set state change: both expectedRevision and
 // expectedState must match, so a step can never skip past a concurrent
 // writer. A transition to StateFailed records expectedState as FailedStep
-// and Reason as FailureReason; any other transition clears both.
+// and Reason as FailureReason; one to StateDegraded records Reason as
+// FailureReason, so the console can say why; any other transition clears
+// both.
 func (s *Store) Transition(ctx context.Context, id string, expectedRevision uint64, expectedState, to string, progress Progress) (*Allocation, error) {
 	account, err := accountFromContext(ctx)
 	if err != nil {
@@ -397,9 +407,12 @@ func (s *Store) Transition(ctx context.Context, id string, expectedRevision uint
 		current.State = to
 		current.Revision++
 		current.UpdatedAt = now
-		if to == StateFailed {
+		switch to {
+		case StateFailed:
 			current.FailedStep, current.FailureReason = expectedState, progress.Reason
-		} else {
+		case StateDegraded:
+			current.FailedStep, current.FailureReason = "", progress.Reason
+		default:
 			current.FailedStep, current.FailureReason = "", ""
 		}
 		if progress.EnrollKeyID != "" {
@@ -431,8 +444,8 @@ func (s *Store) Transition(ctx context.Context, id string, expectedRevision uint
 	return &current, nil
 }
 
-// RequestDeprovision is the console's entry into teardown: a ready or failed
-// allocation moves to StateRevoking, and the worker takes it from there.
+// RequestDeprovision is the console's entry into teardown: a ready, degraded
+// or failed allocation moves to StateRevoking, and the worker takes it from there.
 func (s *Store) RequestDeprovision(ctx context.Context, id string, expectedRevision uint64) (*Allocation, error) {
 	current, err := s.Get(ctx, id)
 	if err != nil {
@@ -441,7 +454,7 @@ func (s *Store) RequestDeprovision(ctx context.Context, id string, expectedRevis
 	if current.Revision != expectedRevision {
 		return nil, ErrExists
 	}
-	if current.State != StateReady && current.State != StateFailed {
+	if current.State != StateReady && current.State != StateDegraded && current.State != StateFailed {
 		return nil, fmt.Errorf("%w: allocation is still in progress", ErrInvalid)
 	}
 	return s.Transition(ctx, id, expectedRevision, current.State, StateRevoking, Progress{Reason: "deprovision requested"})
@@ -479,11 +492,12 @@ func (s *Store) Delete(ctx context.Context, id string, expectedRevision uint64) 
 	})
 }
 
-// PendingAcrossAccounts lists every allocation the worker still has to move.
+// PendingAcrossAccounts lists every allocation the worker still has to move,
+// plus the ready and degraded ones whose peer it watches (healthStep).
 func (s *Store) PendingAcrossAccounts(ctx context.Context) ([]Allocation, error) {
 	rows := make([]Allocation, 0)
 	err := s.db.WithContext(ctx).
-		Where("state IN ?", []string{StateRequested, StateProvisioning, StateRouting, StateRevoking, StateDeprovisioning}).
+		Where("state IN ?", []string{StateRequested, StateProvisioning, StateRouting, StateReady, StateDegraded, StateRevoking, StateDeprovisioning}).
 		Order("created_at, id").
 		Find(&rows).Error
 	if err != nil {

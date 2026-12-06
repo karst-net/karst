@@ -2279,9 +2279,9 @@ components:
         subnets: {type: array, items: {type: string}}
         permitted_groups: {type: array, items: {type: string}}
         image: {type: string}
-        state: {type: string, readOnly: true, enum: [requested, provisioning, routing, ready, revoking, deprovisioning, deprovisioned, failed], description: 'provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created.'}
+        state: {type: string, readOnly: true, enum: [requested, provisioning, routing, ready, degraded, revoking, deprovisioning, deprovisioned, failed], description: 'provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects.'}
         failed_step: {type: string, readOnly: true, enum: [requested, provisioning, routing, revoking, deprovisioning], description: Only meaningful while state is failed.}
-        failure_reason: {type: string, readOnly: true}
+        failure_reason: {type: string, readOnly: true, description: Why the allocation failed or is degraded.}
         group_id: {type: string, readOnly: true, description: The aven's system-managed group -- its routes' peer group and its enroll key's only auto-group.}
         enroll_key_id: {type: string, readOnly: true, description: The single-use aven-enroll setup key minted for the instance.}
         instance_id: {type: string, readOnly: true, description: The driver-reported instance (stack, pod or dispatched job).}

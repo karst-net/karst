@@ -29,7 +29,8 @@
 # "shared", so an ECS restart of the task on the same instance comes back
 # already enrolled instead of presenting the spent invitation again. A task
 # rescheduled onto a different instance cannot, and stays down until the
-# allocation is replaced; the volume left on the old instance holds only a
+# allocation is replaced; control marks such an allocation degraded once its
+# peer has been offline for 5 minutes (issue #606). The volume left on the old instance holds only a
 # revoked peer's keys once the allocation is torn down.
 #
 # The invitation reaches the task through Secrets Manager, not a stack

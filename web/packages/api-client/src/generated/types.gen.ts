@@ -737,13 +737,16 @@ export type AvenAllocation = {
     permitted_groups?: Array<string>;
     image?: string;
     /**
-     * provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created.
+     * provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects.
      */
-    readonly state?: 'requested' | 'provisioning' | 'routing' | 'ready' | 'revoking' | 'deprovisioning' | 'deprovisioned' | 'failed';
+    readonly state?: 'requested' | 'provisioning' | 'routing' | 'ready' | 'degraded' | 'revoking' | 'deprovisioning' | 'deprovisioned' | 'failed';
     /**
      * Only meaningful while state is failed.
      */
     readonly failed_step?: 'requested' | 'provisioning' | 'routing' | 'revoking' | 'deprovisioning';
+    /**
+     * Why the allocation failed or is degraded.
+     */
     readonly failure_reason?: string;
     /**
      * The aven's system-managed group -- its routes' peer group and its enroll key's only auto-group.

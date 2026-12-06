@@ -159,7 +159,7 @@ func (f *fakeAccounts) DeleteAvenEnrollKey(_ context.Context, _, keyID string) e
 // the allocation's group.
 func (f *fakeAccounts) enroll(groupID string) string {
 	id := f.id("peer-")
-	f.peers[id] = &nbpeer.Peer{ID: id, Meta: nbpeer.PeerSystemMeta{GoOS: "linux"}, CreatedAt: time.Now().UTC()}
+	f.peers[id] = &nbpeer.Peer{ID: id, Meta: nbpeer.PeerSystemMeta{GoOS: "linux"}, CreatedAt: time.Now().UTC(), Status: &nbpeer.PeerStatus{Connected: true, LastSeen: time.Now().UTC()}}
 	f.groups[groupID].Peers = append(f.groups[groupID].Peers, id)
 	return id
 }
@@ -503,4 +503,89 @@ func TestPrefixNetworkType(t *testing.T) {
 	} {
 		require.Equal(t, want, prefixNetworkType(netip.MustParsePrefix(prefix)), prefix)
 	}
+}
+
+// readyAven brings one allocation to ready and returns it with its peer.
+func readyAven(t *testing.T, e env, accounts *fakeAccounts, deps Deps) (Allocation, *nbpeer.Peer) {
+	t.Helper()
+	created, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+	tick(t, e, deps)
+	peerID := accounts.enroll(current(t, e, created.ID).GroupID)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	a := current(t, e, created.ID)
+	require.Equal(t, StateReady, a.State, a.FailureReason)
+	return a, accounts.peers[peerID]
+}
+
+// GitHub issue #606: an aven whose peer stays away is degraded rather than
+// left reporting ready, and recovers to ready when the peer reconnects,
+// with its routes untouched throughout.
+func TestHealth_AnAvenOfflinePastTheThresholdIsDegradedUntilItReconnects(t *testing.T) {
+	e := fixture(t)
+	accounts := newFakeAccounts()
+	deps := testDeps(accounts, &fakeDriver{})
+	a, peer := readyAven(t, e, accounts, deps)
+
+	tick(t, e, deps)
+	require.Equal(t, StateReady, current(t, e, a.ID).State, "connected: stays ready")
+
+	peer.Status = &nbpeer.PeerStatus{Connected: false, LastSeen: time.Now().UTC().Add(-offlineThreshold / 2)}
+	tick(t, e, deps)
+	require.Equal(t, StateReady, current(t, e, a.ID).State, "a short drop is ridden out")
+
+	peer.Status.LastSeen = time.Now().UTC().Add(-offlineThreshold - time.Minute)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateDegraded, a.State)
+	require.Contains(t, a.FailureReason, "offline since", "the console shows why")
+	require.Len(t, accounts.routes, 1, "routes stay so a recovered aven carries traffic at once")
+
+	var history []AllocationHistory
+	require.NoError(t, e.db.Where("allocation_id = ? AND to_state = ?", a.ID, StateDegraded).Find(&history).Error)
+	require.Len(t, history, 1)
+	require.Contains(t, history[0].Reason, "offline since")
+	require.Contains(t, history[0].Reason, "#606")
+
+	peer.Status.LastSeen = time.Now().UTC()
+	tick(t, e, deps)
+	require.Equal(t, StateDegraded, current(t, e, a.ID).State, "recently seen is not enough: only a connected peer recovers")
+
+	peer.Status.Connected = true
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateReady, a.State)
+	require.Empty(t, a.FailureReason)
+}
+
+func TestHealth_AnAvenWhosePeerWasDeletedIsDegraded(t *testing.T) {
+	e := fixture(t)
+	accounts := newFakeAccounts()
+	deps := testDeps(accounts, &fakeDriver{})
+	a, peer := readyAven(t, e, accounts, deps)
+	delete(accounts.peers, peer.ID)
+
+	tick(t, e, deps)
+	require.Equal(t, StateDegraded, current(t, e, a.ID).State)
+}
+
+func TestHealth_ADegradedAvenCanBeDeprovisioned(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	a, peer := readyAven(t, e, accounts, deps)
+	peer.Status = &nbpeer.PeerStatus{LastSeen: time.Now().UTC().Add(-time.Hour)}
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateDegraded, a.State)
+
+	_, err := e.store.RequestDeprovision(scoped(), a.ID, a.Revision)
+	require.NoError(t, err)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateDeprovisioned, a.State, a.FailureReason)
+	require.Empty(t, accounts.peers)
+	require.Equal(t, []string{driver.instanceID}, driver.destroyed)
 }
