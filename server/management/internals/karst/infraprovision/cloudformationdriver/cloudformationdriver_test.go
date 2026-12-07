@@ -28,6 +28,7 @@ import (
 // instead, exactly as the real CloudFormation service would).
 type fakeECS struct {
 	services map[string]*fakeService
+	forced   []string
 }
 
 type fakeService struct {
@@ -62,6 +63,9 @@ func (f *fakeECS) UpdateService(_ context.Context, in *ecs.UpdateServiceInput, _
 		if in.DesiredCount != nil && *in.DesiredCount == 0 {
 			svc.runningCount = 0
 		}
+	}
+	if in.ForceNewDeployment {
+		f.forced = append(f.forced, name)
 	}
 	return &ecs.UpdateServiceOutput{}, nil
 }
@@ -832,5 +836,60 @@ func TestAvenTemplateEnablesIPv6InTheContainer(t *testing.T) {
 		if !strings.Contains(avenTemplate, want) {
 			t.Errorf("avenTemplate does not set %s to 0", sysctl)
 		}
+	}
+}
+
+// ADR-0073: Rekey puts the new invitation in the stack's existing secret
+// and forces a new deployment, leaving the stack itself alone.
+func TestRekey_RewritesTheInvitationAndRestartsTheService(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	d := ec2TestDriver(cfn, ecsFake)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, "alloc-1", avenRequest())
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	secrets := d.secrets.(*fakeSecrets)
+
+	got, err := d.Rekey(ctx, inst.ID, "alloc-1", infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:fresh"})
+	if err != nil {
+		t.Fatalf("rekey: %v", err)
+	}
+	if got.ID != inst.ID {
+		t.Fatalf("instance = %q, want the same stack %q", got.ID, inst.ID)
+	}
+	if v := secrets.values["karst-aven-alloc-1-invitation"]; v != "karst-invite-v1:fresh" {
+		t.Fatalf("invitation secret = %q, want the new invitation", v)
+	}
+	if len(ecsFake.forced) != 1 || ecsFake.forced[0] != inst.ID {
+		t.Fatalf("forced deployments = %v, want one of %s", ecsFake.forced, inst.ID)
+	}
+	if cfn.createCalls != 1 {
+		t.Fatalf("CreateStack calls = %d; Rekey must not launch another stack", cfn.createCalls)
+	}
+}
+
+func TestRekey_RefusesWhatItCannotRestart(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	d := ec2TestDriver(cfn, ecsFake)
+	ctx := context.Background()
+	req := infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:x"}
+	if _, err := d.Rekey(ctx, "karst-estavelle-alloc-1", "alloc-1", req); err == nil {
+		t.Fatal("an estavelle stack was re-keyed")
+	}
+	if _, err := d.Rekey(ctx, "karst-aven-missing", "missing", req); err == nil {
+		t.Fatal("a stack that does not exist was re-keyed")
+	}
+	inst, err := d.Create(ctx, "alloc-1", avenRequest())
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := d.Rekey(ctx, inst.ID, "alloc-1", infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven}); err == nil {
+		t.Fatal("re-keyed without an invitation")
+	}
+	if len(ecsFake.forced) != 0 {
+		t.Fatalf("forced deployments = %v after refusals", ecsFake.forced)
 	}
 }

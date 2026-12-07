@@ -20,6 +20,7 @@ package nomaddriver
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	nomadapi "github.com/hashicorp/nomad/api"
@@ -205,6 +206,71 @@ func (d *Driver) createAven(ctx context.Context, allocationID string, req infrap
 	}
 	return infraprovision.Instance{ID: resp.DispatchedJobID}, nil
 }
+
+// Rekey replaces an aven's dispatched job with one carrying a new
+// invitation (ADR-0073). Dispatch metadata is fixed once dispatched, so a
+// new instance is dispatched first and every other live dispatch for the
+// allocation, instanceID included, is then stopped. A live dispatch that
+// already carries req's invitation is the replacement from an earlier
+// call: it is kept, not dispatched again.
+func (d *Driver) Rekey(ctx context.Context, instanceID, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
+	if d.avenJobID == "" {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "this Nomad connection has no aven job"}
+	}
+	if allocationID == "" || req.Invitation == "" {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven re-key needs its allocation and an invitation"}
+	}
+	stubs, _, err := d.jobs.ListOptions(
+		&nomadapi.JobListOptions{Fields: &nomadapi.JobListFields{Meta: true}},
+		(&nomadapi.QueryOptions{}).WithContext(ctx),
+	)
+	if err != nil {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("list jobs: %s", err)}
+	}
+	var replacement string
+	stale := []string{}
+	for _, stub := range stubs {
+		if stub.ParentID != d.avenJobID || stub.Meta[allocationIDMetaKey] != allocationID || stub.Status == "dead" {
+			continue
+		}
+		if replacement == "" && stub.Meta[invitationMetaKey] == req.Invitation {
+			replacement = stub.ID
+			continue
+		}
+		stale = append(stale, stub.ID)
+	}
+	if replacement == "" {
+		meta := map[string]string{
+			allocationIDMetaKey: allocationID,
+			invitationMetaKey:   req.Invitation,
+		}
+		if d.datacenter != "" {
+			meta[datacenterMetaKey] = d.datacenter
+		}
+		if req.Image != "" {
+			meta[imageMetaKey] = req.Image
+		}
+		resp, _, err := d.jobs.Dispatch(d.avenJobID, meta, nil, "", (&nomadapi.WriteOptions{}).WithContext(ctx))
+		if err != nil {
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("dispatch aven job: %s", err)}
+		}
+		if resp == nil || resp.DispatchedJobID == "" {
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("allocation %s: aven job dispatch returned no job id", allocationID)}
+		}
+		replacement = resp.DispatchedJobID
+	}
+	if instanceID != "" && instanceID != replacement && !slices.Contains(stale, instanceID) {
+		stale = append(stale, instanceID)
+	}
+	for _, id := range stale {
+		if _, _, err := d.jobs.Deregister(id, true, (&nomadapi.WriteOptions{}).WithContext(ctx)); err != nil {
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("deregister job %s: %s", id, err)}
+		}
+	}
+	return infraprovision.Instance{ID: replacement}, nil
+}
+
+var _ infraprovision.Rekeyer = (*Driver)(nil)
 
 // TLSServerName reads back one dispatched job's own tlsServerNameMetaKey
 // Meta entry -- nothing in this process persists it itself (the token it

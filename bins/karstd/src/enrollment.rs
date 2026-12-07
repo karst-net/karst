@@ -285,11 +285,26 @@ pub fn re_enroll_invitation(
     config_path: &Path,
     state_dir: &Path,
 ) -> Result<(), String> {
-    let bundle = parse_invitation(invitation)?;
+    re_enroll_bundle_as(
+        parse_invitation(invitation)?,
+        config_path,
+        state_dir,
+        Role::Device,
+    )
+}
+
+/// [`re_enroll_invitation`] for either role: the config and
+/// [`IDENTITY_FILES`] are set aside, and put back if enrollment fails.
+fn re_enroll_bundle_as(
+    bundle: Bundle,
+    config_path: &Path,
+    state_dir: &Path,
+    role: Role,
+) -> Result<(), String> {
     let mut replaced = vec![config_path.to_path_buf()];
     replaced.extend(IDENTITY_FILES.iter().map(|name| state_dir.join(name)));
     let aside = SetAside::new(&replaced)?;
-    match enroll_bundle(bundle, config_path, state_dir) {
+    match enroll_bundle_as(bundle, config_path, state_dir, role) {
         Ok(()) => {
             aside.discard();
             Ok(())
@@ -395,17 +410,46 @@ pub const DEFAULT_STATE_DIR: &str = "/var/lib/karst";
 pub enum EnvEnrollment {
     /// [`INVITATION_ENV`] is unset: an ordinary start.
     NotRequested,
-    /// The configuration already exists -- a restarted container whose
-    /// state survived. The invitation is single-use and already spent, so it
-    /// is ignored rather than presented again.
+    /// The configuration already exists and came from this same invitation
+    /// -- a restarted container whose state survived. The invitation is
+    /// single-use and already spent, so it is ignored rather than presented
+    /// again.
     AlreadyEnrolled,
     /// This start enrolled the node and wrote its configuration.
     Enrolled,
+    /// The configuration came from a different invitation: control re-keyed
+    /// this aven (ADR-0073), so the old identity was replaced by one
+    /// enrolled from the new invitation.
+    Reenrolled,
+}
+
+/// Where [`enroll_from_env`] records the SHA-256 of the invitation the node
+/// enrolled from, so a later start can tell a restart (same invitation)
+/// from a re-key (a new one; ADR-0073). Not secret: the digest of a spent,
+/// single-use credential.
+const INVITATION_RECORD: &str = "invitation.sha256";
+
+fn invitation_digest(invitation: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    encode_hex(&Sha256::digest(invitation.trim().as_bytes()))
+}
+
+/// Best effort: the node is enrolled either way. A missing record is
+/// treated as "enrolled from the current invitation" on the next start.
+fn record_invitation(state_dir: &Path, digest: &str) {
+    let _ =
+        crate::control::write_secret_bytes(&state_dir.join(INVITATION_RECORD), digest.as_bytes());
 }
 
 /// Enroll from [`INVITATION_ENV`] before the daemon loads `config_path`, so a
 /// container image needs no setup script of its own. Does nothing when the
-/// variable is unset or the node is already enrolled.
+/// variable is unset or the node is already enrolled from that invitation.
+///
+/// A node enrolled from a *different* invitation re-enrolls (ADR-0073):
+/// control re-keyed it after deleting its old peer, which can never log in
+/// again. The old configuration and identity are put back if the new
+/// enrollment fails. A node enrolled before the record existed is assumed
+/// to be enrolled from the current invitation.
 ///
 /// # Errors
 /// As [`enroll_invitation`], or when the variable is not UTF-8.
@@ -425,9 +469,6 @@ fn enroll_from(
     let Some(invitation) = invitation else {
         return Ok(EnvEnrollment::NotRequested);
     };
-    if config_path.symlink_metadata().is_ok() {
-        return Ok(EnvEnrollment::AlreadyEnrolled);
-    }
     let invitation = zeroize::Zeroizing::new(
         invitation
             .into_string()
@@ -436,12 +477,36 @@ fn enroll_from(
     let state_dir = state_dir
         .filter(|dir| !dir.is_empty())
         .map_or_else(|| PathBuf::from(DEFAULT_STATE_DIR), PathBuf::from);
+    let digest = invitation_digest(&invitation);
+    if config_path.symlink_metadata().is_ok() {
+        match fs::read_to_string(state_dir.join(INVITATION_RECORD)) {
+            Ok(recorded) if recorded.trim() == digest => {
+                return Ok(EnvEnrollment::AlreadyEnrolled);
+            }
+            Ok(_) => {
+                re_enroll_bundle_as(
+                    parse_invitation(&invitation)?,
+                    config_path,
+                    &state_dir,
+                    Role::Headless,
+                )?;
+                record_invitation(&state_dir, &digest);
+                return Ok(EnvEnrollment::Reenrolled);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                record_invitation(&state_dir, &digest);
+                return Ok(EnvEnrollment::AlreadyEnrolled);
+            }
+            Err(e) => return Err(format!("cannot read {INVITATION_RECORD}: {e}")),
+        }
+    }
     enroll_bundle_as(
         parse_invitation(&invitation)?,
         config_path,
         &state_dir,
         Role::Headless,
     )?;
+    record_invitation(&state_dir, &digest);
     Ok(EnvEnrollment::Enrolled)
 }
 
@@ -568,16 +633,91 @@ mod tests {
     fn environment_enrollment_only_runs_for_a_fresh_node() {
         let scratch = Scratch::new("env-enroll");
         let config = scratch.path().join("karstd.toml");
+        let state = scratch.path().join("state");
+        fs::create_dir_all(&state).unwrap();
         assert_eq!(
-            enroll_from(None, None, &config).unwrap(),
+            enroll_from(None, Some(state.clone().into()), &config).unwrap(),
             EnvEnrollment::NotRequested
         );
         fs::write(&config, "").unwrap();
-        // Already enrolled: the spent invitation is never parsed again.
+        // Enrolled before the record existed: assumed to be this invitation,
+        // which is never parsed, and recorded from now on.
         assert_eq!(
-            enroll_from(Some("not an invitation".into()), None, &config).unwrap(),
+            enroll_from(
+                Some("not an invitation".into()),
+                Some(state.clone().into()),
+                &config
+            )
+            .unwrap(),
             EnvEnrollment::AlreadyEnrolled
         );
+        assert_eq!(
+            fs::read_to_string(state.join(INVITATION_RECORD)).unwrap(),
+            invitation_digest("not an invitation")
+        );
+        // A restart with the same invitation is still an ordinary restart.
+        assert_eq!(
+            enroll_from(
+                Some("not an invitation\n".into()),
+                Some(state.into()),
+                &config
+            )
+            .unwrap(),
+            EnvEnrollment::AlreadyEnrolled
+        );
+    }
+
+    /// ADR-0073: a node enrolled from one invitation and started with
+    /// another re-enrolls, and a failed attempt leaves its previous
+    /// configuration, identity and record exactly as they were, so the next
+    /// start tries again.
+    #[test]
+    fn environment_enrollment_re_enrolls_from_a_new_invitation() {
+        let scratch = Scratch::new("env-rekey");
+        let config = scratch.path().join("karstd.toml");
+        let state = scratch.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        publish_config(&config, "existing = true").unwrap();
+        for name in IDENTITY_FILES {
+            publish_config(&state.join(name), name).unwrap();
+        }
+        record_invitation(&state, &invitation_digest("the first invitation"));
+
+        let error = enroll_from(
+            Some(unreachable_server_invitation().into()),
+            Some(state.clone().into()),
+            &config,
+        )
+        .unwrap_err();
+        assert!(!error.is_empty());
+        assert_eq!(fs::read_to_string(&config).unwrap(), "existing = true");
+        for name in IDENTITY_FILES {
+            assert_eq!(fs::read_to_string(state.join(name)).unwrap(), name);
+        }
+        assert_eq!(
+            fs::read_to_string(state.join(INVITATION_RECORD)).unwrap(),
+            invitation_digest("the first invitation"),
+            "the record changes only once the new enrollment succeeds"
+        );
+    }
+
+    /// A new invitation that does not parse is refused without touching the
+    /// enrolled node.
+    #[test]
+    fn environment_enrollment_keeps_the_node_on_an_invalid_new_invitation() {
+        let scratch = Scratch::new("env-rekey-bad");
+        let config = scratch.path().join("karstd.toml");
+        let state = scratch.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        publish_config(&config, "existing = true").unwrap();
+        record_invitation(&state, &invitation_digest("the first invitation"));
+        assert!(enroll_from(
+            Some("karst-invite-v2:e30".into()),
+            Some(state.into()),
+            &config
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(&config).unwrap(), "existing = true");
     }
 
     #[test]

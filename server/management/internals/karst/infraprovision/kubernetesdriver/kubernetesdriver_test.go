@@ -258,3 +258,35 @@ func TestCreateAven_RefusesWithoutImageOrInvitation(t *testing.T) {
 		}
 	}
 }
+
+// ADR-0073: Rekey recreates the aven's pod, under the same name, with the
+// new invitation; a pod already carrying it is kept, and a pod that is
+// gone is brought back.
+func TestRekey_RecreatesThePodWithTheNewInvitation(t *testing.T) {
+	pods := newFakePods()
+	d := &Driver{pods: pods, defaults: LaunchDefaults{CPU: "250m", Memory: "256Mi"}}
+	ctx := context.Background()
+	inst, err := d.Create(ctx, "alloc-1", infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:old", Image: "ghcr.io/karst-net/karstd:v2"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	req := infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:new", Image: "ghcr.io/karst-net/karstd:v2"}
+
+	got, err := d.Rekey(ctx, inst.ID, "alloc-1", req)
+	if err != nil || got.ID != inst.ID {
+		t.Fatalf("rekey = %+v, %v; want the same pod name", got, err)
+	}
+	if v := podInvitation(pods.pods[inst.ID]); v != "karst-invite-v1:new" {
+		t.Fatalf("pod invitation = %q", v)
+	}
+	if _, err := d.Rekey(ctx, inst.ID, "alloc-1", req); err != nil || pods.createCalls != 2 {
+		t.Fatalf("retry: %v after %d creates; want the replacement kept", err, pods.createCalls)
+	}
+	delete(pods.pods, inst.ID)
+	if _, err := d.Rekey(ctx, inst.ID, "alloc-1", req); err != nil || pods.pods[inst.ID] == nil {
+		t.Fatalf("a removed pod was not brought back: %v", err)
+	}
+	if _, err := d.Rekey(ctx, "karst-estavelle-alloc-1", "alloc-1", req); err == nil {
+		t.Fatal("an estavelle pod was re-keyed")
+	}
+}

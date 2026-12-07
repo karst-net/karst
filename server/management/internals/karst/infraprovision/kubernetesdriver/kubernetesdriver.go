@@ -333,6 +333,73 @@ func (d *Driver) Create(ctx context.Context, allocationID string, req infraprovi
 	return infraprovision.Instance{ID: created.Name, TLSServerName: tlsServerName}, nil
 }
 
+// rekeyWait/rekeyPollInterval bound how long Rekey waits for the old pod
+// to terminate before creating its replacement under the same name. A
+// pod still terminating then is waited on again by the next call.
+const (
+	rekeyWait         = 90 * time.Second
+	rekeyPollInterval = 2 * time.Second
+)
+
+// Rekey replaces an aven's pod with one carrying a new invitation
+// (ADR-0073). The invitation is in the pod spec and its state emptyDir
+// dies with the pod, so the pod is deleted and created again under the
+// same name, from req: this also brings back a pod that was evicted and
+// removed. A pod already carrying req's invitation is the replacement
+// from an earlier call, and is kept.
+func (d *Driver) Rekey(ctx context.Context, instanceID, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
+	name := avenPodName(allocationID)
+	if allocationID == "" || instanceID != name {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("%s is not allocation %s's aven pod", instanceID, allocationID)}
+	}
+	pod, err := d.buildAvenPod(name, allocationID, req)
+	if err != nil {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}
+	}
+	deadline := time.Now().Add(rekeyWait)
+	for {
+		existing, err := d.pods.Get(ctx, name, metav1.GetOptions{})
+		switch {
+		case k8serrors.IsNotFound(err):
+			if _, err := d.pods.Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+				return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("create pod: %s", err)}
+			}
+			return infraprovision.Instance{ID: name}, nil
+		case err != nil:
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("get pod: %s", err)}
+		case existing.DeletionTimestamp == nil && podInvitation(existing) == req.Invitation:
+			return infraprovision.Instance{ID: name}, nil
+		case existing.DeletionTimestamp == nil:
+			if err := d.pods.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !k8serrors.IsNotFound(err) {
+				return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("delete pod: %s", err)}
+			}
+		}
+		if time.Now().After(deadline) {
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("pod %s is still terminating after %s", name, rekeyWait)}
+		}
+		select {
+		case <-ctx.Done():
+			return infraprovision.Instance{}, ctx.Err()
+		case <-time.After(rekeyPollInterval):
+		}
+	}
+}
+
+// podInvitation is the KARST_INVITATION an aven pod's karstd container was
+// created with.
+func podInvitation(pod *corev1.Pod) string {
+	for _, c := range pod.Spec.Containers {
+		for _, env := range c.Env {
+			if env.Name == "KARST_INVITATION" {
+				return env.Value
+			}
+		}
+	}
+	return ""
+}
+
+var _ infraprovision.Rekeyer = (*Driver)(nil)
+
 // TLSServerName reads back the pod's own annotation -- nothing in this
 // process persists it itself (the token it was derived from is discarded
 // right after Create returns), so the cluster, via this annotation, is the

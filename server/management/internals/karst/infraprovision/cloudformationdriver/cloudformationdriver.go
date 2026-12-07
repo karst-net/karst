@@ -725,6 +725,46 @@ func (d *Driver) createAven(ctx context.Context, allocationID string, req infrap
 	return infraprovision.Instance{ID: stackName}, nil
 }
 
+// Rekey restarts an aven's service with a new invitation (ADR-0073): the
+// invitation goes into the allocation's existing secret, whose ARN the
+// stack already passes to the task, and a forced new deployment replaces
+// the task. ECS reads secrets when a task starts, so the new task enrolls
+// from the new invitation; karstd replaces the old identity even if the
+// task lands on the old instance's volume. Both calls are already in the
+// allocator's policy. The stack itself is unchanged.
+func (d *Driver) Rekey(ctx context.Context, stackName, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
+	if allocationID == "" || stackName != avenStackNamePrefix+allocationID {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("%s is not allocation %s's aven stack", stackName, allocationID)}
+	}
+	invitation := req.Invitation
+	if invitation == "" {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs an invitation"}
+	}
+	serviceArn, _, err := d.resolveInstance(ctx, stackName)
+	if err != nil {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}
+	}
+	if serviceArn == "" {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s has no service to restart yet", stackName)}
+	}
+	if _, err := d.secrets.PutSecretValue(ctx, &secretsmanager.PutSecretValueInput{
+		SecretId:     aws.String(avenInvitationSecretName(allocationID)),
+		SecretString: aws.String(invitation),
+	}); err != nil {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("update invitation secret: %s", err)}
+	}
+	if _, err := d.ecs.UpdateService(ctx, &ecs.UpdateServiceInput{
+		Cluster:            aws.String(d.defaults.ClusterARN),
+		Service:            aws.String(stackName),
+		ForceNewDeployment: true,
+	}); err != nil {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("restart service: %s", err)}
+	}
+	return infraprovision.Instance{ID: stackName}, nil
+}
+
+var _ infraprovision.Rekeyer = (*Driver)(nil)
+
 // TLSServerName re-reads stackName's own correlation label via
 // resolveInstance -- "", nil for "not yet" (stack still in progress, or
 // complete but the service's tag isn't discoverable yet), a real error

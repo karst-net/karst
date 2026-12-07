@@ -168,10 +168,25 @@ forwarding inside the pod. The namespace's admission policy must allow both.
 - **When it goes offline**, the allocation shows `degraded` with the reason.
   That happens once its peer has been disconnected for more than 5 minutes,
   or has been deleted. Its routes stay in place, and it returns to `ready` as
-  soon as the peer reconnects. An aven whose instance was replaced can't
-  reconnect: karstd's enrolled identity stays on the old instance, and the
-  enroll key was single-use (issue #606). If it stays degraded, deprovision it
-  and provision it again.
+  soon as the peer reconnects.
+- **A degraded aven is re-keyed** after 10 more minutes (ADR-0073). Control
+  deletes its old peer, mints a fresh single-use key, and restarts the
+  instance with it: on AWS by updating the invitation secret and forcing a
+  new ECS deployment, on Kubernetes by recreating the pod, on Nomad by
+  dispatching a replacement job. The allocation shows `rekeying`, then
+  `ready` once the node enrolls again, usually about 25 minutes after it
+  went offline. Its routes and route IDs don't change, so clients keep
+  their exit. Its peer ID does change.
+  - This recovers an aven whose task was replaced and lost its enrolled
+    state (issue #606).
+  - No aven is re-keyed in the first 10 minutes after control starts,
+    while peers reconnect.
+  - Control gives up after 3 attempts, counted until the aven has been
+    ready for an hour. The allocation then stays `degraded` with a reason
+    saying so: deprovision it and provision it again.
+  - Avens launched with a karstd older than this release recover only if
+    the restarted task lands on a fresh volume, because their state has
+    no record of the invitation it came from.
 - **When it fails**, the allocation shows the step and the reason. Deprovision
   it to clean up whatever was created, then provision again. To check the
   node itself, read the instance's logs on the connection (CloudWatch stream

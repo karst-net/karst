@@ -248,3 +248,34 @@ func TestCreateAven_RefusesWithoutAnAvenJob(t *testing.T) {
 		t.Fatalf("err = %v after %d dispatches; want a refusal and nothing dispatched", err, fake.dispatchCalls)
 	}
 }
+
+// ADR-0073: Rekey dispatches a replacement carrying the new invitation and
+// stops the old dispatch; a retry after a crash keeps the replacement.
+func TestRekey_DispatchesAReplacementAndStopsTheOld(t *testing.T) {
+	fake := newFakeJobs()
+	d := &Driver{jobs: fake, jobID: "relay-launch", datacenter: "dc1", avenJobID: "aven-launch"}
+	ctx := context.Background()
+	old, err := d.Create(ctx, "alloc-1", infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:old", Image: "ghcr.io/karst-net/karstd:v2"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	req := infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:new", Image: "ghcr.io/karst-net/karstd:v2"}
+
+	got, err := d.Rekey(ctx, old.ID, "alloc-1", req)
+	if err != nil {
+		t.Fatalf("rekey: %v", err)
+	}
+	if got.ID == old.ID {
+		t.Fatal("rekey returned the old dispatch")
+	}
+	if job := fake.jobs[got.ID]; job == nil || job.meta[invitationMetaKey] != "karst-invite-v1:new" || job.meta[imageMetaKey] != "ghcr.io/karst-net/karstd:v2" {
+		t.Fatalf("replacement = %+v", job)
+	}
+	if _, ok := fake.jobs[old.ID]; ok {
+		t.Fatal("the old dispatch is still registered")
+	}
+	again, err := d.Rekey(ctx, old.ID, "alloc-1", req)
+	if err != nil || again.ID != got.ID || fake.dispatchCalls != 2 {
+		t.Fatalf("retry = %+v, %v after %d dispatches; want the replacement kept", again, err, fake.dispatchCalls)
+	}
+}

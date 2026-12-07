@@ -737,17 +737,21 @@ export type AvenAllocation = {
     permitted_groups?: Array<string>;
     image?: string;
     /**
-     * provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects.
+     * provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects. rekeying: degraded for 10 minutes, so control is giving the aven a fresh identity on its existing instance (ADR-0073); its routes stay.
      */
-    readonly state?: 'requested' | 'provisioning' | 'routing' | 'ready' | 'degraded' | 'revoking' | 'deprovisioning' | 'deprovisioned' | 'failed';
+    readonly state?: 'requested' | 'provisioning' | 'routing' | 'ready' | 'degraded' | 'rekeying' | 'revoking' | 'deprovisioning' | 'deprovisioned' | 'failed';
     /**
      * Only meaningful while state is failed.
      */
     readonly failed_step?: 'requested' | 'provisioning' | 'routing' | 'revoking' | 'deprovisioning';
     /**
-     * Why the allocation failed or is degraded.
+     * Why the allocation failed or is degraded
      */
     readonly failure_reason?: string;
+    /**
+     * Re-key attempts (ADR-0073) since the aven was last ready for an hour; control stops at 3.
+     */
+    readonly rekey_attempts?: number;
     /**
      * The aven's system-managed group -- its routes' peer group and its enroll key's only auto-group.
      */

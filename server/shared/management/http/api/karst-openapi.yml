@@ -2279,9 +2279,10 @@ components:
         subnets: {type: array, items: {type: string}}
         permitted_groups: {type: array, items: {type: string}}
         image: {type: string}
-        state: {type: string, readOnly: true, enum: [requested, provisioning, routing, ready, degraded, revoking, deprovisioning, deprovisioned, failed], description: 'provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects.'}
+        state: {type: string, readOnly: true, enum: [requested, provisioning, routing, ready, degraded, rekeying, revoking, deprovisioning, deprovisioned, failed], description: 'provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects. rekeying: degraded for 10 minutes, so control is giving the aven a fresh identity on its existing instance (ADR-0073); its routes stay.'}
         failed_step: {type: string, readOnly: true, enum: [requested, provisioning, routing, revoking, deprovisioning], description: Only meaningful while state is failed.}
-        failure_reason: {type: string, readOnly: true, description: Why the allocation failed or is degraded.}
+        failure_reason: {type: string, readOnly: true, description: Why the allocation failed or is degraded, or what the current re-key attempt is for.}
+        rekey_attempts: {type: integer, minimum: 0, readOnly: true, description: 'Re-key attempts (ADR-0073) since the aven was last ready for an hour; control stops at 3.'}
         group_id: {type: string, readOnly: true, description: The aven's system-managed group -- its routes' peer group and its enroll key's only auto-group.}
         enroll_key_id: {type: string, readOnly: true, description: The single-use aven-enroll setup key minted for the instance.}
         instance_id: {type: string, readOnly: true, description: The driver-reported instance (stack, pod or dispatched job).}
