@@ -379,7 +379,10 @@ enum Role {
     Device,
     /// An aven container launched by an aven allocation (#592). Nothing on
     /// it resolves mesh names, and a container has no host resolver to wire
-    /// into, so mesh DNS stays off rather than failing to integrate.
+    /// into, so mesh DNS stays off rather than failing to integrate. It
+    /// listens on both families (#624): an exit or subnet node must reach
+    /// IPv6 peers too, and on Linux `[::]` carries IPv4 as well, falling back
+    /// to IPv4 alone on a kernel without IPv6.
     Headless,
 }
 
@@ -387,6 +390,9 @@ impl Role {
     /// Adds the configuration sections this role differs in.
     fn apply(self, config: &mut toml::Table) {
         if self == Self::Headless {
+            if let Some(toml::Value::Table(node)) = config.get_mut("node") {
+                node.insert("listen".into(), "[::]:51820".into());
+            }
             let mut dns = toml::Table::new();
             dns.insert("enabled".into(), false.into());
             config.insert("dns".into(), dns.into());
@@ -718,6 +724,25 @@ mod tests {
         )
         .is_err());
         assert_eq!(fs::read_to_string(&config).unwrap(), "existing = true");
+    }
+
+    #[test]
+    fn a_headless_node_listens_on_both_families() {
+        let node_with = |role: Role| {
+            let mut node = toml::Table::new();
+            node.insert("listen".into(), "0.0.0.0:51820".into());
+            let mut config = toml::Table::new();
+            config.insert("node".into(), node.into());
+            role.apply(&mut config);
+            config
+                .get("node")
+                .and_then(|node| node.get("listen"))
+                .and_then(toml::Value::as_str)
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(node_with(Role::Device), "0.0.0.0:51820");
+        assert_eq!(node_with(Role::Headless), "[::]:51820");
     }
 
     #[test]
