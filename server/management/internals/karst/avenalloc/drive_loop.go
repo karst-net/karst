@@ -18,6 +18,7 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/karst/infraconnections"
 	"github.com/netbirdio/netbird/management/internals/karst/infraprovision"
+	"github.com/netbirdio/netbird/management/internals/karst/node"
 	"github.com/netbirdio/netbird/management/server/activity"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/types"
@@ -96,10 +97,25 @@ type Deps struct {
 	// RelayCAPEM, when set, rides in every invitation as relay_ca so the
 	// aven trusts a self-signed estavelle (KARST_ENROLLMENT_RELAY_CA_FILE).
 	RelayCAPEM string
+	// Sessions is how the worker knows whether an aven is online: Karst's
+	// own record of control-channel sessions. Nil leaves every ready aven
+	// ready, since there is nothing to judge it by.
+	Sessions Sessions
 	// StartedAt is when this control process began driving allocations;
 	// RunWorker sets it. No aven is re-keyed within startupGrace of it.
 	// Zero (tests calling Tick directly) means long ago.
 	StartedAt time.Time
+}
+
+// Sessions is the slice of node.Store the health check reads. karstd talks
+// to control over the Karst control channel, never NetBird's gRPC Sync, so
+// the peer row's Status (Connected, LastSeen) is set once at enrollment and
+// never changes: it says nothing about whether an aven is online. A live
+// control-channel session does. Sessions are keyed by the node's handle,
+// which is its peer key.
+type Sessions interface {
+	ConnectedHandles(handles []string) (map[string]struct{}, error)
+	SessionsForHandles(handles []string, limit int) ([]node.DeviceSession, error)
 }
 
 // RunWorker drives every pending aven allocation, across every account, one
@@ -597,6 +613,7 @@ func deleteEnrolledPeers(ctx context.Context, deps Deps, allocation Allocation) 
 // counts as unhealthy ("" while it is connected or disconnected for no
 // longer than offlineThreshold).
 func peerHealth(ctx context.Context, deps Deps, allocation Allocation) (connected bool, problem string, err error) {
+	since := allocation.UpdatedAt
 	peer, err := deps.Accounts.GetPeer(ctx, allocation.AccountID, allocation.PeerID, activity.SystemInitiator)
 	if err != nil {
 		if isNotFound(err) {
@@ -604,17 +621,51 @@ func peerHealth(ctx context.Context, deps Deps, allocation Allocation) (connecte
 		}
 		return false, "", fmt.Errorf("read aven peer %s: %w", allocation.PeerID, err)
 	}
-	if peer.Status != nil && peer.Status.Connected {
+	if deps.Sessions == nil {
 		return true, "", nil
 	}
-	since := allocation.UpdatedAt
-	if peer.Status != nil && !peer.Status.LastSeen.IsZero() {
-		since = peer.Status.LastSeen
+	connected, err = aliveSince(deps.Sessions, peer.Key, &since)
+	if err != nil {
+		return false, "", fmt.Errorf("aven peer %s liveness: %w", allocation.PeerID, err)
+	}
+	if connected {
+		return true, "", nil
 	}
 	if time.Since(since) <= offlineThreshold {
 		return false, "", nil
 	}
-	return false, fmt.Sprintf("aven peer %s has been offline since %s. If its instance was replaced, it lost its enrolled identity and cannot rejoin (issue #606); deprovision and re-create the aven", allocation.PeerID, since.UTC().Format(time.RFC3339)), nil
+	return false, fmt.Sprintf("aven peer %s has been offline since %s. If its instance was replaced, it lost its enrolled identity and cannot rejoin until control re-keys it (issue #606)", allocation.PeerID, since.UTC().Format(time.RFC3339)), nil
+}
+
+// aliveSince reports whether handle holds a live control-channel session.
+// If not, it moves *since to when its last session ended or was last heard
+// from; a node with no session at all keeps the caller's time.
+func aliveSince(sessions Sessions, handle string, since *time.Time) (bool, error) {
+	connected, err := sessions.ConnectedHandles([]string{handle})
+	if err != nil {
+		return false, err
+	}
+	if _, ok := connected[handle]; ok {
+		return true, nil
+	}
+	recent, err := sessions.SessionsForHandles([]string{handle}, 5)
+	if err != nil {
+		return false, err
+	}
+	var last time.Time
+	for _, s := range recent {
+		end := s.LastSeenAt
+		if s.EndedAt != nil {
+			end = *s.EndedAt
+		}
+		if end.After(last) {
+			last = end
+		}
+	}
+	if !last.IsZero() {
+		*since = last
+	}
+	return false, nil
 }
 
 // revokeStep withdraws everything that lets the aven carry traffic before
