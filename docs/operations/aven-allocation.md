@@ -162,6 +162,11 @@ forwarding inside the pod. The namespace's admission policy must allow both.
   `aven-<name>` in `karst aven exit list`.
 - **The account policy must allow the traffic.** For an exit, that means
   `0.0.0.0/0:*` or narrower destinations. Provisioning does not change policy.
+- **Avens use IPv4 and IPv6.** An aven listens on `[::]:51820`, which
+  carries both families, so it can reach IPv6 peers directly. On a host
+  with no IPv6 at all it falls back to IPv4 and logs that it did. Avens
+  enrolled before this change listen on IPv4 only until they are
+  provisioned again (#624).
 - **The aven's group is managed by control.** It is named
   `aven: <name> (<id>)`. Don't add peers to it by hand: two peers in the group
   fail the allocation.

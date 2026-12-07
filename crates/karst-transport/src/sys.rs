@@ -273,6 +273,25 @@ fn from_sockaddr(storage: &libc::sockaddr_storage) -> Option<SocketAddr> {
 /// # Errors
 /// Any `socket`, `setsockopt` or `bind` failure.
 pub(crate) fn bind_reuseport(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
+    bind_socket(addr, true)
+}
+
+/// Bind a UDP socket without `SO_REUSEPORT`: the IPv6 counterpart of
+/// `std::net::UdpSocket::bind`, here only so it can clear `IPV6_V6ONLY`.
+///
+/// # Errors
+/// Any `socket`, `setsockopt` or `bind` failure.
+pub(crate) fn bind_ipv6(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
+    bind_socket(addr, false)
+}
+
+/// `socket(2)`, the options, then `bind(2)`.
+///
+/// **An IPv6 socket always carries IPv4 too.** `IPV6_V6ONLY` is cleared
+/// explicitly rather than left to `net.ipv6.bindv6only`, so `node.listen =
+/// "[::]:51820"` means both families on every host. Left to the sysctl, a
+/// host that sets it would silently drop every IPv4 peer.
+fn bind_socket(addr: SocketAddr, reuseport: bool) -> io::Result<std::net::UdpSocket> {
     let family = if addr.is_ipv4() {
         libc::AF_INET
     } else {
@@ -290,20 +309,11 @@ pub(crate) fn bind_reuseport(addr: SocketAddr) -> io::Result<std::net::UdpSocket
     let fd = unsafe { OwnedFd::from_raw_fd(raw) };
 
     let one: libc::c_int = 1;
-    // SAFETY: `value` points at `one`, a live local for the duration of this
-    // call, and `len` is exactly `size_of_val(&one)`, so the kernel reads no
-    // more than what is there.
-    let rc = unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_REUSEPORT,
-            std::ptr::from_ref(&one).cast(),
-            libc::socklen_t::try_from(mem::size_of_val(&one)).unwrap_or(0),
-        )
-    };
-    if rc < 0 {
-        return Err(io::Error::last_os_error());
+    if reuseport {
+        set_int_option(&fd, libc::SOL_SOCKET, libc::SO_REUSEPORT, one)?;
+    }
+    if family == libc::AF_INET6 {
+        set_int_option(&fd, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, 0)?;
     }
     // Best-effort, ignored deliberately — see `enable_gro`'s doc comment.
     let _ = enable_gro(fd.as_fd());
@@ -323,6 +333,31 @@ pub(crate) fn bind_reuseport(addr: SocketAddr) -> io::Result<std::net::UdpSocket
     // other handle anywhere — `into_raw_fd` transfers that one ownership to
     // the `UdpSocket` this returns, which is `from_raw_fd`'s contract.
     Ok(unsafe { std::net::UdpSocket::from_raw_fd(fd.into_raw_fd()) })
+}
+
+/// `setsockopt` for one `c_int` option.
+fn set_int_option(
+    fd: &OwnedFd,
+    level: libc::c_int,
+    name: libc::c_int,
+    value: libc::c_int,
+) -> io::Result<()> {
+    // SAFETY: the pointer is to `value`, a live local for the duration of the
+    // call, and the length is exactly its size, so the kernel reads no more
+    // than what is there.
+    let rc = unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            level,
+            name,
+            std::ptr::from_ref(&value).cast(),
+            libc::socklen_t::try_from(mem::size_of_val(&value)).unwrap_or(0),
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Send up to `BATCH` datagrams in one syscall.

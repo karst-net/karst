@@ -49,7 +49,7 @@ pub use nat64::{Nat64Prefix, PrefixError, WKA, WKA2};
 pub use sys::RouterSocket;
 
 use std::io;
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 // Only the `sendmmsg`/`recvmmsg` paths need a raw descriptor; the portable
 // ones take the socket itself.
 #[cfg(target_os = "linux")]
@@ -188,6 +188,51 @@ pub struct UdpTransport {
     unreachable: AtomicU64,
 }
 
+/// Bind `addr`, or, if it is `[::]` on a host with no IPv6 at all, the IPv4
+/// wildcard on the same port.
+///
+/// `[::]` asks for both families, and a node that asked for both is better
+/// served by one than by not starting: a kernel booted with `ipv6.disable=1`
+/// refuses to create the socket at all (`EAFNOSUPPORT`). The socket's own
+/// [`UdpTransport::ipv4_only`] then says what it got, so status and the
+/// unreachable-family counter stay truthful. Any other address, or any other
+/// failure, is returned as is.
+fn bind_or_ipv4(
+    addr: SocketAddr,
+    bind: impl Fn(SocketAddr) -> io::Result<UdpSocket>,
+) -> io::Result<UdpSocket> {
+    match bind(addr) {
+        Err(e) if addr.ip() == IpAddr::V6(Ipv6Addr::UNSPECIFIED) && family_unsupported(&e) => {
+            let fallback = SocketAddr::from((Ipv4Addr::UNSPECIFIED, addr.port()));
+            eprintln!(
+                "karstd: this host has no IPv6, so node.listen {addr} is bound as {fallback} \
+                 instead; IPv6 peers and candidates are unreachable"
+            );
+            bind(fallback)
+        }
+        bound => bound,
+    }
+}
+
+/// Whether `error` is the OS refusing the address family itself.
+fn family_unsupported(error: &io::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    const EAFNOSUPPORT: i32 = libc::EAFNOSUPPORT;
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    const EAFNOSUPPORT: i32 = 47;
+    #[cfg(windows)]
+    const EAFNOSUPPORT: i32 = 10047; // WSAEAFNOSUPPORT
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        windows
+    )))]
+    const EAFNOSUPPORT: i32 = -1;
+    error.raw_os_error() == Some(EAFNOSUPPORT)
+}
+
 impl UdpTransport {
     /// Bind to an address.
     ///
@@ -214,7 +259,13 @@ impl UdpTransport {
     /// # Errors
     /// Any `bind` failure.
     pub fn bind_via_nat64(addr: SocketAddr, prefix: Option<Nat64Prefix>) -> io::Result<Self> {
-        let socket = UdpSocket::bind(addr)?;
+        let socket = bind_or_ipv4(addr, |addr| {
+            #[cfg(target_os = "linux")]
+            if addr.is_ipv6() {
+                return sys::bind_ipv6(addr);
+            }
+            UdpSocket::bind(addr)
+        })?;
         // Best-effort and silently ignored: an old kernel or a sandboxed
         // environment just never sets the sockopt, `recvmmsg` never gets a
         // `UDP_GRO` cmsg back, and `recv_batch` falls through to exactly
@@ -262,7 +313,7 @@ impl UdpTransport {
         addr: SocketAddr,
         prefix: Option<Nat64Prefix>,
     ) -> io::Result<Self> {
-        let socket = sys::bind_reuseport(addr)?;
+        let socket = bind_or_ipv4(addr, sys::bind_reuseport)?;
         let ipv4_only = socket.local_addr().map_or(addr.is_ipv4(), |a| a.is_ipv4());
         Ok(Self {
             socket,
@@ -312,10 +363,11 @@ impl UdpTransport {
             // would otherwise write the log at the probe rate, and the fact
             // does not change: it is a property of this node's configuration.
             eprintln!(
-                "karstd: cannot send to {peer} — node.listen is an IPv4 address, \
-                 so the datapath socket is AF_INET and no IPv6 peer or candidate \
-                 is reachable from it. Set node.listen to \"[::]\" to use both \
-                 families. This is reported once; `karst status` counts the rest."
+                "karstd: cannot send to {peer} — the datapath socket is AF_INET \
+                 (node.listen is an IPv4 address, or this host has no IPv6), so \
+                 no IPv6 peer or candidate is reachable from it. Set node.listen \
+                 to \"[::]\" to use both families. This is reported once; \
+                 `karst status` counts the rest."
             );
         }
         io::Error::new(
@@ -847,5 +899,79 @@ mod tests {
             "unexpected kind: {:?}",
             err.kind()
         );
+    }
+
+    /// `[::]` on a kernel with no IPv6 binds the IPv4 wildcard on the same
+    /// port; any other address or failure is left alone (#624).
+    #[test]
+    fn a_dual_stack_bind_falls_back_to_ipv4_without_ipv6() {
+        let no_ipv6 = || {
+            #[cfg(target_os = "linux")]
+            return io::Error::from_raw_os_error(libc::EAFNOSUPPORT);
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+            return io::Error::from_raw_os_error(47);
+            #[cfg(windows)]
+            return io::Error::from_raw_os_error(10047);
+        };
+        let attempts = std::cell::RefCell::new(Vec::new());
+        let bind = |addr: SocketAddr| {
+            attempts.borrow_mut().push(addr);
+            if addr.is_ipv6() {
+                Err(no_ipv6())
+            } else {
+                UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            }
+        };
+        let wildcard = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 51820));
+        assert!(bind_or_ipv4(wildcard, bind).is_ok());
+        assert_eq!(
+            *attempts.borrow(),
+            [wildcard, SocketAddr::from((Ipv4Addr::UNSPECIFIED, 51820))]
+        );
+
+        attempts.borrow_mut().clear();
+        let loopback = SocketAddr::from((Ipv6Addr::LOCALHOST, 51820));
+        assert!(
+            bind_or_ipv4(loopback, bind).is_err(),
+            "only the wildcard falls back"
+        );
+        assert_eq!(attempts.borrow().len(), 1);
+
+        let refused = |_: SocketAddr| -> io::Result<UdpSocket> {
+            Err(io::Error::from(io::ErrorKind::AddrInUse))
+        };
+        assert!(
+            bind_or_ipv4(wildcard, refused).is_err(),
+            "other failures are returned"
+        );
+    }
+
+    /// A `[::]` datapath socket carries IPv4 too, so an IPv4 peer still
+    /// reaches it, and it reports itself able to reach IPv6 (#624).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wildcard_ipv6_socket_carries_both_families() {
+        let Ok(transport) = UdpTransport::bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))) else {
+            return; // no IPv6 in this sandbox; the fallback test covers it
+        };
+        let port = transport.socket.local_addr().unwrap().port();
+        if transport.socket.local_addr().unwrap().is_ipv4() {
+            return; // fell back: this kernel has no IPv6
+        }
+        assert!(!transport.ipv4_only);
+        let sender = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        sender
+            .send_to(
+                b"v4",
+                std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
+            )
+            .unwrap();
+        transport
+            .socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut buf = [0u8; 8];
+        let (n, _) = transport.socket.recv_from(&mut buf).unwrap();
+        assert_eq!(buf.get(..n), Some(&b"v4"[..]));
     }
 }
