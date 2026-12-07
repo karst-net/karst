@@ -233,6 +233,12 @@ fn command_run(args: &[&str]) -> ExitCode {
                 karstd::enrollment::INVITATION_ENV
             );
         }
+        Ok(karstd::enrollment::EnvEnrollment::Reenrolled) => {
+            eprintln!(
+                "karstd: replaced this node's identity: enrolled from a new {} (re-keyed by control)",
+                karstd::enrollment::INVITATION_ENV
+            );
+        }
         Ok(_) => {}
         Err(e) => {
             eprintln!(

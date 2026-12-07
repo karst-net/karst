@@ -172,7 +172,25 @@ type fakeDriver struct {
 	destroyed  []string
 	destroyErr error
 	instanceID string
+	rekeys     []rekeyCall
+	rekeyErr   error
 }
+
+type rekeyCall struct {
+	instanceID, allocationID string
+	req                      infraprovision.CreateRequest
+}
+
+func (d *fakeDriver) Rekey(_ context.Context, instanceID, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
+	d.rekeys = append(d.rekeys, rekeyCall{instanceID, allocationID, req})
+	if d.rekeyErr != nil {
+		return infraprovision.Instance{}, d.rekeyErr
+	}
+	return infraprovision.Instance{ID: instanceID}, nil
+}
+
+// plainDriver hides fakeDriver's Rekey: a driver that cannot re-key.
+type plainDriver struct{ infraprovision.Driver }
 
 func (d *fakeDriver) Create(_ context.Context, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
 	d.requests = append(d.requests, req)
@@ -588,4 +606,175 @@ func TestHealth_ADegradedAvenCanBeDeprovisioned(t *testing.T) {
 	require.Equal(t, StateDeprovisioned, a.State, a.FailureReason)
 	require.Empty(t, accounts.peers)
 	require.Equal(t, []string{driver.instanceID}, driver.destroyed)
+}
+
+// degradeAven takes a ready aven's peer offline past offlineThreshold and
+// ticks it into degraded, then backdates its entry into degraded by ago.
+func degradeAven(t *testing.T, e env, deps Deps, a Allocation, peer *nbpeer.Peer, ago time.Duration) Allocation {
+	t.Helper()
+	peer.Status = &nbpeer.PeerStatus{LastSeen: time.Now().UTC().Add(-time.Hour)}
+	tick(t, e, deps)
+	require.Equal(t, StateDegraded, current(t, e, a.ID).State)
+	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", a.ID).Update("updated_at", time.Now().UTC().Add(-ago)).Error)
+	return current(t, e, a.ID)
+}
+
+// ADR-0073: an aven degraded for rekeyAfter is re-keyed in place -- old
+// peer and key gone, a fresh key in a new invitation handed to the driver,
+// the new peer bound -- with its routes untouched throughout.
+func TestRekey_ADegradedAvenIsRekeyedInPlaceAndReturnsToReady(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	a, peer := readyAven(t, e, accounts, deps)
+	oldKey, oldRoutes := a.EnrollKeyID, a.RouteIDs
+
+	a = degradeAven(t, e, deps, a, peer, rekeyAfter/2)
+	tick(t, e, deps)
+	require.Equal(t, StateDegraded, current(t, e, a.ID).State, "not degraded for long enough yet")
+
+	degradeAven(t, e, deps, a, peer, rekeyAfter+time.Minute)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateRekeying, a.State, a.FailureReason)
+	require.Equal(t, 1, a.RekeyAttempts)
+	require.Contains(t, a.FailureReason, "attempt 1 of 3")
+	require.Empty(t, driver.rekeys, "the attempt starts on the next tick")
+
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateRekeying, a.State, a.FailureReason)
+	require.NotContains(t, accounts.peers, peer.ID, "the old peer is deleted before the restart")
+	require.NotContains(t, accounts.keys, oldKey, "the spent key is deleted")
+	require.NotEqual(t, oldKey, a.EnrollKeyID)
+	require.Equal(t, map[string]string{a.EnrollKeyID: a.GroupID}, accounts.keys, "one fresh key, bound to the group")
+	require.Empty(t, a.PeerID)
+	require.NotNil(t, a.RekeyLaunchedAt)
+	require.Len(t, driver.rekeys, 1)
+	call := driver.rekeys[0]
+	require.Equal(t, a.InstanceID, call.instanceID)
+	require.Equal(t, a.ID, call.allocationID)
+	require.Equal(t, a.Image, call.req.Image)
+	require.Equal(t, "SECRET-"+a.EnrollKeyID, decodeInvitation(t, call.req.Invitation)["setup_key"])
+
+	tick(t, e, deps)
+	require.Len(t, driver.rekeys, 1, "a launched attempt waits; it is not relaunched")
+	require.Equal(t, StateRekeying, current(t, e, a.ID).State)
+
+	newPeer := accounts.enroll(a.GroupID)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateReady, a.State, a.FailureReason)
+	require.Equal(t, newPeer, a.PeerID)
+	require.Nil(t, a.RekeyLaunchedAt)
+	require.Empty(t, a.FailureReason)
+	require.Equal(t, oldRoutes, a.RouteIDs, "the routes, and so every client's exit choice, survive")
+	require.Len(t, accounts.routes, 1)
+	require.Equal(t, map[string]bool{activity.SystemInitiator: true}, accounts.initiators)
+
+	// Ready for an hour: the attempt count starts over.
+	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", a.ID).Update("updated_at", time.Now().UTC().Add(-rekeyAttemptsResetAfter-time.Minute)).Error)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateReady, a.State)
+	require.Zero(t, a.RekeyAttempts)
+}
+
+func TestRekey_WaitsOutControlsOwnStartup(t *testing.T) {
+	e := fixture(t)
+	accounts := newFakeAccounts()
+	deps := testDeps(accounts, &fakeDriver{})
+	a, peer := readyAven(t, e, accounts, deps)
+	deps.StartedAt = time.Now()
+	degradeAven(t, e, deps, a, peer, rekeyAfter+time.Minute)
+	tick(t, e, deps)
+	require.Equal(t, StateDegraded, current(t, e, a.ID).State, "every peer looks gone until it reconnects to a new control process")
+}
+
+func TestRekey_GivesUpAfterMaxAttempts(t *testing.T) {
+	e := fixture(t)
+	accounts := newFakeAccounts()
+	deps := testDeps(accounts, &fakeDriver{})
+	a, peer := readyAven(t, e, accounts, deps)
+	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", a.ID).Update("rekey_attempts", maxRekeyAttempts).Error)
+	degradeAven(t, e, deps, a, peer, rekeyAfter+time.Minute)
+	tick(t, e, deps)
+	require.Equal(t, StateDegraded, current(t, e, a.ID).State)
+}
+
+// An attempt whose instance never enrolls ends back in degraded with no
+// peer bound, and that still counts as gone, so the next attempt follows.
+func TestRekey_AnAttemptThatNeverEnrollsIsRetried(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	a, peer := readyAven(t, e, accounts, deps)
+	degradeAven(t, e, deps, a, peer, rekeyAfter+time.Minute)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", a.ID).Update("rekey_launched_at", time.Now().UTC().Add(-enrollTimeout-time.Minute)).Error)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateDegraded, a.State)
+	require.Contains(t, a.FailureReason, "attempt 1 of 3 failed")
+	require.Contains(t, a.FailureReason, "did not enroll")
+	require.Nil(t, a.RekeyLaunchedAt)
+
+	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", a.ID).Update("updated_at", time.Now().UTC().Add(-rekeyAfter-time.Minute)).Error)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateRekeying, a.State, a.FailureReason)
+	require.Equal(t, 2, a.RekeyAttempts)
+}
+
+func TestRekey_ADriverFailureDeletesTheFreshKey(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	a, peer := readyAven(t, e, accounts, deps)
+	driver.rekeyErr = errors.New("service gone")
+	degradeAven(t, e, deps, a, peer, rekeyAfter+time.Minute)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateDegraded, a.State)
+	require.Contains(t, a.FailureReason, "service gone")
+	require.Empty(t, accounts.keys, "no live credential is left behind")
+}
+
+func TestRekey_ADriverThatCannotRekeySaysSoOnce(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	a, peer := readyAven(t, e, accounts, deps)
+	deps.InfraConnections = fakeConnections{driver: plainDriver{driver}}
+	a = degradeAven(t, e, deps, a, peer, rekeyAfter+time.Minute)
+	tick(t, e, deps)
+	got := current(t, e, a.ID)
+	require.Equal(t, StateDegraded, got.State)
+	require.Contains(t, got.FailureReason, infraprovision.ErrRekeyUnsupported.Error())
+	require.WithinDuration(t, a.UpdatedAt, got.UpdatedAt, time.Second, "noting the reason does not restart the degraded clock")
+	tick(t, e, deps)
+	require.Equal(t, got.Revision, current(t, e, a.ID).Revision, "recorded once")
+}
+
+func TestRekey_ARekeyingAvenCanBeDeprovisioned(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	a, peer := readyAven(t, e, accounts, deps)
+	degradeAven(t, e, deps, a, peer, rekeyAfter+time.Minute)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	accounts.enroll(current(t, e, a.ID).GroupID)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateRekeying, a.State)
+	_, err := e.store.RequestDeprovision(scoped(), a.ID, a.Revision)
+	require.NoError(t, err)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateDeprovisioned, a.State, a.FailureReason)
+	require.Empty(t, accounts.peers, "a peer that enrolled mid-attempt is removed too")
+	require.Empty(t, accounts.keys)
 }

@@ -62,6 +62,19 @@ const enrollTimeout = 20 * time.Minute
 // brief network drop, short enough that a stranded aven is noticed.
 const offlineThreshold = 5 * time.Minute
 
+// ADR-0073's re-key policy. rekeyAfter is how long an allocation stays
+// degraded before it is re-keyed (with offlineThreshold, 15 minutes of
+// absence); startupGrace keeps a freshly started control server from
+// re-keying avens that simply have not reconnected to it yet;
+// maxRekeyAttempts bounds attempts until the aven has been ready for
+// rekeyAttemptsResetAfter.
+const (
+	rekeyAfter              = 10 * time.Minute
+	startupGrace            = 10 * time.Minute
+	maxRekeyAttempts        = 3
+	rekeyAttemptsResetAfter = time.Hour
+)
+
 // routeMetric is every aven route's metric. A high number, as the demo's
 // hand-made exit routes used: an aven's routes never outrank a route an
 // administrator made deliberately.
@@ -83,12 +96,19 @@ type Deps struct {
 	// RelayCAPEM, when set, rides in every invitation as relay_ca so the
 	// aven trusts a self-signed estavelle (KARST_ENROLLMENT_RELAY_CA_FILE).
 	RelayCAPEM string
+	// StartedAt is when this control process began driving allocations;
+	// RunWorker sets it. No aven is re-keyed within startupGrace of it.
+	// Zero (tests calling Tick directly) means long ago.
+	StartedAt time.Time
 }
 
 // RunWorker drives every pending aven allocation, across every account, one
 // step per tick. Synchronous for the same reason as estavellealloc's worker:
 // a driver call is slow and side-effecting, and two ticks must never overlap.
 func RunWorker(ctx context.Context, store *Store, deps Deps, interval time.Duration, onError func(error)) {
+	if deps.StartedAt.IsZero() {
+		deps.StartedAt = time.Now()
+	}
 	tick := func() {
 		if err := Tick(ctx, store, deps); err != nil {
 			onError(err)
@@ -142,6 +162,8 @@ func driveOne(ctx scopedContexts, store *Store, deps Deps, allocation Allocation
 		return routeStep(ctx, store, deps, allocation)
 	case StateReady, StateDegraded:
 		return healthStep(ctx, store, deps, allocation)
+	case StateRekeying:
+		return rekeyStep(ctx, store, deps, allocation)
 	case StateRevoking:
 		return revokeStep(ctx, store, deps, allocation)
 	case StateDeprovisioning:
@@ -382,21 +404,193 @@ func routeStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocatio
 // network or the instance changes: the routes stay, so an aven that
 // recovers carries traffic again at once. A failed read is retried next
 // tick, never recorded as a failure.
+//
+// A degraded aven is re-keyed (ADR-0073) once it has been degraded for
+// rekeyAfter, unless control itself started within startupGrace, its
+// attempts are used up, or its driver cannot re-key. A degraded allocation
+// with no bound peer -- a re-key attempt that timed out -- counts as gone.
 func healthStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
-	if allocation.PeerID == "" {
+	connected, problem := false, "no aven peer is bound"
+	if allocation.PeerID != "" {
+		var err error
+		connected, problem, err = peerHealth(ctx.plain, deps, allocation)
+		if err != nil {
+			return err
+		}
+	} else if allocation.State == StateReady {
 		return nil
 	}
-	connected, problem, err := peerHealth(ctx.plain, deps, allocation)
-	if err != nil {
-		return err
-	}
+	var err error
 	switch {
 	case allocation.State == StateReady && problem != "":
 		_, err = store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateReady, StateDegraded, Progress{Reason: problem})
+	case allocation.State == StateReady && allocation.RekeyAttempts > 0 && time.Since(allocation.UpdatedAt) > rekeyAttemptsResetAfter:
+		_, err = store.ResetRekeyAttempts(ctx.alloc, allocation.ID, allocation.Revision)
 	case allocation.State == StateDegraded && connected:
 		_, err = store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateDegraded, StateReady, Progress{Reason: "aven peer " + allocation.PeerID + " is connected again"})
+	case allocation.State == StateDegraded && rekeyDue(deps, allocation):
+		err = startRekey(ctx, store, deps, allocation, problem)
 	}
 	return err
+}
+
+// rekeyDue reports whether a degraded allocation should be re-keyed now.
+func rekeyDue(deps Deps, allocation Allocation) bool {
+	return allocation.RekeyAttempts < maxRekeyAttempts &&
+		time.Since(allocation.UpdatedAt) >= rekeyAfter &&
+		(deps.StartedAt.IsZero() || time.Since(deps.StartedAt) >= startupGrace)
+}
+
+// startRekey moves a degraded allocation to rekeying, if its driver can
+// re-key at all. A driver that cannot leaves it degraded, saying so.
+func startRekey(ctx scopedContexts, store *Store, deps Deps, allocation Allocation, problem string) error {
+	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
+	if err != nil {
+		return fmt.Errorf("re-key: %w", err)
+	}
+	if _, ok := driver.(infraprovision.Rekeyer); !ok {
+		// Recorded once, so the console says why nothing happens.
+		if strings.Contains(allocation.FailureReason, infraprovision.ErrRekeyUnsupported.Error()) {
+			return nil
+		}
+		_, err = store.NoteDegraded(ctx.alloc, allocation.ID, allocation.Revision, problem+"; "+infraprovision.ErrRekeyUnsupported.Error())
+		return err
+	}
+	_, err = store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateDegraded, StateRekeying, Progress{
+		Reason:     fmt.Sprintf("re-keying the aven, attempt %d of %d: %s", allocation.RekeyAttempts+1, maxRekeyAttempts, problem),
+		StartRekey: true,
+	})
+	return err
+}
+
+// rekeyStep drives one ADR-0073 re-key attempt. Until the instance has been
+// restarted (RekeyLaunchedAt unset), each tick -- including one repeating
+// a crashed attempt -- removes every key-enrolled peer in the group,
+// replaces the enroll key, and calls the driver's Rekey; all of it is
+// idempotent. Afterwards it waits, as enrollStep does, for the one peer the
+// new key admits, and binds it. The routes are never touched: they belong
+// to the group, so they serve the new peer as soon as it joins.
+func rekeyStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
+	if allocation.RekeyLaunchedAt == nil {
+		return relaunchForRekey(ctx, store, deps, allocation)
+	}
+	group, err := deps.Accounts.GetGroup(ctx.plain, allocation.AccountID, allocation.GroupID, activity.SystemInitiator)
+	if err != nil {
+		return endRekey(ctx, store, allocation, fmt.Errorf("read aven group: %w", err))
+	}
+	switch len(group.Peers) {
+	case 0:
+		if time.Since(*allocation.RekeyLaunchedAt) > enrollTimeout {
+			return endRekey(ctx, store, allocation, fmt.Errorf("the re-keyed instance did not enroll within %s -- check its logs on the infrastructure connection", enrollTimeout))
+		}
+		return nil
+	case 1:
+	default:
+		return endRekey(ctx, store, allocation, fmt.Errorf("the aven group has %d peers after re-keying; only the instance's own enrollment may join it", len(group.Peers)))
+	}
+	peer, err := deps.Accounts.GetPeer(ctx.plain, allocation.AccountID, group.Peers[0], activity.SystemInitiator)
+	if err != nil {
+		return endRekey(ctx, store, allocation, fmt.Errorf("read enrolled peer: %w", err))
+	}
+	if peer.Meta.GoOS != "" && peer.Meta.GoOS != "linux" {
+		return endRekey(ctx, store, allocation, fmt.Errorf("the enrolled peer reports %s; an aven must be Linux", peer.Meta.GoOS))
+	}
+	_, err = store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateRekeying, StateReady, Progress{
+		Reason: "re-keyed: the instance enrolled as peer " + peer.ID, PeerID: peer.ID,
+	})
+	return err
+}
+
+// relaunchForRekey is rekeyStep's first half: retire the old identity and
+// restart the instance with a fresh key.
+func relaunchForRekey(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
+	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
+	if err != nil {
+		return endRekey(ctx, store, allocation, err)
+	}
+	rekeyer, ok := driver.(infraprovision.Rekeyer)
+	if !ok {
+		return endRekey(ctx, store, allocation, infraprovision.ErrRekeyUnsupported)
+	}
+	// Deleting the peers first is what keeps a partitioned old instance
+	// from coming back next to its replacement: a deleted peer cannot log
+	// in again.
+	if err := deleteEnrolledPeers(ctx.plain, deps, allocation); err != nil {
+		return endRekey(ctx, store, allocation, err)
+	}
+	if err := deps.Accounts.DeleteAvenEnrollKey(ctx.plain, allocation.AccountID, allocation.EnrollKeyID); err != nil {
+		return endRekey(ctx, store, allocation, fmt.Errorf("delete spent enroll key: %w", err))
+	}
+	secret, keyID, err := deps.Accounts.MintAvenEnrollKey(ctx.plain, allocation.AccountID, allocation.ID, allocation.GroupID, enrollKeyExpiry)
+	if err != nil {
+		return endRekey(ctx, store, allocation, fmt.Errorf("mint aven enroll key: %w", err))
+	}
+	invitation, err := Invitation(deps, secret)
+	if err == nil {
+		var instance infraprovision.Instance
+		instance, err = rekeyer.Rekey(ctx.infra, allocation.InstanceID, allocation.ID, infraprovision.CreateRequest{
+			Workload:   infraprovision.WorkloadAven,
+			Invitation: invitation,
+			Image:      allocation.Image,
+		})
+		if err == nil {
+			_, err = store.RecordRekey(ctx.alloc, allocation.ID, allocation.Revision, keyID, instance.ID)
+			return err
+		}
+	}
+	if derr := deps.Accounts.DeleteAvenEnrollKey(ctx.plain, allocation.AccountID, keyID); derr != nil {
+		log.WithError(derr).WithField("allocation_id", allocation.ID).Warn("karst: aven allocation: could not delete the unused enroll key")
+	}
+	return endRekey(ctx, store, allocation, err)
+}
+
+// endRekey ends a failed attempt: back to degraded with the reason, noting
+// when no attempts are left.
+func endRekey(ctx scopedContexts, store *Store, allocation Allocation, cause error) error {
+	reason := fmt.Sprintf("re-key attempt %d of %d failed: %s", allocation.RekeyAttempts, maxRekeyAttempts, cause)
+	if allocation.RekeyAttempts >= maxRekeyAttempts {
+		reason += "; no attempts left -- deprovision and re-create the aven"
+	}
+	if _, err := store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateRekeying, StateDegraded, Progress{Reason: reason}); err != nil {
+		log.WithError(err).WithField("allocation_id", allocation.ID).Error("karst: aven allocation: re-key failed, and recording that also failed")
+	}
+	return cause
+}
+
+// deleteEnrolledPeers deletes the bound peer and any other peer in the
+// group that looks like an instance's own enrollment -- created after the
+// allocation, by a setup key rather than a user -- as revokeStep does, so
+// an administrator's device added by hand is never deleted.
+func deleteEnrolledPeers(ctx context.Context, deps Deps, allocation Allocation) error {
+	peers := []string{}
+	if allocation.PeerID != "" {
+		peers = append(peers, allocation.PeerID)
+	}
+	group, err := deps.Accounts.GetGroup(ctx, allocation.AccountID, allocation.GroupID, activity.SystemInitiator)
+	if err != nil {
+		return fmt.Errorf("read aven group: %w", err)
+	}
+	for _, id := range group.Peers {
+		if slices.Contains(peers, id) {
+			continue
+		}
+		peer, err := deps.Accounts.GetPeer(ctx, allocation.AccountID, id, activity.SystemInitiator)
+		if err != nil {
+			if isNotFound(err) {
+				continue
+			}
+			return fmt.Errorf("read peer %s: %w", id, err)
+		}
+		if peer.UserID == "" && !peer.CreatedAt.Before(allocation.CreatedAt) {
+			peers = append(peers, id)
+		}
+	}
+	for _, id := range peers {
+		if err := deps.Accounts.DeletePeer(ctx, allocation.AccountID, id, activity.SystemInitiator); err != nil && !isNotFound(err) {
+			return fmt.Errorf("delete peer %s: %w", id, err)
+		}
+	}
+	return nil
 }
 
 // peerHealth reads the aven's peer: whether it is connected now, and why it

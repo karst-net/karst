@@ -6,8 +6,8 @@
 // #592), and drives it through a durable state machine:
 //
 //	requested -> provisioning -> routing -> ready
-//	ready <-> degraded
-//	ready/degraded/failed -> revoking -> deprovisioning -> deprovisioned
+//	ready <-> degraded -> rekeying -> ready (or back to degraded)
+//	ready/degraded/rekeying/failed -> revoking -> deprovisioning -> deprovisioned
 //	any in-flight step -> failed
 //
 // requested: control creates the aven's own system-managed group, mints a
@@ -19,7 +19,10 @@
 // subnets) with the group as their peer group, offered to the permitted
 // groups. ready: the worker keeps watching the aven's peer; one offline for
 // longer than offlineThreshold, or gone, is degraded until it reconnects
-// (issue #606). Teardown withdraws the routes, deletes the key and the peer, then
+// (issue #606). rekeying: an aven degraded for long enough is given a fresh
+// identity on its existing instance -- old peer deleted, a new single-use
+// key minted, the instance restarted with it -- keeping its group and
+// routes (ADR-0073). Teardown withdraws the routes, deletes the key and the peer, then
 // destroys the instance and the group -- so nothing is left offering a route
 // through compute the system believes torn down.
 //
@@ -59,6 +62,7 @@ const (
 	StateRouting        = "routing"
 	StateReady          = "ready"
 	StateDegraded       = "degraded"
+	StateRekeying       = "rekeying"
 	StateRevoking       = "revoking"
 	StateDeprovisioning = "deprovisioning"
 	StateDeprovisioned  = "deprovisioned"
@@ -89,27 +93,32 @@ func accountFromContext(ctx context.Context) (string, error) {
 // RouteIDs are recorded as the steps that create them land, so teardown
 // removes exactly what was made.
 type Allocation struct {
-	AccountID         string    `gorm:"primaryKey;size:64" json:"-"`
-	ID                string    `gorm:"primaryKey;size:64" json:"id"`
-	Name              string    `gorm:"not null" json:"name"`
-	InfraConnectionID string    `gorm:"not null" json:"infra_connection_id"`
-	Location          string    `gorm:"not null" json:"location"`
-	ExitV4            bool      `json:"exit_v4,omitempty"`
-	ExitV6            bool      `json:"exit_v6,omitempty"`
-	Subnets           []string  `gorm:"serializer:json" json:"subnets,omitempty"`
-	PermittedGroups   []string  `gorm:"serializer:json" json:"permitted_groups,omitempty"`
-	Image             string    `gorm:"not null" json:"image"`
-	State             string    `gorm:"not null;index" json:"state"`
-	FailedStep        string    `json:"failed_step,omitempty"`
-	FailureReason     string    `json:"failure_reason,omitempty"`
-	GroupID           string    `json:"group_id,omitempty"`
-	EnrollKeyID       string    `json:"enroll_key_id,omitempty"`
-	InstanceID        string    `json:"instance_id,omitempty"`
-	PeerID            string    `json:"peer_id,omitempty"`
-	RouteIDs          []string  `gorm:"serializer:json" json:"route_ids,omitempty"`
-	Revision          uint64    `gorm:"not null;default:0" json:"revision"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	AccountID         string   `gorm:"primaryKey;size:64" json:"-"`
+	ID                string   `gorm:"primaryKey;size:64" json:"id"`
+	Name              string   `gorm:"not null" json:"name"`
+	InfraConnectionID string   `gorm:"not null" json:"infra_connection_id"`
+	Location          string   `gorm:"not null" json:"location"`
+	ExitV4            bool     `json:"exit_v4,omitempty"`
+	ExitV6            bool     `json:"exit_v6,omitempty"`
+	Subnets           []string `gorm:"serializer:json" json:"subnets,omitempty"`
+	PermittedGroups   []string `gorm:"serializer:json" json:"permitted_groups,omitempty"`
+	Image             string   `gorm:"not null" json:"image"`
+	State             string   `gorm:"not null;index" json:"state"`
+	FailedStep        string   `json:"failed_step,omitempty"`
+	FailureReason     string   `json:"failure_reason,omitempty"`
+	GroupID           string   `json:"group_id,omitempty"`
+	EnrollKeyID       string   `json:"enroll_key_id,omitempty"`
+	InstanceID        string   `json:"instance_id,omitempty"`
+	PeerID            string   `json:"peer_id,omitempty"`
+	RouteIDs          []string `gorm:"serializer:json" json:"route_ids,omitempty"`
+	// RekeyAttempts counts ADR-0073 re-keys since the aven was last ready
+	// for rekeyAttemptsResetAfter; RekeyLaunchedAt is set once the current
+	// attempt has restarted the instance, and cleared on leaving rekeying.
+	RekeyAttempts   int        `gorm:"not null;default:0" json:"rekey_attempts,omitempty"`
+	RekeyLaunchedAt *time.Time `json:"-"`
+	Revision        uint64     `gorm:"not null;default:0" json:"revision"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 func (Allocation) TableName() string { return "karst_aven_allocations" }
@@ -160,7 +169,9 @@ func validTransition(from, to string) bool {
 	case StateReady:
 		return to == StateDegraded || to == StateRevoking
 	case StateDegraded:
-		return to == StateReady || to == StateRevoking
+		return to == StateReady || to == StateRekeying || to == StateRevoking
+	case StateRekeying:
+		return to == StateReady || to == StateDegraded || to == StateRevoking
 	case StateFailed:
 		return to == StateRevoking
 	case StateRevoking:
@@ -376,6 +387,8 @@ type Progress struct {
 	InstanceID  string
 	PeerID      string
 	RouteIDs    []string
+	// StartRekey counts one more ADR-0073 re-key attempt.
+	StartRekey bool
 }
 
 // Transition is one compare-and-set state change: both expectedRevision and
@@ -410,7 +423,7 @@ func (s *Store) Transition(ctx context.Context, id string, expectedRevision uint
 		switch to {
 		case StateFailed:
 			current.FailedStep, current.FailureReason = expectedState, progress.Reason
-		case StateDegraded:
+		case StateDegraded, StateRekeying:
 			current.FailedStep, current.FailureReason = "", progress.Reason
 		default:
 			current.FailedStep, current.FailureReason = "", ""
@@ -427,8 +440,14 @@ func (s *Store) Transition(ctx context.Context, id string, expectedRevision uint
 		if progress.RouteIDs != nil {
 			current.RouteIDs = progress.RouteIDs
 		}
+		if progress.StartRekey {
+			current.RekeyAttempts++
+		}
+		if to != StateRekeying {
+			current.RekeyLaunchedAt = nil
+		}
 		result := tx.Model(&Allocation{}).Where("account_id = ? AND id = ? AND revision = ?", account, id, expectedRevision).
-			Select("State", "Revision", "UpdatedAt", "FailedStep", "FailureReason", "EnrollKeyID", "InstanceID", "PeerID", "RouteIDs").
+			Select("State", "Revision", "UpdatedAt", "FailedStep", "FailureReason", "EnrollKeyID", "InstanceID", "PeerID", "RouteIDs", "RekeyAttempts", "RekeyLaunchedAt").
 			Updates(&current)
 		if result.Error != nil {
 			return result.Error
@@ -444,8 +463,8 @@ func (s *Store) Transition(ctx context.Context, id string, expectedRevision uint
 	return &current, nil
 }
 
-// RequestDeprovision is the console's entry into teardown: a ready, degraded
-// or failed allocation moves to StateRevoking, and the worker takes it from there.
+// RequestDeprovision is the console's entry into teardown: a ready, degraded,
+// rekeying or failed allocation moves to StateRevoking, and the worker takes it from there.
 func (s *Store) RequestDeprovision(ctx context.Context, id string, expectedRevision uint64) (*Allocation, error) {
 	current, err := s.Get(ctx, id)
 	if err != nil {
@@ -454,10 +473,76 @@ func (s *Store) RequestDeprovision(ctx context.Context, id string, expectedRevis
 	if current.Revision != expectedRevision {
 		return nil, ErrExists
 	}
-	if current.State != StateReady && current.State != StateDegraded && current.State != StateFailed {
+	if current.State != StateReady && current.State != StateDegraded && current.State != StateRekeying && current.State != StateFailed {
 		return nil, fmt.Errorf("%w: allocation is still in progress", ErrInvalid)
 	}
 	return s.Transition(ctx, id, expectedRevision, current.State, StateRevoking, Progress{Reason: "deprovision requested"})
+}
+
+// RecordRekey records that the current re-key attempt restarted the aven
+// with a fresh key (ADR-0073): the new key and instance, no bound peer (the
+// old one was deleted), and when the attempt's enrollment wait began.
+func (s *Store) RecordRekey(ctx context.Context, id string, expectedRevision uint64, keyID, instanceID string) (*Allocation, error) {
+	now := time.Now().UTC()
+	return s.update(ctx, id, expectedRevision, StateRekeying, "instance restarted with a fresh key; waiting for it to enroll", func(a *Allocation) {
+		a.EnrollKeyID, a.InstanceID, a.PeerID, a.RekeyLaunchedAt = keyID, instanceID, "", &now
+	})
+}
+
+// NoteDegraded replaces a degraded allocation's reason without changing its
+// state.
+func (s *Store) NoteDegraded(ctx context.Context, id string, expectedRevision uint64, reason string) (*Allocation, error) {
+	return s.update(ctx, id, expectedRevision, StateDegraded, reason, func(a *Allocation) {
+		a.FailureReason = reason
+	})
+}
+
+// ResetRekeyAttempts clears the attempt count of an aven that has stayed
+// ready for rekeyAttemptsResetAfter.
+func (s *Store) ResetRekeyAttempts(ctx context.Context, id string, expectedRevision uint64) (*Allocation, error) {
+	return s.update(ctx, id, expectedRevision, StateReady, "ready long enough: re-key attempts reset", func(a *Allocation) {
+		a.RekeyAttempts = 0
+	})
+}
+
+// update is a compare-and-set change that keeps the state: like
+// Transition, it bumps the revision and records a history entry. It leaves
+// UpdatedAt alone, which marks when the allocation entered its state --
+// the clock rekeyAfter and rekeyAttemptsResetAfter run on.
+func (s *Store) update(ctx context.Context, id string, expectedRevision uint64, state, reason string, change func(*Allocation)) (*Allocation, error) {
+	account, err := accountFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	var current Allocation
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("account_id = ? AND id = ?", account, id).First(&current).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if current.Revision != expectedRevision || current.State != state {
+			return ErrExists
+		}
+		change(&current)
+		current.Revision++
+		result := tx.Model(&Allocation{}).Where("account_id = ? AND id = ? AND revision = ?", account, id, expectedRevision).
+			Select("Revision", "FailureReason", "EnrollKeyID", "InstanceID", "PeerID", "RekeyAttempts", "RekeyLaunchedAt").
+			UpdateColumns(&current) // UpdateColumns: GORM must not bump updated_at
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrExists
+		}
+		return tx.Create(&AllocationHistory{AccountID: account, AllocationID: id, FromState: state, ToState: state, Reason: reason, CreatedAt: now}).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &current, nil
 }
 
 // Delete removes a row that holds nothing: never started (requested) or
@@ -497,7 +582,7 @@ func (s *Store) Delete(ctx context.Context, id string, expectedRevision uint64) 
 func (s *Store) PendingAcrossAccounts(ctx context.Context) ([]Allocation, error) {
 	rows := make([]Allocation, 0)
 	err := s.db.WithContext(ctx).
-		Where("state IN ?", []string{StateRequested, StateProvisioning, StateRouting, StateReady, StateDegraded, StateRevoking, StateDeprovisioning}).
+		Where("state IN ?", []string{StateRequested, StateProvisioning, StateRouting, StateReady, StateDegraded, StateRekeying, StateRevoking, StateDeprovisioning}).
 		Order("created_at, id").
 		Find(&rows).Error
 	if err != nil {

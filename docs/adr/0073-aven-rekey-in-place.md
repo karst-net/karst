@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # ADR-0073: Re-key a stranded aven in place
 
-- **Status:** Proposed
+- **Status:** Accepted (implementation notes below)
 - **Date:** 2026-12-06
 - **Deciders:** Project owner (issue #606)
 - **Related:** [#606](https://github.com/karst-net/karst/issues/606), ADR-0071, ADR-0072
@@ -220,3 +220,35 @@ new capability.
   should stop the old instance before minting, not only after.
 - Operators need recovery faster than 15 minutes. The thresholds are
   constants and can become per-allocation settings.
+
+---
+
+## Implementation notes
+
+Implemented as decided, with these differences:
+
+- **`Rekey` is an optional interface, and takes the whole request.**
+  `infraprovision.Rekeyer` has `Rekey(ctx, instanceID, allocationID,
+  req CreateRequest)`. It isn't a method on `Driver`, so estavelle-only
+  drivers and test fakes need no stub; a driver that doesn't implement it
+  is the "cannot re-key" case. It takes the allocation ID and an aven
+  `CreateRequest` (image and invitation), not just the invitation. A
+  Kubernetes aven pod that was evicted and removed can then be recreated,
+  since nothing else would remember its image.
+- **A driver that can't re-key** leaves the allocation `degraded`, and
+  the reason is updated once to say so. No attempt is counted.
+- **A failed attempt deletes its fresh key**, as `provisionStep` does
+  when a launch fails, so a failure leaves no live credential.
+- **Each attempt clears the whole group,** not just the bound peer. It
+  deletes every key-enrolled peer created after the allocation, using
+  `revokeStep`'s rule. So a peer left over from a crashed attempt can't
+  make the next enrollment wait see two peers.
+- **Timers.**
+  - `updated_at` marks when the allocation entered its current state.
+    That is the clock for both "degraded for 10 minutes" and "ready for an
+    hour". Same-state updates leave it alone: re-key bookkeeping, a
+    degraded reason changing, attempts being reset.
+  - The enrollment wait runs from `rekey_launched_at` instead. That field
+    is internal, and cleared whenever the allocation leaves `rekeying`.
+- **API.** The API shows `rekey_attempts`, and `failure_reason` explains
+  `rekeying` as well as `degraded`.

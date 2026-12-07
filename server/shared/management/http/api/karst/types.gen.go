@@ -110,6 +110,7 @@ const (
 	AvenAllocationStateFailed         AvenAllocationState = "failed"
 	AvenAllocationStateProvisioning   AvenAllocationState = "provisioning"
 	AvenAllocationStateReady          AvenAllocationState = "ready"
+	AvenAllocationStateRekeying       AvenAllocationState = "rekeying"
 	AvenAllocationStateRequested      AvenAllocationState = "requested"
 	AvenAllocationStateRevoking       AvenAllocationState = "revoking"
 	AvenAllocationStateRouting        AvenAllocationState = "routing"
@@ -129,6 +130,8 @@ func (e AvenAllocationState) Valid() bool {
 	case AvenAllocationStateProvisioning:
 		return true
 	case AvenAllocationStateReady:
+		return true
+	case AvenAllocationStateRekeying:
 		return true
 	case AvenAllocationStateRequested:
 		return true
@@ -1973,7 +1976,7 @@ type AvenAllocation struct {
 	// FailedStep Only meaningful while state is failed.
 	FailedStep *AvenAllocationFailedStep `json:"failed_step,omitempty"`
 
-	// FailureReason Why the allocation failed or is degraded.
+	// FailureReason Why the allocation failed or is degraded
 	FailureReason *string `json:"failure_reason,omitempty"`
 
 	// GroupId The aven's system-managed group -- its routes' peer group and its enroll key's only auto-group.
@@ -1990,12 +1993,15 @@ type AvenAllocation struct {
 	// PeerId The peer the instance enrolled as
 	PeerId          *string   `json:"peer_id,omitempty"`
 	PermittedGroups *[]string `json:"permitted_groups,omitempty"`
-	Revision        *int      `json:"revision,omitempty"`
+
+	// RekeyAttempts Re-key attempts (ADR-0073) since the aven was last ready for an hour; control stops at 3.
+	RekeyAttempts *int `json:"rekey_attempts,omitempty"`
+	Revision      *int `json:"revision,omitempty"`
 
 	// RouteIds The routes the aven offers
 	RouteIds *[]string `json:"route_ids,omitempty"`
 
-	// State provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects.
+	// State provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects. rekeying: degraded for 10 minutes, so control is giving the aven a fresh identity on its existing instance (ADR-0073); its routes stay.
 	State     *AvenAllocationState `json:"state,omitempty"`
 	Subnets   *[]string            `json:"subnets,omitempty"`
 	UpdatedAt *time.Time           `json:"updated_at,omitempty"`
@@ -2004,7 +2010,7 @@ type AvenAllocation struct {
 // AvenAllocationFailedStep Only meaningful while state is failed.
 type AvenAllocationFailedStep string
 
-// AvenAllocationState provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects.
+// AvenAllocationState provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects. rekeying: degraded for 10 minutes, so control is giving the aven a fresh identity on its existing instance (ADR-0073); its routes stay.
 type AvenAllocationState string
 
 // AvenAllocationRequest At least one of exit_v4, exit_v6 or subnets.

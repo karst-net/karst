@@ -153,6 +153,24 @@ type Driver interface {
 	Destroy(ctx context.Context, instanceID string) (string, error)
 }
 
+// Rekeyer is implemented by drivers that can restart an aven with a new
+// invitation (ADR-0073): the aven's identity is replaced in place, on the
+// instance it already runs on, after control deleted its old peer and
+// minted a fresh single-use key. A driver that does not implement it
+// cannot re-key; callers report ErrRekeyUnsupported.
+type Rekeyer interface {
+	// Rekey restarts allocationID's aven, instanceID, with req (an aven
+	// request carrying its image and the new invitation) and returns the
+	// instance to track from now on: instanceID itself unless the driver
+	// had to replace it. Safe to call again with the same request after a
+	// crash or an error.
+	Rekey(ctx context.Context, instanceID, allocationID string, req CreateRequest) (Instance, error)
+}
+
+// ErrRekeyUnsupported is reported for an aven whose connection's driver is
+// not a Rekeyer.
+var ErrRekeyUnsupported = errors.New("this infrastructure connection's driver cannot re-key an aven")
+
 // TLSServerNameFor derives the stable, unique, whitespace-free ASCII
 // correlation label a Driver implementation uses -- SHA-256(token), first
 // 6 bytes, lowercase hex, dotted with suffix so two drivers' labels (or a

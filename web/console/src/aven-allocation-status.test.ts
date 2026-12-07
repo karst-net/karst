@@ -22,6 +22,12 @@ test("a degraded aven is danger and says why", () => {
   expect(status.label).toContain("offline since");
 });
 
+test("re-keying is a warning that counts its attempt", () => {
+  const status = avenAllocationStatus(allocation("rekeying", { rekey_attempts: 2 }));
+  expect(status.state).toBe("warning");
+  expect(status.label).toContain("attempt 2 of 3");
+});
+
 test("a failure names its step and reason", () => {
   const status = avenAllocationStatus(allocation("failed", { failed_step: "provisioning", failure_reason: "did not enroll" }));
   expect(status.state).toBe("danger");

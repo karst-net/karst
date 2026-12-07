@@ -30,7 +30,10 @@
 # already enrolled instead of presenting the spent invitation again. A task
 # rescheduled onto a different instance cannot, and stays down until the
 # allocation is replaced; control marks such an allocation degraded once its
-# peer has been offline for 5 minutes (issue #606). The volume left on the old instance holds only a
+# peer has been offline for 5 minutes (issue #606), and 10 minutes later
+# re-keys it (ADR-0073): a fresh invitation in the secret below and a forced
+# new deployment. karstd replaces its identity when the invitation differs
+# from the one it enrolled from, even on this same volume. The volume left on the old instance holds only a
 # revoked peer's keys once the allocation is torn down.
 #
 # The invitation reaches the task through Secrets Manager, not a stack
