@@ -547,6 +547,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 			ServerKEMPin:     static.PublicKey(),
 			ServerVerifyPin:  srvIdentity.Public(),
 			RelayCAPEM:       enrollmentRelayCAPEM,
+			Sessions:         nodes,
 		}, relayAllocatePollInterval, func(err error) {
 			log.WithError(err).Error("karst: aven allocation: worker tick failed")
 		})

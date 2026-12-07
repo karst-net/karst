@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/management/internals/karst/infraprovision"
+	"github.com/netbirdio/netbird/management/internals/karst/node"
 	"github.com/netbirdio/netbird/management/server/activity"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/types"
@@ -159,9 +160,44 @@ func (f *fakeAccounts) DeleteAvenEnrollKey(_ context.Context, _, keyID string) e
 // the allocation's group.
 func (f *fakeAccounts) enroll(groupID string) string {
 	id := f.id("peer-")
-	f.peers[id] = &nbpeer.Peer{ID: id, Meta: nbpeer.PeerSystemMeta{GoOS: "linux"}, CreatedAt: time.Now().UTC(), Status: &nbpeer.PeerStatus{Connected: true, LastSeen: time.Now().UTC()}}
+	f.peers[id] = &nbpeer.Peer{ID: id, Key: "key-" + id, Meta: nbpeer.PeerSystemMeta{GoOS: "linux"}, CreatedAt: time.Now().UTC(), Status: &nbpeer.PeerStatus{Connected: true, LastSeen: time.Now().UTC()}}
 	f.groups[groupID].Peers = append(f.groups[groupID].Peers, id)
 	return id
+}
+
+// fakeSessions reports Karst control-channel sessions from the fake peers'
+// Status, so a test can say "online" or "offline since" in one place. The
+// production worker never reads Status itself: karstd never updates it.
+type fakeSessions struct{ accounts *fakeAccounts }
+
+func (f fakeSessions) peerByKey(handle string) *nbpeer.Peer {
+	for _, p := range f.accounts.peers {
+		if p.Key == handle {
+			return p
+		}
+	}
+	return nil
+}
+
+func (f fakeSessions) ConnectedHandles(handles []string) (map[string]struct{}, error) {
+	connected := map[string]struct{}{}
+	for _, h := range handles {
+		if p := f.peerByKey(h); p != nil && p.Status != nil && p.Status.Connected {
+			connected[h] = struct{}{}
+		}
+	}
+	return connected, nil
+}
+
+func (f fakeSessions) SessionsForHandles(handles []string, _ int) ([]node.DeviceSession, error) {
+	var sessions []node.DeviceSession
+	for _, h := range handles {
+		if p := f.peerByKey(h); p != nil && p.Status != nil && !p.Status.LastSeen.IsZero() {
+			ended := p.Status.LastSeen
+			sessions = append(sessions, node.DeviceSession{Handle: h, StartedAt: ended.Add(-time.Hour), LastSeenAt: ended, EndedAt: &ended})
+		}
+	}
+	return sessions, nil
 }
 
 type fakeDriver struct {
@@ -223,6 +259,7 @@ func testDeps(accounts *fakeAccounts, driver *fakeDriver) Deps {
 	return Deps{
 		InfraConnections: fakeConnections{driver: driver},
 		Accounts:         accounts,
+		Sessions:         fakeSessions{accounts},
 		ControlAPIBase:   "https://control.example:33073/api",
 		ServerKEMPin:     []byte{0xaa, 0xbb},
 		ServerVerifyPin:  []byte{0xcc},
@@ -777,4 +814,59 @@ func TestRekey_ARekeyingAvenCanBeDeprovisioned(t *testing.T) {
 	require.Equal(t, StateDeprovisioned, a.State, a.FailureReason)
 	require.Empty(t, accounts.peers, "a peer that enrolled mid-attempt is removed too")
 	require.Empty(t, accounts.keys)
+}
+
+// Found live on rc.69: karstd never touches the peer row's Status, so it
+// reads disconnected, last seen at enrollment, for as long as the aven runs.
+// Judged by Status, every healthy aven was degraded five minutes after
+// enrolling and re-keyed ten minutes later. Its control-channel session is
+// what says it is online.
+func TestHealth_AnAvenWithALiveControlSessionStaysReadyWhateverItsPeerStatusSays(t *testing.T) {
+	e := fixture(t)
+	nodes, err := node.NewStore(e.db)
+	require.NoError(t, err)
+	accounts := newFakeAccounts()
+	deps := testDeps(accounts, &fakeDriver{})
+	deps.Sessions = nodes
+	a, peer := readyAven(t, e, accounts, deps)
+
+	// Exactly what control held for the rc.69 aven.
+	enrolledAt := time.Now().UTC().Add(-time.Hour)
+	peer.Status = &nbpeer.PeerStatus{Connected: false, LastSeen: enrolledAt}
+	session, err := nodes.OpenSession(peer.Key, "203.0.113.7", enrolledAt)
+	require.NoError(t, err)
+	tick(t, e, deps)
+	require.Equal(t, StateReady, current(t, e, a.ID).State, "its session is live")
+
+	// The session ending is what takes it offline, timed from the end.
+	require.NoError(t, nodes.CloseSession(session, time.Now().UTC().Add(-offlineThreshold/2)))
+	tick(t, e, deps)
+	require.Equal(t, StateReady, current(t, e, a.ID).State, "not offline for long enough yet")
+
+	// CloseSession closes once; move the recorded end further back.
+	longAgo := time.Now().UTC().Add(-offlineThreshold - time.Minute)
+	require.NoError(t, e.db.Model(&node.DeviceSession{}).Where("id = ?", session).Updates(map[string]any{"ended_at": longAgo, "last_seen_at": longAgo}).Error)
+	tick(t, e, deps)
+	got := current(t, e, a.ID)
+	require.Equal(t, StateDegraded, got.State)
+	require.Contains(t, got.FailureReason, "offline since")
+
+	// Reconnecting is a new session.
+	_, err = nodes.OpenSession(peer.Key, "203.0.113.7", time.Now().UTC())
+	require.NoError(t, err)
+	tick(t, e, deps)
+	require.Equal(t, StateReady, current(t, e, a.ID).State)
+}
+
+// Without a session store there is nothing to judge an aven by, and the
+// worker must not call a healthy one offline.
+func TestHealth_WithoutSessionsAnAvenIsNeverDegraded(t *testing.T) {
+	e := fixture(t)
+	accounts := newFakeAccounts()
+	deps := testDeps(accounts, &fakeDriver{})
+	deps.Sessions = nil
+	a, peer := readyAven(t, e, accounts, deps)
+	peer.Status = &nbpeer.PeerStatus{LastSeen: time.Now().UTC().Add(-time.Hour)}
+	tick(t, e, deps)
+	require.Equal(t, StateReady, current(t, e, a.ID).State)
 }

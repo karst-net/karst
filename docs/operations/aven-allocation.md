@@ -166,9 +166,11 @@ forwarding inside the pod. The namespace's admission policy must allow both.
   `aven: <name> (<id>)`. Don't add peers to it by hand: two peers in the group
   fail the allocation.
 - **When it goes offline**, the allocation shows `degraded` with the reason.
-  That happens once its peer has been disconnected for more than 5 minutes,
-  or has been deleted. Its routes stay in place, and it returns to `ready` as
-  soon as the peer reconnects.
+  That happens once the node has had no control-channel session for more
+  than 5 minutes, or its peer has been deleted. Its routes stay in place,
+  and it returns to `ready` as soon as the node reconnects. The peer's own
+  "connected" and "last seen" fields don't count: karstd doesn't update
+  them.
 - **A degraded aven is re-keyed** after 10 more minutes (ADR-0073). Control
   deletes its old peer, mints a fresh single-use key, and restarts the
   instance with it: on AWS by updating the invitation secret and forcing a

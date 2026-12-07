@@ -252,3 +252,9 @@ Implemented as decided, with these differences:
     is internal, and cleared whenever the allocation leaves `rekeying`.
 - **API.** The API shows `rekey_attempts`, and `failure_reason` explains
   `rekeying` as well as `degraded`.
+- **Liveness.** "Offline" means the node holds no Karst control-channel
+  session (`node.DeviceSession`), timed from when its last session ended.
+  The first version read the peer row's `Status`, which only NetBird's gRPC
+  Sync updates and karstd never does. Found on rc.69: every healthy aven
+  went `degraded` five minutes after enrolling and was re-keyed ten minutes
+  later.
