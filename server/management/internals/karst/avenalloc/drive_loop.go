@@ -57,6 +57,11 @@ const enrollKeyExpiry = 15 * time.Minute
 // will, plus slack for a slow image pull to finish failing.
 const enrollTimeout = 20 * time.Minute
 
+// offlineThreshold is how long a ready aven's peer may be disconnected before
+// the allocation is degraded: long enough to ride out a task restart or a
+// brief network drop, short enough that a stranded aven is noticed.
+const offlineThreshold = 5 * time.Minute
+
 // routeMetric is every aven route's metric. A high number, as the demo's
 // hand-made exit routes used: an aven's routes never outrank a route an
 // administrator made deliberately.
@@ -135,6 +140,8 @@ func driveOne(ctx scopedContexts, store *Store, deps Deps, allocation Allocation
 		return enrollStep(ctx, store, deps, allocation)
 	case StateRouting:
 		return routeStep(ctx, store, deps, allocation)
+	case StateReady, StateDegraded:
+		return healthStep(ctx, store, deps, allocation)
 	case StateRevoking:
 		return revokeStep(ctx, store, deps, allocation)
 	case StateDeprovisioning:
@@ -364,6 +371,56 @@ func routeStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocatio
 		Reason: fmt.Sprintf("offering %d route(s)", len(ids)), RouteIDs: ids,
 	})
 	return err
+}
+
+// healthStep watches a ready aven's peer (issue #606). karstd keeps its
+// enrolled identity on the instance and its enroll key is single-use, so a
+// task replaced without that state can never rejoin by itself, and the
+// allocation must not go on reporting ready. A peer that is gone, or has
+// been disconnected for longer than offlineThreshold, degrades the
+// allocation; only a connected peer brings it back to ready. Nothing on the
+// network or the instance changes: the routes stay, so an aven that
+// recovers carries traffic again at once. A failed read is retried next
+// tick, never recorded as a failure.
+func healthStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
+	if allocation.PeerID == "" {
+		return nil
+	}
+	connected, problem, err := peerHealth(ctx.plain, deps, allocation)
+	if err != nil {
+		return err
+	}
+	switch {
+	case allocation.State == StateReady && problem != "":
+		_, err = store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateReady, StateDegraded, Progress{Reason: problem})
+	case allocation.State == StateDegraded && connected:
+		_, err = store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateDegraded, StateReady, Progress{Reason: "aven peer " + allocation.PeerID + " is connected again"})
+	}
+	return err
+}
+
+// peerHealth reads the aven's peer: whether it is connected now, and why it
+// counts as unhealthy ("" while it is connected or disconnected for no
+// longer than offlineThreshold).
+func peerHealth(ctx context.Context, deps Deps, allocation Allocation) (connected bool, problem string, err error) {
+	peer, err := deps.Accounts.GetPeer(ctx, allocation.AccountID, allocation.PeerID, activity.SystemInitiator)
+	if err != nil {
+		if isNotFound(err) {
+			return false, fmt.Sprintf("aven peer %s no longer exists; deprovision and re-create the aven", allocation.PeerID), nil
+		}
+		return false, "", fmt.Errorf("read aven peer %s: %w", allocation.PeerID, err)
+	}
+	if peer.Status != nil && peer.Status.Connected {
+		return true, "", nil
+	}
+	since := allocation.UpdatedAt
+	if peer.Status != nil && !peer.Status.LastSeen.IsZero() {
+		since = peer.Status.LastSeen
+	}
+	if time.Since(since) <= offlineThreshold {
+		return false, "", nil
+	}
+	return false, fmt.Sprintf("aven peer %s has been offline since %s. If its instance was replaced, it lost its enrolled identity and cannot rejoin (issue #606); deprovision and re-create the aven", allocation.PeerID, since.UTC().Format(time.RFC3339)), nil
 }
 
 // revokeStep withdraws everything that lets the aven carry traffic before

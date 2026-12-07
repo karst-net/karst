@@ -165,6 +165,13 @@ forwarding inside the pod. The namespace's admission policy must allow both.
 - **The aven's group is managed by control.** It is named
   `aven: <name> (<id>)`. Don't add peers to it by hand: two peers in the group
   fail the allocation.
+- **When it goes offline**, the allocation shows `degraded` with the reason.
+  That happens once its peer has been disconnected for more than 5 minutes,
+  or has been deleted. Its routes stay in place, and it returns to `ready` as
+  soon as the peer reconnects. An aven whose instance was replaced can't
+  reconnect: karstd's enrolled identity stays on the old instance, and the
+  enroll key was single-use (issue #606). If it stays degraded, deprovision it
+  and provision it again.
 - **When it fails**, the allocation shows the step and the reason. Deprovision
   it to clean up whatever was created, then provision again. To check the
   node itself, read the instance's logs on the connection (CloudWatch stream

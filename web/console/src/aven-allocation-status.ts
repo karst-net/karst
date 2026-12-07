@@ -9,6 +9,7 @@ import type { AvenAllocation } from "@karst-net/api-client";
 export function avenAllocationStatus(allocation: AvenAllocation): { state: StatusState; label: string } {
   switch (allocation.state) {
     case "ready": return { state: "healthy", label: "Ready" };
+    case "degraded": return { state: "danger", label: `Offline: ${allocation.failure_reason || "the aven's peer is not connected"}` };
     case "requested": return { state: "unknown", label: "Requested" };
     case "provisioning": return { state: "unknown", label: "Launching — waiting for the node to enroll" };
     case "routing": return { state: "unknown", label: "Enrolled — offering routes" };

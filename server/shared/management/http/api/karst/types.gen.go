@@ -104,6 +104,7 @@ func (e AvenAllocationFailedStep) Valid() bool {
 
 // Defines values for AvenAllocationState.
 const (
+	AvenAllocationStateDegraded       AvenAllocationState = "degraded"
 	AvenAllocationStateDeprovisioned  AvenAllocationState = "deprovisioned"
 	AvenAllocationStateDeprovisioning AvenAllocationState = "deprovisioning"
 	AvenAllocationStateFailed         AvenAllocationState = "failed"
@@ -117,6 +118,8 @@ const (
 // Valid indicates whether the value is a known member of the AvenAllocationState enum.
 func (e AvenAllocationState) Valid() bool {
 	switch e {
+	case AvenAllocationStateDegraded:
+		return true
 	case AvenAllocationStateDeprovisioned:
 		return true
 	case AvenAllocationStateDeprovisioning:
@@ -1968,8 +1971,10 @@ type AvenAllocation struct {
 	ExitV6      *bool   `json:"exit_v6,omitempty"`
 
 	// FailedStep Only meaningful while state is failed.
-	FailedStep    *AvenAllocationFailedStep `json:"failed_step,omitempty"`
-	FailureReason *string                   `json:"failure_reason,omitempty"`
+	FailedStep *AvenAllocationFailedStep `json:"failed_step,omitempty"`
+
+	// FailureReason Why the allocation failed or is degraded.
+	FailureReason *string `json:"failure_reason,omitempty"`
 
 	// GroupId The aven's system-managed group -- its routes' peer group and its enroll key's only auto-group.
 	GroupId           *string `json:"group_id,omitempty"`
@@ -1990,7 +1995,7 @@ type AvenAllocation struct {
 	// RouteIds The routes the aven offers
 	RouteIds *[]string `json:"route_ids,omitempty"`
 
-	// State provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created.
+	// State provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects.
 	State     *AvenAllocationState `json:"state,omitempty"`
 	Subnets   *[]string            `json:"subnets,omitempty"`
 	UpdatedAt *time.Time           `json:"updated_at,omitempty"`
@@ -1999,7 +2004,7 @@ type AvenAllocation struct {
 // AvenAllocationFailedStep Only meaningful while state is failed.
 type AvenAllocationFailedStep string
 
-// AvenAllocationState provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created.
+// AvenAllocationState provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects.
 type AvenAllocationState string
 
 // AvenAllocationRequest At least one of exit_v4, exit_v6 or subnets.

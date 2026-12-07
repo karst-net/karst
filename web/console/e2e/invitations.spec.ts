@@ -47,9 +47,16 @@ test(`administrator creates an assigned ${reusable ? "reusable" : "one-off"} inv
       invitations[0].state = "revoked";
       await route.fulfill({ json: invitations[0] }); return;
     }
-    // Forward local assets while retaining the browser's HTTPS origin.
-    const response = await route.fetch({ url: `http://127.0.0.1:4173${url.pathname}${url.search}` });
-    await route.fulfill({ response });
+    // Forward local assets while retaining the browser's HTTPS origin. A
+    // navigation or reload while the fetch is in flight cancels the request,
+    // and Playwright then reports the route as already handled; nothing is
+    // waiting for that response, so it is not a failure.
+    try {
+      const response = await route.fetch({ url: `http://127.0.0.1:4173${url.pathname}${url.search}` });
+      await route.fulfill({ response });
+    } catch (error) {
+      if (!String(error).includes("Route is already handled")) throw error;
+    }
   });
   await page.goto("https://console.example.test/#/enroll");
   await page.getByLabel("Assign to user").selectOption("user-sre");

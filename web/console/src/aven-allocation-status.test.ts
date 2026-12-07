@@ -16,6 +16,12 @@ test("only ready is healthy; in-flight steps are unknown and teardown is a warni
   expect(avenAllocationStatus(allocation("deprovisioning")).state).toBe("warning");
 });
 
+test("a degraded aven is danger and says why", () => {
+  const status = avenAllocationStatus(allocation("degraded", { failure_reason: "aven peer p1 has been offline since 2026-12-06T10:00:00Z" }));
+  expect(status.state).toBe("danger");
+  expect(status.label).toContain("offline since");
+});
+
 test("a failure names its step and reason", () => {
   const status = avenAllocationStatus(allocation("failed", { failed_step: "provisioning", failure_reason: "did not enroll" }));
   expect(status.state).toBe("danger");
