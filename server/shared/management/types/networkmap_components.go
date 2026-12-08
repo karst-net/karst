@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	log "github.com/sirupsen/logrus"
+
 	"github.com/netbirdio/netbird/client/ssh/auth"
 	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/route"
@@ -146,7 +148,7 @@ func (c *NetworkMapComponents) Calculate(ctx context.Context) *NetworkMap {
 	if p := c.Peers[targetPeerID]; p != nil {
 		includeIPv6 = p.SupportsIPv6 && p.IPv6.IsValid()
 	}
-	routesUpdate := filterAndExpandRoutes(c.getRoutesToSync(targetPeerID, peersToConnect, peerGroups), includeIPv6)
+	routesUpdate := filterAndExpandRoutes(c.getRoutesToSync(ctx, targetPeerID, peersToConnect, peerGroups), includeIPv6)
 	routesFirewallRules := c.getPeerRoutesFirewallRules(ctx, targetPeerID, includeIPv6)
 
 	isRouter, networkResourcesRoutes, sourcePeers := c.getNetworkResourcesRoutesToSync(targetPeerID)
@@ -522,15 +524,15 @@ func filterAndExpandRoutes(routes []*route.Route, includeIPv6 bool) []*route.Rou
 	return filtered
 }
 
-func (c *NetworkMapComponents) getRoutesToSync(peerID string, aclPeers []*ComponentPeer, peerGroups LookupMap) []*route.Route {
-	routes, peerDisabledRoutes := c.getRoutingPeerRoutes(peerID)
+func (c *NetworkMapComponents) getRoutesToSync(ctx context.Context, peerID string, aclPeers []*ComponentPeer, peerGroups LookupMap) []*route.Route {
+	routes, peerDisabledRoutes := c.getRoutingPeerRoutes(ctx, peerID)
 	peerRoutesMembership := make(LookupMap)
 	for _, r := range append(routes, peerDisabledRoutes...) {
 		peerRoutesMembership[string(r.GetHAUniqueID())] = struct{}{}
 	}
 
 	for _, peer := range aclPeers {
-		activeRoutes, _ := c.getRoutingPeerRoutes(peer.ID)
+		activeRoutes, _ := c.getRoutingPeerRoutes(ctx, peer.ID)
 		groupFilteredRoutes := c.filterRoutesByGroups(activeRoutes, peerGroups)
 		filteredRoutes := c.filterRoutesFromPeersOfSameHAGroup(groupFilteredRoutes, peerRoutesMembership)
 		routes = append(routes, filteredRoutes...)
@@ -539,7 +541,14 @@ func (c *NetworkMapComponents) getRoutesToSync(peerID string, aclPeers []*Compon
 	return routes
 }
 
-func (c *NetworkMapComponents) getRoutingPeerRoutes(peerID string) (enabledRoutes []*route.Route, disabledRoutes []*route.Route) {
+// getRoutingPeerRoutes returns the routes peerID is a gateway candidate for,
+// with r.Peer set to peerID's own key. A candidate whose OS cannot forward an
+// exit route (0.0.0.0/0 / ::/0) is dropped from that route's HA set here,
+// rather than offered as a gateway it would then report itself unable to
+// serve (issue #636) — this applies however the candidacy arose, whether a
+// route naming peerID directly or a peer group it was added to after the
+// route already existed.
+func (c *NetworkMapComponents) getRoutingPeerRoutes(ctx context.Context, peerID string) (enabledRoutes []*route.Route, disabledRoutes []*route.Route) {
 	peerInfo := c.GetPeerInfo(peerID)
 	if peerInfo == nil {
 		peerInfo = c.GetRouterPeerInfo(peerID)
@@ -555,6 +564,13 @@ func (c *NetworkMapComponents) getRoutingPeerRoutes(peerID string) (enabledRoute
 			return
 		}
 		seenRoute[r.ID] = struct{}{}
+
+		if r.Network.Bits() == 0 && !peerInfo.CanServeAsExitGateway() {
+			log.WithContext(ctx).Warnf(
+				"dropping peer %s from exit route %s's gateway candidates: its OS (%q) cannot forward an exit route",
+				peerID, r.ID, peerInfo.GoOS)
+			return
+		}
 
 		r.Peer = peerInfo.Key
 
@@ -630,7 +646,7 @@ func (c *NetworkMapComponents) filterRoutesFromPeersOfSameHAGroup(routes []*rout
 func (c *NetworkMapComponents) getPeerRoutesFirewallRules(ctx context.Context, peerID string, includeIPv6 bool) []*RouteFirewallRule {
 	routesFirewallRules := make([]*RouteFirewallRule, 0)
 
-	enabledRoutes, _ := c.getRoutingPeerRoutes(peerID)
+	enabledRoutes, _ := c.getRoutingPeerRoutes(ctx, peerID)
 	for _, r := range enabledRoutes {
 		if len(r.AccessControlGroups) == 0 {
 			defaultPermit := c.getDefaultPermit(r, includeIPv6)
