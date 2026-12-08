@@ -167,6 +167,20 @@ func TestCreatePropagatesACreateFailure(t *testing.T) {
 	}
 }
 
+// GitHub issue #631: with no default image, an estavelle needs its
+// allocation's image, and is refused without one.
+func TestCreate_AnEstavelleNeedsAnImageWhenTheConnectionHasNoDefault(t *testing.T) {
+	fake := newFakePods()
+	d := &Driver{pods: fake}
+	ctx := context.Background()
+	if _, err := d.Create(ctx, "alloc1", infraprovision.CreateRequest{ControlAPIBase: "https://control.example", Token: "tok-1"}); err == nil || len(fake.pods) != 0 {
+		t.Fatalf("err = %v with %d pods; want a refusal and no pod", err, len(fake.pods))
+	}
+	if _, err := d.Create(ctx, "alloc2", infraprovision.CreateRequest{ControlAPIBase: "https://control.example", Token: "tok-2", Image: "ghcr.io/karst-net/karst-estavelle:v1"}); err != nil {
+		t.Fatalf("create with the allocation's image: %v", err)
+	}
+}
+
 func TestTLSServerNameOfAnUnknownPodIsNotAnError(t *testing.T) {
 	d := testDriver(newFakePods())
 	name, err := d.TLSServerName(context.Background(), "karst-estavelle-unknown")

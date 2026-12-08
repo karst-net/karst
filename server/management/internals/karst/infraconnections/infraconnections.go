@@ -342,20 +342,27 @@ type Response struct {
 	// read-only convenience so a console caller never has to duplicate
 	// that type-list itself (ADR-0067).
 	SupportsAllocation bool `json:"supports_allocation"`
-	// AvenCapable is false for an AWS connection none of whose placements
-	// runs on EC2: Fargate cannot run an aven.
+	// AvenCapable reports whether control can launch an aven here: an AWS
+	// connection needs an EC2 placement (Fargate cannot run an aven), a
+	// Nomad connection an aven job ID, a Kubernetes connection a namespace.
 	AvenCapable bool `json:"aven_capable"`
 	// Placements are the locations an AWS connection launches in (ADR-0072).
 	Placements []PlacementResponse `json:"placements,omitempty"`
 }
 
-// avenCapable: an AWS connection needs an EC2 placement; the other
-// allocation-capable types take avens as they are.
+// avenCapable is true when ActuationDriver and the driver's aven path
+// would both accept an aven launch (GitHub issue #631).
 func (a *Account) avenCapable() bool {
 	if !a.Type.SupportsActuation() {
 		return false
 	}
-	if a.Type != TypeAWS {
+	switch a.Type {
+	case TypeNomad:
+		return a.LaunchNomadAvenJobID != ""
+	case TypeKubernetes:
+		return a.LaunchKubernetesNamespace != ""
+	case TypeAWS:
+	default:
 		return true
 	}
 	for _, p := range a.Placements {

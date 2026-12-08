@@ -265,6 +265,9 @@ func (d *Driver) buildPod(name, allocationID, tlsServerName string, req infrapro
 	if req.Image != "" {
 		image = req.Image
 	}
+	if image == "" {
+		return nil, fmt.Errorf("this Kubernetes connection has no estavelle image -- set one in its launch defaults")
+	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        name,

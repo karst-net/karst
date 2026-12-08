@@ -114,8 +114,9 @@ to ECS tasks.
 
 ### Nomad
 
-Register a second parameterized job and set its ID as **Aven job ID** in the
-connection's launch defaults. For example:
+Register a parameterized karstd job and set its ID as **Aven job ID** in the
+connection's launch defaults. The estavelle **Job ID** is needed only if the
+connection also runs estavelles. For example:
 
 ```hcl
 job "karst-aven" {
@@ -150,7 +151,9 @@ job "karst-aven" {
 
 ### Kubernetes
 
-No extra configuration is needed. Control creates one pod per aven, named
+Set the connection's namespace in its launch defaults. The estavelle image
+isn't needed: an aven's image comes from its allocation. Control creates one
+pod per aven, named
 `karst-aven-<id>`, in the connection's namespace. The pod gets `NET_ADMIN`,
 the host's `/dev/net/tun`, and a privileged init container that turns on
 forwarding inside the pod. The namespace's admission policy must allow both.

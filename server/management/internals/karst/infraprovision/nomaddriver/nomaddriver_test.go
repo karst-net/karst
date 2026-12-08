@@ -5,6 +5,7 @@ package nomaddriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -246,6 +247,22 @@ func TestCreateAven_RefusesWithoutAnAvenJob(t *testing.T) {
 	_, err := d.Create(context.Background(), "alloc-1", infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:x"})
 	if err == nil || fake.dispatchCalls != 0 {
 		t.Fatalf("err = %v after %d dispatches; want a refusal and nothing dispatched", err, fake.dispatchCalls)
+	}
+}
+
+// GitHub issue #631: a connection used only for avens has no estavelle job.
+// An aven launches; an estavelle is refused without dispatching anything.
+func TestCreate_AnAvenOnlyConnectionLaunchesAvensAndRefusesEstavelles(t *testing.T) {
+	fake := newFakeJobs()
+	d := &Driver{jobs: fake, datacenter: "dc1", avenJobID: "aven-launch"}
+	ctx := context.Background()
+	if _, err := d.Create(ctx, "alloc-1", infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:x", Image: "ghcr.io/karst-net/karstd:v2"}); err != nil {
+		t.Fatalf("aven create: %v", err)
+	}
+	_, err := d.Create(ctx, "alloc-2", infraprovision.CreateRequest{ControlAPIBase: "https://control.example", Token: "tok"})
+	var driverErr *infraprovision.DriverError
+	if !errors.As(err, &driverErr) || fake.dispatchCalls != 1 {
+		t.Fatalf("estavelle create = %v after %d dispatches; want a DriverError and only the aven dispatched", err, fake.dispatchCalls)
 	}
 }
 
