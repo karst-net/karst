@@ -217,12 +217,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         do {
             statusJSON = try handle.statusJson()
         } catch let error as FfiError {
-            handle.stop()
+            _ = handle.stop()
             engine = nil
             finish(PacketTunnelProviderError.engine(Self.message(from: error)))
             return
         } catch {
-            handle.stop()
+            _ = handle.stop()
             engine = nil
             finish(error)
             return
@@ -232,7 +232,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         do {
             settings = try Self.networkSettings(fromStatusJSON: statusJSON)
         } catch {
-            handle.stop()
+            _ = handle.stop()
             engine = nil
             finish(error)
             return
@@ -244,7 +244,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
             if error != nil {
-                self.engine?.stop()
+                _ = self.engine?.stop()
                 self.engine = nil
             } else {
                 self.lastAppliedRouteSignature = Self.routeSignature(fromStatusJSON: statusJSON)
@@ -261,16 +261,32 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         os_log("KARST-TRACE stopTunnel: reason=%{public}d", log: Self.log, type: .default, reason.rawValue)
         healthTimer?.cancel()
         healthTimer = nil
-        // `EngineHandle.stop()` both requests shutdown and joins (that
-        // method's own doc comment on why `Drop` alone does not) — exactly
-        // what a caller waiting to report "fully stopped" needs.
-        engine?.stop()
+        // `EngineHandle.stop()` requests shutdown and waits a bounded time
+        // for the engine thread (that method's own doc comment on why).
+        let stopped = engine?.stop() ?? true
         engine = nil
         if let fd = adoptedDescriptor {
             Self.releaseDescriptor(fd)
             adoptedDescriptor = nil
         }
         completionHandler()
+        if !stopped {
+            Self.exitAfterWedgedStop()
+        }
+    }
+
+    /// GitHub issue #635: an engine that did not stop still holds its
+    /// sockets, so no later `startTunnel` in this process could bind them.
+    /// Ending the process once the stop has been reported lets the next
+    /// start run in a fresh one.
+    private static func exitAfterWedgedStop() {
+        os_log(
+            "KARST-TRACE stopTunnel: the engine did not stop in time; ending this extension process so the next start gets a fresh one (GitHub issue #635)",
+            log: Self.log, type: .fault
+        )
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+            exit(0)
+        }
     }
 
     /// Starts `healthTimer` — split out of `startTunnel` only so its own
