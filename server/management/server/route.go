@@ -353,11 +353,68 @@ func validateRoute(ctx context.Context, transaction store.Store, accountID strin
 		return err
 	}
 
+	if err := validateExitRouteGatewayOS(ctx, transaction, accountID, routeToSave, groupsMap); err != nil {
+		return err
+	}
+
 	if err := checkRoutePrefixOrDomainsExistForPeers(ctx, transaction, accountID, routeToSave, groupsMap); err != nil {
 		return err
 	}
 
 	return checkRouteFamilyAgreement(ctx, transaction, accountID, routeToSave)
+}
+
+// validateExitRouteGatewayOS rejects an exit route (0.0.0.0/0 or ::/0) whose
+// gateway candidate — its single Peer, or any current member of a
+// PeerGroups group — can't forward traffic for it: only a Linux machine
+// owns the nftables table and sysctl forwarding knobs the gateway manager
+// depends on. The managed exit path (estavelleservice.configureAccess)
+// already refuses this for its single Peer; hand-built routes and groups
+// didn't (issue #636). A peer added to the group *after* this check passes
+// is still caught at network-map time
+// (NetworkMapComponents.getRoutingPeerRoutes), which drops it from the HA
+// set instead of offering it as a gateway it can't serve.
+func validateExitRouteGatewayOS(ctx context.Context, transaction store.Store, accountID string, routeToSave *route.Route, groupsMap map[string]*types.Group) error {
+	if routeToSave.Network.Bits() != 0 {
+		return nil
+	}
+
+	if routeToSave.Peer != "" {
+		peer, err := transaction.GetPeerByID(ctx, store.LockingStrengthNone, accountID, routeToSave.Peer)
+		if err != nil {
+			return err
+		}
+		if !peer.CanServeAsExitGateway() {
+			return status.Errorf(status.InvalidArgument,
+				"peer %s can't be this exit route's gateway: internet egress requires a Linux machine", peer.Name)
+		}
+	}
+
+	for _, groupID := range routeToSave.PeerGroups {
+		group := groupsMap[groupID]
+		if group == nil {
+			continue
+		}
+
+		peersMap, err := transaction.GetPeersByIDs(ctx, store.LockingStrengthNone, accountID, group.Peers)
+		if err != nil {
+			return err
+		}
+
+		for _, pid := range group.Peers {
+			peer, ok := peersMap[pid]
+			if !ok || peer == nil {
+				continue
+			}
+			if !peer.CanServeAsExitGateway() {
+				return status.Errorf(status.InvalidArgument,
+					"peer group %s has member %s that can't serve as this exit route's gateway: internet egress requires a Linux machine",
+					group.Name, peer.Name)
+			}
+		}
+	}
+
+	return nil
 }
 
 // validateDnsZoneAffinity validates the two ADR-0068 fields in isolation,

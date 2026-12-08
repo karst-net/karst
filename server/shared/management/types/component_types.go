@@ -25,6 +25,26 @@ type ComponentPeer struct {
 	LoginExpirationEnabled bool
 	AddedWithSSOLogin      bool
 	LastLogin              time.Time
+	// GoOS is the peer's runtime.GOOS, carried here so the shared
+	// network-map calculation (which cannot depend on the management
+	// server's peer package) can tell which peers are able to forward
+	// traffic for an exit route. See CanServeAsExitGateway.
+	GoOS string
+}
+
+// GoOSLinux is the only client platform whose Karst agent can forward
+// traffic for an exit route (0.0.0.0/0 / ::/0): it owns the nftables table
+// and sysctl forwarding knobs the gateway manager depends on. Mirrored by
+// estavelleservice's managed-exit path (karst/estavelleservice.configureAccess)
+// and by Peer.CanServeAsExitGateway on the full peer type.
+const GoOSLinux = "linux"
+
+// CanServeAsExitGateway reports whether this peer's OS can forward traffic
+// for an exit route. A peer that can't is dropped from an exit route's HA
+// candidate set rather than being offered as a gateway it could never serve
+// (issue #636).
+func (p *ComponentPeer) CanServeAsExitGateway() bool {
+	return p.GoOS == GoOSLinux
 }
 
 // FQDN returns the peer's FQDN combined of the peer's DNS label and the system's DNS domain.

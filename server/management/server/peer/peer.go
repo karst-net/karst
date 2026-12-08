@@ -236,6 +236,7 @@ func (p *Peer) ToComponent() *sharedTypes.ComponentPeer {
 		SupportsIPv6:           p.SupportsIPv6(),
 		LoginExpirationEnabled: p.LoginExpirationEnabled,
 		AddedWithSSOLogin:      p.AddedWithSSOLogin(),
+		GoOS:                   p.Meta.GoOS,
 	}
 	if p.LastLogin != nil {
 		cp.LastLogin = *p.LastLogin
@@ -256,6 +257,13 @@ func (p *Peer) SupportsIPv6() bool {
 // SupportsSourcePrefixes reports whether the peer reads SourcePrefixes.
 func (p *Peer) SupportsSourcePrefixes() bool {
 	return p.HasCapability(PeerCapabilitySourcePrefixes)
+}
+
+// CanServeAsExitGateway reports whether this peer's OS can forward traffic
+// for an exit route (0.0.0.0/0 / ::/0). Only Linux runs the nftables table
+// and sysctl forwarding knobs the gateway manager depends on.
+func (p *Peer) CanServeAsExitGateway() bool {
+	return p.Meta.GoOS == sharedTypes.GoOSLinux
 }
 
 // SupportsComponentNetworkMap reports whether the peer assembles its

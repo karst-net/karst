@@ -243,6 +243,24 @@ trait Backend {
 #[derive(Debug, Default)]
 struct Host;
 
+/// `Command::spawn`'s own ENOENT for a missing `nft` surfaces verbatim as
+/// "No such file or directory (os error 2)" — true, but useless to an
+/// operator who has no reason to know forwarding depends on an `nft`
+/// binary at all. Issue #636: a macOS gateway candidate reported exactly
+/// this as `gateway_error`, with nothing saying what was actually missing
+/// or that the platform can never have it. Name the real cause instead;
+/// any other spawn failure (permissions, resource limits, ...) is passed
+/// through unchanged.
+fn nft_unavailable_error(error: std::io::Error) -> std::io::Error {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return std::io::Error::new(
+            error.kind(),
+            "gateway forwarding requires nftables ('nft'), which is not available on this host; only a Linux machine can forward an exit or subnet route",
+        );
+    }
+    error
+}
+
 impl Backend for Host {
     fn read(&mut self, path: &str) -> std::io::Result<String> {
         std::fs::read_to_string(path)
@@ -262,7 +280,7 @@ impl Backend for Host {
             command.stdin(Stdio::piped());
         }
         command.stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut child = command.spawn()?;
+        let mut child = command.spawn().map_err(nft_unavailable_error)?;
         if let Some(input) = input {
             child
                 .stdin
@@ -287,7 +305,8 @@ impl Backend for Host {
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
-            .output()?;
+            .output()
+            .map_err(nft_unavailable_error)?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         } else {
@@ -1126,6 +1145,24 @@ print('IPv4/IPv6 local aliases denied; explicit machine ports preserved')
             nft_string("x\"; delete table inet filter"),
             "\"x\\\"; delete table inet filter\""
         );
+    }
+
+    #[test]
+    fn missing_nft_binary_gets_a_message_naming_the_cause() {
+        let enoent = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let wrapped = nft_unavailable_error(enoent);
+        assert_eq!(wrapped.kind(), std::io::ErrorKind::NotFound);
+        assert!(wrapped.to_string().contains("nftables"));
+        assert!(!wrapped.to_string().contains("os error 2"));
+    }
+
+    #[test]
+    fn other_spawn_failures_pass_through_unchanged() {
+        let permission_denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let message = permission_denied.to_string();
+        let wrapped = nft_unavailable_error(permission_denied);
+        assert_eq!(wrapped.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(wrapped.to_string(), message);
     }
 
     #[derive(Default)]

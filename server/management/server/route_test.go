@@ -504,6 +504,69 @@ func TestCreateRoute(t *testing.T) {
 			errFunc:      require.Error,
 			shouldCreate: false,
 		},
+		{
+			// issue #636: a non-Linux peer can't forward an exit route.
+			name: "Exit route with non-Linux peer Should Fail",
+			inputArgs: input{
+				network:     netip.MustParsePrefix("0.0.0.0/0"),
+				networkType: route.IPv4Network,
+				netID:       "exit",
+				peerKey:     peer3ID, // darwin
+				description: "exit",
+				masquerade:  true,
+				metric:      9999,
+				enabled:     true,
+				groups:      []string{routeGroup1},
+			},
+			errFunc:      require.Error,
+			shouldCreate: false,
+		},
+		{
+			// issue #636: a peer group containing a non-Linux peer can't be
+			// offered as an exit route's gateway group, even though the
+			// group also has Linux members that could serve.
+			name: "Exit route with non-Linux candidate in peer group Should Fail",
+			inputArgs: input{
+				network:      netip.MustParsePrefix("0.0.0.0/0"),
+				networkType:  route.IPv4Network,
+				netID:        "exit",
+				peerGroupIDs: []string{routeGroupHA1}, // peer1 (linux), peer2 (linux), peer3 (darwin)
+				description:  "exit",
+				masquerade:   true,
+				metric:       9999,
+				enabled:      true,
+				groups:       []string{routeGroup1},
+			},
+			errFunc:      require.Error,
+			shouldCreate: false,
+		},
+		{
+			name: "Exit route with Linux peer Should Create",
+			inputArgs: input{
+				network:     netip.MustParsePrefix("0.0.0.0/0"),
+				networkType: route.IPv4Network,
+				netID:       "exit",
+				peerKey:     peer1ID,
+				description: "exit",
+				masquerade:  true,
+				metric:      9999,
+				enabled:     true,
+				groups:      []string{routeGroup1},
+			},
+			errFunc:      require.NoError,
+			shouldCreate: true,
+			expectedRoute: &route.Route{
+				Network:     netip.MustParsePrefix("0.0.0.0/0"),
+				NetworkType: route.IPv4Network,
+				NetID:       "exit",
+				Peer:        peer1ID,
+				Description: "exit",
+				Masquerade:  true,
+				Metric:      9999,
+				Enabled:     true,
+				Groups:      []string{routeGroup1},
+			},
+		},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {

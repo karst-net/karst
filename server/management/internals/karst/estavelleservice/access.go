@@ -105,7 +105,7 @@ func (s *Store) configureAccess(ctx context.Context, tx *gorm.DB, service Servic
 	if err := tx.Where("account_id = ? AND key = ?", service.AccountID, service.AvenHandle).First(&gateway).Error; err != nil {
 		return fmt.Errorf("%w: Gateway machine is unavailable in this account", ErrInvalid)
 	}
-	if gateway.Meta.GoOS != "linux" {
+	if !gateway.CanServeAsExitGateway() {
 		return fmt.Errorf("%w: internet egress requires a Linux Gateway machine", ErrInvalid)
 	}
 	if len(service.ID) > 40 {
