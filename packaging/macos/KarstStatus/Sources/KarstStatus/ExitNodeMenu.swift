@@ -50,7 +50,14 @@ enum ExitNodeMenu {
             submenu.addItem(NSMenuItem.separator())
             for offer in status.exitOffers {
                 let via = offer.gatewayName.map { "Via \($0)" } ?? "Exit route"
-                let pending = status.selectedExit == offer.routeID && !offer.active ? " — connecting" : ""
+                // ADR-0074 (issue #629): a selected offer that is offline
+                // (every candidate aven behind it is) keeps failing closed
+                // the same as one still connecting -- `active` is false
+                // either way -- but the operator-visible reason differs,
+                // so the label must too.
+                let pending = status.selectedExit == offer.routeID && !offer.active
+                    ? (offer.offline ? " — offline" : " — connecting")
+                    : ""
                 let item = NSMenuItem(
                     title: "\(via) (\(offer.prefix))\(pending)",
                     action: exitManaged ? nil : useAction,

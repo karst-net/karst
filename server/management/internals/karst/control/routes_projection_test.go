@@ -27,7 +27,7 @@ func effectiveRoute(id, prefix, gateway string) *nbroute.Route {
 
 func TestProjectRouteOffersPreservesStableIdentityAndRole(t *testing.T) {
 	route := effectiveRoute("route-a:selected-peer-id", "10.20.0.9/16", "gateway-a")
-	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client-a")
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client-a", nil)
 	if skipped != nil {
 		t.Fatal(skipped)
 	}
@@ -42,7 +42,7 @@ func TestProjectRouteOffersPreservesStableIdentityAndRole(t *testing.T) {
 		t.Fatalf("role = %s, want recipient", got.GetRole())
 	}
 
-	gateway, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a")
+	gateway, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a", nil)
 	if skipped != nil {
 		t.Fatal(skipped)
 	}
@@ -56,7 +56,7 @@ func TestProjectRouteOffersMarksDefaultsAsExitAndSorts(t *testing.T) {
 		effectiveRoute("z", "::/0", "gateway-v6"),
 		effectiveRoute("a", "0.0.0.0/0", "gateway-v4"),
 	}
-	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: routes}, "client-a")
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: routes}, "client-a", nil)
 	if skipped != nil {
 		t.Fatal(skipped)
 	}
@@ -93,7 +93,7 @@ func TestProjectRouteOffersSkipsUnsupportedRowsAndKeepsTheRest(t *testing.T) {
 	for name, bad := range cases {
 		t.Run(name, func(t *testing.T) {
 			good := effectiveRoute("good", "10.20.0.0/16", "gateway")
-			offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{bad, good}}, "client")
+			offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{bad, good}}, "client", nil)
 			if len(skipped) != 1 || !strings.Contains(skipped[0].Error(), string(bad.ID)) {
 				t.Fatalf("skipped = %v, want exactly the %q route", skipped, bad.ID)
 			}
@@ -108,7 +108,7 @@ func TestProjectRouteOffersPropagatesDnsZoneAffinity(t *testing.T) {
 	route := effectiveRoute("route-zone", "10.60.0.0/16", "gateway-zone")
 	route.DnsZone = "legacy.example.internal"
 	route.PinnedEgressIP = "203.0.113.10"
-	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client-a")
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client-a", nil)
 	if skipped != nil {
 		t.Fatal(skipped)
 	}
@@ -126,7 +126,7 @@ func TestProjectRouteOffersPropagatesDnsZoneAffinity(t *testing.T) {
 func TestProjectRouteOffersOmitsDisabledRows(t *testing.T) {
 	route := effectiveRoute("disabled", "10.0.0.0/8", "gateway")
 	route.Enabled = false
-	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client")
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client", nil)
 	if skipped != nil {
 		t.Fatal(skipped)
 	}
@@ -157,7 +157,7 @@ func TestExcludeOfflineGatewaysDropsAnUnreachableCandidate(t *testing.T) {
 
 	t.Run("both candidates connected", func(t *testing.T) {
 		checker := fakeConnectedChecker{"gw-primary": {}, "gw-standby": {}}
-		got, err := excludeOfflineGateways(both, "recipient", checker)
+		got, _, err := excludeOfflineGateways(both, "recipient", checker, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,7 +168,7 @@ func TestExcludeOfflineGatewaysDropsAnUnreachableCandidate(t *testing.T) {
 
 	t.Run("the effective gateway is offline", func(t *testing.T) {
 		checker := fakeConnectedChecker{"gw-standby": {}}
-		got, err := excludeOfflineGateways(both, "recipient", checker)
+		got, _, err := excludeOfflineGateways(both, "recipient", checker, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -179,7 +179,7 @@ func TestExcludeOfflineGatewaysDropsAnUnreachableCandidate(t *testing.T) {
 
 	t.Run("every candidate is offline", func(t *testing.T) {
 		checker := fakeConnectedChecker{}
-		got, err := excludeOfflineGateways(both, "recipient", checker)
+		got, _, err := excludeOfflineGateways(both, "recipient", checker, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -190,7 +190,7 @@ func TestExcludeOfflineGatewaysDropsAnUnreachableCandidate(t *testing.T) {
 
 	t.Run("a node's own gateway route survives even if the liveness check would say no", func(t *testing.T) {
 		checker := fakeConnectedChecker{}
-		got, err := excludeOfflineGateways([]*nbroute.Route{primary}, "gw-primary", checker)
+		got, _, err := excludeOfflineGateways([]*nbroute.Route{primary}, "gw-primary", checker, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -198,4 +198,100 @@ func TestExcludeOfflineGatewaysDropsAnUnreachableCandidate(t *testing.T) {
 			t.Fatalf("got %d routes, want self's own route kept unconditionally", len(got))
 		}
 	})
+}
+
+// ADR-0074 (issue #629): an EXIT route (prefix /0) whose every candidate is
+// offline is kept, flagged, instead of withdrawn -- but only for a node that
+// declared exit_availability_schema >= 1, and never for a subnet route.
+func TestExcludeOfflineGatewaysKeepsAnAllOfflineExitGroupWhenDeclared(t *testing.T) {
+	primary := effectiveRoute("exit:primary", "0.0.0.0/0", "gw-primary")
+	standby := effectiveRoute("exit:standby", "0.0.0.0/0", "gw-standby")
+	both := []*nbroute.Route{primary, standby}
+	checker := fakeConnectedChecker{}
+
+	got, offline, err := excludeOfflineGateways(both, "recipient", checker, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d routes, want both offline candidates kept", len(got))
+	}
+	if !offline[primary.GetHAUniqueID()] {
+		t.Fatalf("offlineExitGroups = %v, want the group flagged", offline)
+	}
+}
+
+func TestExcludeOfflineGatewaysStillDropsAnAllOfflineExitGroupWhenNotDeclared(t *testing.T) {
+	primary := effectiveRoute("exit:primary", "0.0.0.0/0", "gw-primary")
+	standby := effectiveRoute("exit:standby", "0.0.0.0/0", "gw-standby")
+	both := []*nbroute.Route{primary, standby}
+	checker := fakeConnectedChecker{}
+
+	got, offline, err := excludeOfflineGateways(both, "recipient", checker, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("got %d routes, want the group withdrawn entirely (today's behavior)", len(got))
+	}
+	if len(offline) != 0 {
+		t.Fatalf("offlineExitGroups = %v, want none", offline)
+	}
+}
+
+func TestExcludeOfflineGatewaysStillDropsOneOfflineExitCandidateWhenAnotherIsLive(t *testing.T) {
+	primary := effectiveRoute("exit:primary", "0.0.0.0/0", "gw-primary")
+	standby := effectiveRoute("exit:standby", "0.0.0.0/0", "gw-standby")
+	both := []*nbroute.Route{primary, standby}
+	checker := fakeConnectedChecker{"gw-standby": {}}
+
+	got, offline, err := excludeOfflineGateways(both, "recipient", checker, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Peer != "gw-standby" {
+		t.Fatalf("got %+v, want only the live standby candidate -- a partially offline group is unchanged", got)
+	}
+	if len(offline) != 0 {
+		t.Fatalf("offlineExitGroups = %v, want none: the group still has a live candidate", offline)
+	}
+}
+
+func TestExcludeOfflineGatewaysNeverKeepsAnAllOfflineSubnetGroup(t *testing.T) {
+	primary := effectiveRoute("subnet:primary", "10.50.0.0/24", "gw-primary")
+	standby := effectiveRoute("subnet:standby", "10.50.0.0/24", "gw-standby")
+	both := []*nbroute.Route{primary, standby}
+	checker := fakeConnectedChecker{}
+
+	got, offline, err := excludeOfflineGateways(both, "recipient", checker, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("got %d routes, want a fully offline subnet group withdrawn regardless of keepOfflineExit", len(got))
+	}
+	if len(offline) != 0 {
+		t.Fatalf("offlineExitGroups = %v, want none for a subnet route", offline)
+	}
+}
+
+func TestProjectRouteOffersSetsAvenOfflineOnlyOnTheRecipientOffer(t *testing.T) {
+	route := effectiveRoute("exit-offline", "0.0.0.0/0", "gw-offline")
+	offlineExitGroups := map[nbroute.HAUniqueID]bool{route.GetHAUniqueID(): true}
+
+	recipient, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client-a", offlineExitGroups)
+	if skipped != nil {
+		t.Fatal(skipped)
+	}
+	if !recipient[0].GetAvenOffline() {
+		t.Fatalf("recipient offer AvenOffline = false, want true")
+	}
+
+	aven, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gw-offline", offlineExitGroups)
+	if skipped != nil {
+		t.Fatal(skipped)
+	}
+	if aven[0].GetAvenOffline() {
+		t.Fatalf("aven's own offer AvenOffline = true, want false: self is proof of a live session")
+	}
 }

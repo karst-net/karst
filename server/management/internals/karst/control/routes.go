@@ -31,7 +31,18 @@ type connectedChecker interface {
 // A route where self is the gateway (`r.Peer == self`) is never dropped: a
 // node always knows about its own routes, and the session carrying this very
 // request is proof enough that self itself is connected.
-func excludeOfflineGateways(routes []*nbroute.Route, self string, nodes connectedChecker) ([]*nbroute.Route, error) {
+//
+// ADR-0074 (issue #629): an EXIT route (`r.Network.Bits() == 0`) is handled
+// differently from a subnet route once every one of its HA candidates is
+// offline. Withdrawing it entirely, as a subnet route still is, is how a
+// recipient's selection goes dormant and traffic leaks from the host's own
+// address instead of failing closed. When `keepOfflineExit` is true (the
+// requesting node declared `exit_availability_schema >= 1`), every
+// candidate in such a group is kept instead, and its `route.HAUniqueID` is
+// returned in `offlineExitGroups` so the caller can flag the resulting
+// offers `aven_offline`. When it is false, behavior is unchanged: the group
+// is dropped, exactly as before this field existed.
+func excludeOfflineGateways(routes []*nbroute.Route, self string, nodes connectedChecker, keepOfflineExit bool) (filtered []*nbroute.Route, offlineExitGroups map[nbroute.HAUniqueID]bool, err error) {
 	var candidates []string
 	for _, r := range routes {
 		if r != nil && r.Peer != "" && r.Peer != self {
@@ -39,25 +50,63 @@ func excludeOfflineGateways(routes []*nbroute.Route, self string, nodes connecte
 		}
 	}
 	if len(candidates) == 0 {
-		return routes, nil
+		return routes, nil, nil
 	}
-	connected, err := nodes.ConnectedHandles(candidates)
-	if err != nil {
-		return nil, fmt.Errorf("route gateway liveness: %w", err)
+	connected, connErr := nodes.ConnectedHandles(candidates)
+	if connErr != nil {
+		return nil, nil, fmt.Errorf("route gateway liveness: %w", connErr)
 	}
-	filtered := make([]*nbroute.Route, 0, len(routes))
+	isConnected := func(r *nbroute.Route) bool {
+		if r.Peer == "" || r.Peer == self {
+			return true
+		}
+		_, ok := connected[r.Peer]
+		return ok
+	}
+	isExit := func(r *nbroute.Route) bool { return r.Network.Bits() == 0 }
+
+	// First pass: for each EXIT route's HA group, is at least one of its
+	// candidates connected? Only EXIT groups are tracked — subnet routes
+	// keep today's per-candidate behavior regardless.
+	groupHasConnected := make(map[nbroute.HAUniqueID]bool)
+	for _, r := range routes {
+		if r == nil || !isExit(r) {
+			continue
+		}
+		group := r.GetHAUniqueID()
+		if isConnected(r) {
+			groupHasConnected[group] = true
+		} else if _, seen := groupHasConnected[group]; !seen {
+			groupHasConnected[group] = false
+		}
+	}
+
+	filtered = make([]*nbroute.Route, 0, len(routes))
 	for _, r := range routes {
 		if r == nil {
 			continue
 		}
-		if r.Peer != "" && r.Peer != self {
-			if _, ok := connected[r.Peer]; !ok {
-				continue
-			}
+		if isConnected(r) {
+			filtered = append(filtered, r)
+			continue
 		}
+		if !isExit(r) {
+			continue // subnet routes are unchanged: an offline candidate is dropped.
+		}
+		group := r.GetHAUniqueID()
+		if groupHasConnected[group] {
+			continue // another candidate in this group is live; this one still isn't offered.
+		}
+		if !keepOfflineExit {
+			continue // the requester never declared exit_availability_schema; today's behavior.
+		}
+		if offlineExitGroups == nil {
+			offlineExitGroups = make(map[nbroute.HAUniqueID]bool)
+		}
+		offlineExitGroups[group] = true
 		filtered = append(filtered, r)
 	}
-	return filtered, nil
+	return filtered, offlineExitGroups, nil
 }
 
 // projectRouteOffers adapts the inherited, per-peer effective route set into
@@ -70,7 +119,13 @@ func excludeOfflineGateways(routes []*nbroute.Route, self string, nodes connecte
 // cost a node its whole netmap: before this, a single misstored route made
 // control refuse the sync of every peer the route was distributed to, avens
 // and recipients alike, until an operator deleted it.
-func projectRouteOffers(networkMap *types.NetworkMap, self string) (offers []*proto.KarstRouteOffer, skipped []error) {
+//
+// offlineExitGroups is excludeOfflineGateways' ADR-0074 output: the
+// HAUniqueID of every EXIT route group kept despite every candidate being
+// offline. A RECIPIENT offer in such a group gets `AvenOffline = true`; an
+// AVEN (self) offer never does, since self making this request is itself
+// proof of a live session.
+func projectRouteOffers(networkMap *types.NetworkMap, self string, offlineExitGroups map[nbroute.HAUniqueID]bool) (offers []*proto.KarstRouteOffer, skipped []error) {
 	if networkMap == nil {
 		return nil, nil
 	}
@@ -105,6 +160,7 @@ func projectRouteOffers(networkMap *types.NetworkMap, self string) (offers []*pr
 			AvenId: []byte(route.Peer), Metric: uint32(route.Metric), Kind: kind,
 			Masquerade: route.Masquerade, KeepRoute: route.KeepRoute, Role: role,
 			DnsZone: route.DnsZone, PinnedEgressIp: route.PinnedEgressIP,
+			AvenOffline: role == proto.KarstRouteRole_KARST_ROUTE_ROLE_RECIPIENT && offlineExitGroups[route.GetHAUniqueID()],
 		})
 	}
 	sort.Slice(offers, func(i, j int) bool {

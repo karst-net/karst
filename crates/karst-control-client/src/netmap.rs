@@ -224,6 +224,12 @@ pub struct RouteView<'a> {
     /// ADR-0068. Empty for an unpinned offer — same hashing rule as
     /// `dns_zone` above.
     pub pinned_egress_ip: &'a str,
+    /// ADR-0074 (issue #629). True when every candidate aven behind this
+    /// EXIT/RECIPIENT route is offline and control kept offering it anyway
+    /// rather than withdrawing it — see `control/netmap.go`'s
+    /// `NetmapVersion`, which hashes this unconditionally in the same
+    /// position, the same scalar treatment `masquerade`/`keep_route` get.
+    pub aven_offline: bool,
 }
 
 /// One structured resolver, as the version hash sees it — ADR-0034. Shared by
@@ -423,6 +429,7 @@ pub fn netmap_version(content: &NetmapContent<'_>) -> u64 {
         h.update(route.role.to_be_bytes());
         push(&mut h, route.dns_zone.as_bytes());
         push(&mut h, route.pinned_egress_ip.as_bytes());
+        h.update(u32::from(route.aven_offline).to_be_bytes());
     }
     push(&mut h, b"karst-dns");
     push(&mut h, content.dns.zone.as_bytes());

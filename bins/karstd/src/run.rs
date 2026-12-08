@@ -3678,6 +3678,11 @@ fn exit_node_command(
                 let _ = writeln!(out, "prefix = {:?}", offer.prefix.to_string());
                 let _ = writeln!(out, "metric = {}", offer.metric);
                 let _ = writeln!(out, "active = {active}");
+                // ADR-0074 (issue #629): every candidate aven behind this
+                // exit is offline, but control kept the offer instead of
+                // withdrawing it -- the operator-visible reason a selected
+                // exit is failing closed right now instead of routing.
+                let _ = writeln!(out, "offline = {}", offer.aven_offline);
             }
             out
         }
@@ -4778,6 +4783,8 @@ fn routing_report(
         let _ = writeln!(out, "masquerade = {}", offer.masquerade);
         let _ = writeln!(out, "keep_route = {}", offer.keep_route);
         let _ = writeln!(out, "active = {active}");
+        // ADR-0074 (issue #629): see exit_node_command's ExitList arm.
+        let _ = writeln!(out, "offline = {}", offer.aven_offline);
     }
     out
 }
@@ -5202,6 +5209,8 @@ struct RoutingJson {
     routes: Vec<RouteJson>,
 }
 
+// These booleans are independent wire/status facts, not lifecycle states.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(serde::Serialize)]
 struct RouteJson {
     route_id: String,
@@ -5212,6 +5221,8 @@ struct RouteJson {
     masquerade: bool,
     keep_route: bool,
     active: bool,
+    /// ADR-0074 (issue #629): see `exit_node_command`'s `ExitList` arm.
+    offline: bool,
 }
 
 fn routing_json(
@@ -5251,6 +5262,7 @@ fn routing_json(
                 masquerade: offer.masquerade,
                 keep_route: offer.keep_route,
                 active,
+                offline: offer.aven_offline,
             }
         })
         .collect();
@@ -6961,6 +6973,28 @@ mod route_tests {
         .expect("exit offer")
     }
 
+    /// ADR-0074 (issue #629): the same offer `exit_offer` builds, but every
+    /// candidate aven behind it is offline and control kept it anyway.
+    fn offline_exit_offer(route_id: &str) -> crate::route_offer::Offer {
+        use karst_control_client::transport::pb;
+        crate::route_offer::Offer::from_wire(
+            pb::KarstRouteOffer {
+                route_id: route_id.to_owned(),
+                prefix: "0.0.0.0/0".to_owned(),
+                aven_id: vec![1],
+                metric: 100,
+                kind: pb::KarstRouteKind::Exit as i32,
+                masquerade: true,
+                keep_route: false,
+                role: pb::KarstRouteRole::Recipient as i32,
+                aven_offline: true,
+                ..Default::default()
+            },
+            &[],
+        )
+        .expect("offline exit offer")
+    }
+
     fn peer_status(established: bool, allowed_ips: &[&str]) -> crate::engine::PeerStatus {
         crate::engine::PeerStatus {
             name: "exit".to_owned(),
@@ -7101,6 +7135,20 @@ mod route_tests {
     fn consent_installs_only_the_matching_authenticated_exit_offer() {
         let mut cfg = config(&["100.64.0.1/16"], &[&["0.0.0.0/0"]]);
         cfg.route_offers.push(exit_offer("exit-eu"));
+
+        let wanted = Routes::wanted(&cfg, Some("exit-eu"));
+        assert_eq!(wanted.len(), 1);
+        assert!(wanted.contains(&("0.0.0.0".parse().unwrap(), 0)));
+    }
+
+    /// ADR-0074 (issue #629): an offline exit offer counts as offered just
+    /// like any other -- a selected one still keeps its default prefix
+    /// wanted over the tunnel, so traffic keeps failing closed instead of
+    /// going dormant the moment the offer is marked offline.
+    #[test]
+    fn consent_still_wants_the_prefix_for_a_selected_offline_exit() {
+        let mut cfg = config(&["100.64.0.1/16"], &[&["0.0.0.0/0"]]);
+        cfg.route_offers.push(offline_exit_offer("exit-eu"));
 
         let wanted = Routes::wanted(&cfg, Some("exit-eu"));
         assert_eq!(wanted.len(), 1);
@@ -7298,6 +7346,64 @@ mod route_tests {
             .expect("routes array");
         assert_eq!(routes[0]["route_id"], "exit-eu");
         assert_eq!(routes[0]["active"], true);
+    }
+
+    /// ADR-0074 (issue #629): every candidate aven behind a selected exit is
+    /// offline, but control kept the offer flagged instead of withdrawing
+    /// it. All three status surfaces -- `karst aven exit list`'s TOML,
+    /// `karst status`'s text, and `karst status --json` -- must say so, the
+    /// operator-visible reason traffic is failing closed instead of flowing.
+    #[test]
+    fn offline_exit_is_reported_on_every_status_surface() {
+        let mut cfg = config(&["100.64.0.1/16"], &[]);
+        cfg.route_offers.push(offline_exit_offer("exit-eu"));
+
+        let report = routing_report(&cfg, Some("exit-eu"), false, false, None, &BTreeSet::new());
+        let rows: Vec<_> = report.split("[[route]]").skip(1).collect();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].contains("offline = true"));
+
+        let json = super::routing_json(&cfg, Some("exit-eu"), false, false, None, &BTreeSet::new());
+        assert!(json.routes[0].offline);
+
+        let engine = one_peer_engine(None);
+        let device = super::Attachment {
+            name: "karst0",
+            mtu: 1420,
+            sockets: None,
+            unreachable_family: None,
+        };
+        let control = super::ControlJson {
+            control_synchronized: true,
+            control_peers: 1,
+            routing: json,
+            discovery: super::DiscoveryJson {
+                reflectors: 0,
+                reflexive: vec![],
+            },
+        };
+        let text = super::status_json(
+            &cfg,
+            &engine,
+            &device,
+            std::time::Instant::now(),
+            &std::sync::atomic::AtomicU64::new(0),
+            None,
+            Some(control),
+        );
+        let value: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+        assert_eq!(
+            value["control"]["routing"]["routes"][0]["offline"],
+            true
+        );
+
+        // A live exit's offer is unaffected: it must read false, not simply
+        // absent.
+        let mut live_cfg = config(&["100.64.0.1/16"], &[]);
+        live_cfg.route_offers.push(exit_offer("exit-eu"));
+        let live_report =
+            routing_report(&live_cfg, Some("exit-eu"), false, false, None, &BTreeSet::new());
+        assert!(live_report.contains("offline = false"));
     }
 
     /// GitHub issue #109: the wire has no way to tell "the server disabled

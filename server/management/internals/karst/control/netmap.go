@@ -31,6 +31,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/routetelemetry"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/types"
+	nbroute "github.com/netbirdio/netbird/route"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
 
@@ -370,6 +371,15 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 	if err := h.Nodes.SetDnsZoneAffinitySchema(ctx, self, req.GetDnsZoneAffinitySchema()); err != nil {
 		return nil, fmt.Errorf("record DNS zone affinity capability: %w", err)
 	}
+	// Recorded unconditionally, mirroring SetDnsZoneAffinitySchema just
+	// above, for the same ADR-0066 fleet-compatibility-preview reason --
+	// ADR-0074's exit_availability_schema has no FailedPrecondition gate of
+	// its own (a node that hasn't declared it simply never receives an
+	// offline exit offer), so without this call its adoption would be
+	// invisible outside a live netmap round trip.
+	if err := h.Nodes.SetExitAvailabilitySchema(ctx, self, req.GetExitAvailabilitySchema()); err != nil {
+		return nil, fmt.Errorf("record exit availability capability: %w", err)
+	}
 	if h.RelayServices != nil {
 		publication, err := h.RelayServices.Publication(estavelleservice.WithAccount(ctx, accountID))
 		if err != nil {
@@ -542,14 +552,21 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 		if routeErr != nil {
 			return nil, fmt.Errorf("project routes: %w", routeErr)
 		}
+		var offlineExitGroups map[nbroute.HAUniqueID]bool
 		if h.Nodes != nil {
-			networkMap.Routes, routeErr = excludeOfflineGateways(networkMap.Routes, self, h.Nodes)
+			// ADR-0074 (issue #629): only a node that declares it understands
+			// KarstRouteOffer.aven_offline gets an exit route kept, flagged
+			// offline, once every one of its candidates is. A node that
+			// hasn't keeps today's behavior unchanged -- the route is
+			// withdrawn entirely.
+			keepOfflineExit := req.GetExitAvailabilitySchema() >= 1
+			networkMap.Routes, offlineExitGroups, routeErr = excludeOfflineGateways(networkMap.Routes, self, h.Nodes, keepOfflineExit)
 			if routeErr != nil {
 				return nil, fmt.Errorf("project routes: %w", routeErr)
 			}
 		}
 		var skipped []error
-		resp.Routes, skipped = projectRouteOffers(networkMap, self)
+		resp.Routes, skipped = projectRouteOffers(networkMap, self, offlineExitGroups)
 		for _, err := range skipped {
 			log.WithContext(ctx).Warnf("karst: leaving a route out of node %s's netmap: %v", self, err)
 		}
@@ -1352,6 +1369,18 @@ func NetmapVersion(resp *proto.KarstNetmapResponse) uint64 {
 		h.Write(buf[:4])
 		writeField(h, []byte(route.GetDnsZone()))
 		writeField(h, []byte(route.GetPinnedEgressIp()))
+		// ADR-0074 (issue #629): unconditional like masquerade/keep_route
+		// above, not a presence-flag pattern -- this is a plain scalar, and
+		// a selected exit flipping between live and offline must move the
+		// version so the client is actually told. exit_availability_schema
+		// itself is excluded from the hash, the same way dns_zone_affinity_schema
+		// already is: only the content it gates moves the version.
+		if route.GetAvenOffline() {
+			binary.BigEndian.PutUint32(buf[:4], 1)
+		} else {
+			binary.BigEndian.PutUint32(buf[:4], 0)
+		}
+		h.Write(buf[:4])
 	}
 	writeField(h, []byte("karst-dns"))
 	dns := resp.GetDnsConfig()

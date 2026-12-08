@@ -195,6 +195,11 @@ struct VersionRoute {
     dns_zone: String,
     #[serde(default)]
     pinned_egress_ip: String,
+    /// ADR-0074 (issue #629). Absent in every vector case recorded before
+    /// this crate learned to hash it too — defaults to false, same as a
+    /// route whose candidates are not all offline.
+    #[serde(default)]
+    aven_offline: bool,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -731,6 +736,7 @@ fn version_of(c: &VersionCase, held: &VersionInputs) -> u64 {
             role: route.role,
             dns_zone: &route.dns_zone,
             pinned_egress_ip: &route.pinned_egress_ip,
+            aven_offline: route.aven_offline,
         })
         .collect();
 

@@ -198,6 +198,15 @@ message KarstNetmapRequest {
   // server MUST NOT send a zone-scoped or pinned offer to a node declaring
   // less than 1.
   uint32 dns_zone_affinity_schema = 13;
+
+  // Additive compatibility declaration, the same pattern `dns_zone_affinity_schema`
+  // above uses — ADR-0074. 1 means this node understands
+  // `KarstRouteOffer.aven_offline` and will keep a selected exit failing
+  // closed rather than letting it go dormant when the offer disappears. A
+  // server MUST NOT send an offline offer (`aven_offline = true`) to a node
+  // declaring less than 1; such a node keeps today's behavior, where the
+  // offer is withdrawn entirely once every candidate aven is offline.
+  uint32 exit_availability_schema = 14;
 }
 
 // KarstRouteObservation is one route's egress and ingress bytes/packets
@@ -637,6 +646,16 @@ message KarstRouteOffer {
   // aven's real egress address matches — see ADR-0068's "Reconsider if".
   // Requires `dns_zone_affinity_schema >= 1`.
   string pinned_egress_ip = 10;
+
+  // True when every aven behind this route currently holds no control
+  // session — ADR-0074. Only ever set on a KARST_ROUTE_KIND_EXIT offer with
+  // role RECIPIENT, and only to a node declaring
+  // `KarstNetmapRequest.exit_availability_schema >= 1`; a route whose
+  // candidates include at least one live session, or that an operator
+  // disabled or deleted outright, never carries this flag — the former
+  // because it is simply not true, the latter because that case still
+  // withdraws the offer entirely, as before this field existed.
+  bool aven_offline = 11;
 }
 
 enum KarstRouteKind {

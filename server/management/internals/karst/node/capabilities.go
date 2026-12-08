@@ -93,6 +93,28 @@ func (s *Store) CountDnsZoneAffinityBelow(ctx context.Context, account string, r
 	return s.countCapabilityBelow(ctx, account, "dns_zone_affinity_schema", required, transaction)
 }
 
+// SetExitAvailabilitySchema records a declaration for an identity
+// authenticated by the control channel, mirroring SetDnsZoneAffinitySchema
+// above exactly: a later legacy declaration replaces an earlier one, so
+// upgrading once must not permanently claim support after a downgrade.
+func (s *Store) SetExitAvailabilitySchema(ctx context.Context, handle string, schema uint32) error {
+	result := s.db.WithContext(ctx).Model(&Identity{}).Where("handle = ?", handle).Update("exit_availability_schema", schema)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		_, err := s.Get(handle)
+		return err
+	}
+	return nil
+}
+
+// CountExitAvailabilityBelow is CountEstavelleLifecycleBelow's exit_availability_schema
+// counterpart.
+func (s *Store) CountExitAvailabilityBelow(ctx context.Context, account string, required uint32, transaction *gorm.DB) (int64, error) {
+	return s.countCapabilityBelow(ctx, account, "exit_availability_schema", required, transaction)
+}
+
 func (s *Store) countCapabilityBelow(ctx context.Context, account, column string, required uint32, transaction *gorm.DB) (int64, error) {
 	db := s.db
 	if transaction != nil {
