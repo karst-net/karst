@@ -4426,6 +4426,203 @@ fn exit_node_consent_survives_a_daemon_crash_and_restart() {
     );
 }
 
+/// GitHub issue #626: a selected exit fails closed on Linux. Between
+/// selecting an exit and its aven's session coming up -- or for as long as
+/// that session cannot be made -- the recipient's default route already
+/// points into the tunnel, so its traffic is dropped rather than leaving directly
+/// from its own address. `exit_route_active` stays false until the session
+/// is up, then traffic flows through the exit, and `exit disable` hands the
+/// default back to the main table.
+///
+/// The window is made by cutting node B's data path to the aven while control
+/// stays reachable. The destination is isolated in this topology, so a leak
+/// would not show up as reachability. The row asks the kernel instead: `ip route get` names
+/// the device a packet to the destination would leave through.
+#[test]
+#[ignore = "needs root, network namespaces and a Go toolchain"]
+#[allow(clippy::too_many_lines)]
+fn a_selected_exit_fails_closed_until_its_session_is_up() {
+    if !have_prerequisites() {
+        return;
+    }
+    let (mut net, _pins, _ca) = start_routing_topology("exitclosed");
+    let gateway_ip = overlay_peer_address(&net, "b", NS_B);
+    let aven_handle = fixture_handle_for(&gateway_ip);
+    assert!(fixture_create_route(&RouteOfferBody {
+        route_id: "internet",
+        prefix: "0.0.0.0/0",
+        aven_handle: &aven_handle,
+        metric: 100,
+        masquerade: true,
+        keep_route: false,
+        enabled: None,
+    }));
+    net.stop_node("b", NS_B);
+    start_node(&mut net, "b", NS_B);
+    wait_for(
+        &net,
+        "node B's netmap to carry the exit offer",
+        Duration::from_secs(30),
+        || {
+            field(&status(&net, "b", NS_B), "offers")
+                .as_deref()
+                .is_some_and(|n| n != "0")
+        },
+    );
+
+    let route_device = || {
+        let out = Command::new("ip")
+            .args(["netns", "exec", NS_B, "ip", "route", "get", DEST_HOST])
+            .output()
+            .expect("ip route get");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(
+        !route_device().contains("dev karst-tnb"),
+        "the exit's default route was in place before any consent: {}",
+        route_device()
+    );
+
+    // Cut node B's data path to the aven -- node A directly and the relay --
+    // and restart B so no session survives. Control stays reachable, and
+    // node A stays connected to it, so the exit is still offered: this is
+    // the window between selecting an exit and its session coming up.
+    // (An aven that drops off control entirely is withdrawn from the offer
+    // instead, on Linux and macOS alike; that is a separate question.)
+    let relay_port = RELAY_PORT.to_string();
+    let block = [
+        vec!["nft", "add", "table", "inet", "exittest"],
+        vec![
+            "nft",
+            "add",
+            "chain",
+            "inet",
+            "exittest",
+            "out",
+            "{ type filter hook output priority 0 ; }",
+        ],
+        vec![
+            "nft",
+            "add",
+            "rule",
+            "inet",
+            "exittest",
+            "out",
+            "ip",
+            "daddr",
+            IP_A_PUBLIC,
+            "drop",
+        ],
+        vec![
+            "nft",
+            "add",
+            "rule",
+            "inet",
+            "exittest",
+            "out",
+            "ip",
+            "daddr",
+            IP_PUB,
+            "tcp",
+            "dport",
+            relay_port.as_str(),
+            "drop",
+        ],
+        vec![
+            "nft",
+            "add",
+            "rule",
+            "inet",
+            "exittest",
+            "out",
+            "ip",
+            "daddr",
+            IP_PUB,
+            "udp",
+            "dport",
+            relay_port.as_str(),
+            "drop",
+        ],
+    ];
+    net.stop_node("b", NS_B);
+    for rule in &block {
+        must(&nsr(NS_B, rule));
+    }
+    start_node(&mut net, "b", NS_B);
+    wait_for(
+        &net,
+        "node B's netmap to carry the exit offer with its data path cut",
+        Duration::from_secs(30),
+        || {
+            field(&status(&net, "b", NS_B), "offers")
+                .as_deref()
+                .is_some_and(|n| n != "0")
+        },
+    );
+
+    aven_exit_action(&net, "use", Some("internet"));
+    wait_for(
+        &net,
+        "the exit's default route to point into the tunnel before its session is up",
+        Duration::from_secs(15),
+        || route_device().contains("dev karst-tnb"),
+    );
+    assert_eq!(
+        field(&status(&net, "b", NS_B), "exit_route_active").as_deref(),
+        Some("false"),
+        "status reported an exit active whose session is not up"
+    );
+    assert!(
+        !dest_reachable(),
+        "the destination was reachable before the exit's session was up"
+    );
+
+    // The data path comes back: the session comes up, and the exit carries
+    // traffic without being selected again.
+    must(&nsr(NS_B, &["nft", "delete", "table", "inet", "exittest"]));
+    wait_for(
+        &net,
+        "the selected exit to become active once its session is up",
+        Duration::from_secs(60),
+        || field(&status(&net, "b", NS_B), "exit_route_active").as_deref() == Some("true"),
+    );
+    let listener = format!(
+        "import socket\n\
+         s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\n\
+         s.bind(('{DEST_HOST}',22)); s.listen(5)\n\
+         while True:\n\
+         \x20   c,_=s.accept(); c.sendall(b'via the exit'); c.close()\n"
+    );
+    net.spawn_service(NS_DEST, "python3", &["-c", &listener], "listener.log");
+    let probe = || {
+        let script = format!(
+            "import socket,sys\n\
+             s=socket.create_connection(('{DEST_HOST}',22),timeout=5)\n\
+             sys.exit(0 if s.recv(64) == b'via the exit' else 1)\n"
+        );
+        Command::new("ip")
+            .args(["netns", "exec", NS_B, "python3", "-c", &script])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    wait_for_reachable(
+        &net,
+        "the recipient to reach the destination through the recovered exit",
+        Duration::from_secs(30),
+        "a",
+        NS_A,
+        probe,
+    );
+
+    aven_exit_action(&net, "disable", None);
+    wait_for(
+        &net,
+        "disabling the exit to hand the default back to the main table",
+        Duration::from_secs(15),
+        || !route_device().contains("dev karst-tnb"),
+    );
+}
+
 /// **W7's third row**: plan §6's own assertion — "Activating IPv4 exit
 /// routing does not implicitly activate IPv6, or vice versa." The daemon
 /// holds exactly one [`crate::exit_policy::Manager`]-equivalent (`run.rs`'s

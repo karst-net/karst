@@ -3571,37 +3571,23 @@ fn reconcile_exit(
     }
     #[cfg(not(all(target_os = "macos", feature = "network-extension")))]
     {
-        // `active` for a recipient exit route means *selected and
-        // consented*, not *working* — `State::activate`'s own `ip` commands
-        // succeed the moment the kernel accepts a rule regardless of
-        // whether the exit's gateway peer ever answers anything. Gate on
-        // that peer's session actually being established before touching
-        // policy routing at all, the same check `PacketTunnelProvider.swift`
-        // already makes from the status JSON on macOS: diagnosed on real
-        // hardware, a client whose exit peer's session was still negotiating
-        // (a dead relay, in the real case) had its default route captured
-        // into a tunnel with nothing behind it. `engine: None` (startup,
-        // before the engine exists) fails this the same way a genuinely
-        // unestablished peer would; the next reconcile once the engine is up
-        // picks it up — see this function's other call sites.
-        let established = engine.is_some_and(|engine| {
-            let prefix = offer.prefix.to_string();
-            engine
-                .status()
-                .into_iter()
-                .any(|peer| peer.established && peer.allowed_ips.contains(&prefix))
-        });
-        if !established {
-            policy.disable();
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "exit route {:?}'s gateway peer has no established session yet; \
-                     holding the main routing table",
-                    offer.route_id
-                ),
-            ));
-        }
+        // Fails closed (GitHub issue #626, matching macOS since #609): the
+        // exit's default route goes into the tunnel as soon as the exit is
+        // selected, whether or not its gateway peer has a session yet. Until
+        // it does, the engine has nowhere to send that traffic and drops it,
+        // rather than letting it leave from the host's own address while the
+        // user believes it leaves through the exit. Karst's own transport
+        // still escapes: control, every relay (and so its reflector), and
+        // every peer endpoint known so far keep main-table rules, and LAN
+        // routes stay in the main table, so the exit's session can still come
+        // up -- over a relay if nothing else. `karst aven exit disable`
+        // restores direct access.
+        //
+        // `exit_route_active` stays false until the peer is established
+        // (`exit_peer_established`), so status never reports an exit that
+        // cannot carry traffic yet. `engine: None` (startup, before the
+        // engine exists) fails closed too, with the escapes config alone
+        // knows about; the reconcile once the engine is up adds its peers'.
         let escapes = underlay_addresses(config, engine, control_endpoint)?;
         policy.activate(tun.name(), offer.prefix.base(), escapes)
     }
@@ -4666,13 +4652,12 @@ mod metrics_report_tests {
 /// established peer carries the offer's own default prefix in its
 /// `allowed_ips`.
 ///
-/// Part of what `exit_route_active` reports (GitHub issue #609). On Linux the
-/// policy manager only activates once this holds (`reconcile_exit`), so it
-/// adds nothing there. On macOS the policy manager only records the selection
-/// and the Network Extension provider owns the route, which it installs at
-/// selection so traffic fails closed while the peer connects. Without this,
-/// `exit_route_active` read `true` the moment an exit was chosen, while
-/// nothing could carry its traffic yet.
+/// Part of what `exit_route_active` reports (GitHub issue #609). Every
+/// platform installs the exit's default route at selection, so traffic fails
+/// closed while the peer connects: on Linux `reconcile_exit` activates the
+/// policy at once (#626), and on macOS the Network Extension provider owns
+/// the route. Without this, `exit_route_active` would read `true` the moment
+/// an exit was chosen, while nothing could carry its traffic yet.
 fn exit_peer_established(config: &Config, selected_exit: Option<&str>, engine: &Engine) -> bool {
     exit_peer_established_among(config, selected_exit, &engine.status())
 }
