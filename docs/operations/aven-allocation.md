@@ -120,14 +120,19 @@ connection also runs estavelles. For example:
 
 ```hcl
 job "karst-aven" {
-  type = "service"
+  # Nomad accepts a parameterized job only as batch or sysbatch.
+  # karstd runs until it exits, so batch is fine.
+  type = "batch"
   parameterized {
     meta_required = ["allocation_id", "invitation"]
     meta_optional = ["image", "datacenter"]
   }
   group "aven" {
     network {
-      port "wireguard" { static = 51820 }
+      port "wireguard" {
+        static = 51820
+        to     = 51820
+      }
     }
     task "karstd" {
       driver = "docker"
@@ -138,6 +143,8 @@ job "karst-aven" {
         devices = [{ host_path = "/dev/net/tun" }]
         sysctl  = { "net.ipv4.ip_forward" = "1", "net.ipv6.conf.all.forwarding" = "1" }
         ports   = ["wireguard"]
+        # Keeps the node's state across re-keys: see below.
+        volumes = ["/srv/karst-aven/${NOMAD_META_allocation_id}:/var/lib/karst"]
       }
       env {
         KARST_INVITATION = "${NOMAD_META_invitation}"
@@ -147,16 +154,50 @@ job "karst-aven" {
 }
 ```
 
-`NOMAD_META_image` is the full image reference: `ghcr.io/karst-net/karstd:<tag>`.
+- `NOMAD_META_image` is the full image reference: `ghcr.io/karst-net/karstd:<tag>`.
+- **State.** A re-key (below) dispatches a new job rather than restarting
+  the old one, so keep `/var/lib/karst` on the host, keyed by allocation ID
+  as above, or in a host volume. The replacement then finds the enrolled
+  state and re-enrolls in place, replacing its identity; on an invalid
+  invitation it keeps the old one. Without persistent state, every
+  replacement starts blank and enrolls from scratch, which also works. Pin the job to the
+  hosts that hold the state (a `constraint`) if the cluster has more than
+  one client.
+- **Port.** If something on the host already uses UDP 51820 (another
+  karstd, say), pick a different `static` port and keep `to = 51820`.
+
+The Nomad client must allow the bind mount and `NET_ADMIN`. In the client's
+agent configuration, keep Nomad's default capabilities and add `net_admin`,
+then restart the agent (running tasks keep running):
+
+```hcl
+plugin "docker" {
+  config {
+    volumes {
+      enabled = true
+    }
+    allow_caps = ["audit_write", "chown", "dac_override", "fowner", "fsetid",
+                  "kill", "mknod", "net_bind_service", "setfcap", "setgid",
+                  "setpcap", "setuid", "sys_chroot", "net_admin"]
+  }
+}
+```
+
+Without `net_admin` in `allow_caps`, the task fails with `driver does not
+allow the following capabilities: net_admin`.
+
+Control talks to the Nomad API at the connection's address. If control runs
+in a container on the same host, check that the host firewall lets it reach
+the API port (4646 by default).
 
 ### Kubernetes
 
 Set the connection's namespace in its launch defaults. The estavelle image
 isn't needed: an aven's image comes from its allocation. Control creates one
-pod per aven, named
-`karst-aven-<id>`, in the connection's namespace. The pod gets `NET_ADMIN`,
-the host's `/dev/net/tun`, and a privileged init container that turns on
-forwarding inside the pod. The namespace's admission policy must allow both.
+pod per aven, named `karst-aven-<id>`, in the connection's namespace. The pod
+gets `NET_ADMIN`, the host's `/dev/net/tun`, and a privileged init container
+that turns on forwarding inside the pod. The namespace's admission policy must
+allow both.
 
 ## After it is ready
 
