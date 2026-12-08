@@ -29,12 +29,13 @@
 //! tried to close that gap here, by probing a fixed public address right
 //! after activation — which broke the moment it ran anywhere without real
 //! Internet egress, including `aquifer.rs`'s own network-namespace topology
-//! and any genuinely air-gapped deployment. The real precondition this
-//! module cannot see at all — whether the exit's backing peer actually has
-//! a live session, which is what a stale or incomplete escape set, a roamed
-//! peer, or a control endpoint that re-resolved all eventually come down to
-//! — is checked one layer up, in `run.rs`'s `reconcile_exit`, which already
-//! holds `Engine::status()` and needs no network probe to read it.
+//! and any genuinely air-gapped deployment. It does not need to: a selected
+//! exit fails closed (GitHub issue #626), so the policy is active from
+//! selection whether or not the exit's backing peer has a live session yet,
+//! and the engine drops traffic it has nowhere to send. Whether traffic can
+//! actually leave is reported one layer up, by `run.rs`'s
+//! `exit_peer_established`, which reads `Engine::status()` and needs no
+//! network probe.
 
 use std::collections::BTreeSet;
 use std::io;
