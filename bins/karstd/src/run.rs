@@ -7392,17 +7392,20 @@ mod route_tests {
             Some(control),
         );
         let value: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-        assert_eq!(
-            value["control"]["routing"]["routes"][0]["offline"],
-            true
-        );
+        assert_eq!(value["control"]["routing"]["routes"][0]["offline"], true);
 
         // A live exit's offer is unaffected: it must read false, not simply
         // absent.
         let mut live_cfg = config(&["100.64.0.1/16"], &[]);
         live_cfg.route_offers.push(exit_offer("exit-eu"));
-        let live_report =
-            routing_report(&live_cfg, Some("exit-eu"), false, false, None, &BTreeSet::new());
+        let live_report = routing_report(
+            &live_cfg,
+            Some("exit-eu"),
+            false,
+            false,
+            None,
+            &BTreeSet::new(),
+        );
         assert!(live_report.contains("offline = false"));
     }
 
