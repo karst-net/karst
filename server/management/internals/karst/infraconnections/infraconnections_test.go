@@ -468,31 +468,47 @@ func TestActuationDriverRequiresAnEc2CapacityProviderWhenComputeTypeIsEc2(t *tes
 	}
 }
 
-func TestActuationDriverRequiresCompleteNomadLaunchDefaults(t *testing.T) {
+// GitHub issue #631: a Nomad connection needs at least one job ID, and
+// aven_capable follows the aven job ID alone.
+func TestActuationDriverRequiresANomadJobForSomeWorkload(t *testing.T) {
 	s := newTestStore(t, newTestEncryptor(t))
 	ctx := WithAccount(context.Background(), "acct-a")
 	rw, err := s.Create(ctx, CreateRequest{Type: TypeNomad, Mode: ModeReadWrite, Secret: json.RawMessage(`{"address":"http://nomad.internal:4646"}`)})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-
-	if _, err := s.ActuationDriver(ctx, rw.ID, "us-east-1"); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("got %v, want ErrInvalid before a launch job id is configured", err)
+	if _, err := s.ActuationDriver(ctx, rw.ID, ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("got %v, want ErrInvalid before any job id is configured", err)
+	}
+	if rw.ToResponse().AvenCapable {
+		t.Fatal("aven_capable with no aven job id")
 	}
 
-	if _, err := s.UpdateNomadLaunchDefaults(ctx, rw.ID, UpdateNomadLaunchDefaultsRequest{JobID: "relay-launch", Datacenter: "dc1"}); err != nil {
-		t.Fatalf("update nomad launch defaults: %v", err)
-	}
-	driver, err := s.ActuationDriver(ctx, rw.ID, "us-east-1")
-	if err != nil {
-		t.Fatalf("actuation driver: %v", err)
-	}
-	if driver == nil {
-		t.Fatal("got a nil driver once launch defaults are complete")
+	for _, tc := range []struct {
+		name string
+		req  UpdateNomadLaunchDefaultsRequest
+		aven bool
+	}{
+		{"estavelle job only", UpdateNomadLaunchDefaultsRequest{JobID: "relay-launch", Datacenter: "dc1"}, false},
+		{"aven job only", UpdateNomadLaunchDefaultsRequest{Datacenter: "dc1", AvenJobID: "aven-launch"}, true},
+		{"both", UpdateNomadLaunchDefaultsRequest{JobID: "relay-launch", AvenJobID: "aven-launch"}, true},
+	} {
+		updated, err := s.UpdateNomadLaunchDefaults(ctx, rw.ID, tc.req)
+		if err != nil {
+			t.Fatalf("%s: update nomad launch defaults: %v", tc.name, err)
+		}
+		if driver, err := s.ActuationDriver(ctx, rw.ID, ""); err != nil || driver == nil {
+			t.Fatalf("%s: actuation driver = %v, %v", tc.name, driver, err)
+		}
+		if got := updated.ToResponse().AvenCapable; got != tc.aven {
+			t.Fatalf("%s: aven_capable = %v, want %v", tc.name, got, tc.aven)
+		}
 	}
 }
 
-func TestActuationDriverRequiresCompleteKubernetesLaunchDefaults(t *testing.T) {
+// GitHub issue #631: a Kubernetes connection needs only a namespace; the
+// estavelle image is the estavelle path's own requirement.
+func TestActuationDriverRequiresAKubernetesNamespace(t *testing.T) {
 	s := newTestStore(t, newTestEncryptor(t))
 	ctx := WithAccount(context.Background(), "acct-a")
 	secret, _ := json.Marshal(kubernetesSecret{Kubeconfig: validTestKubeconfig})
@@ -500,22 +516,22 @@ func TestActuationDriverRequiresCompleteKubernetesLaunchDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-
-	if _, err := s.ActuationDriver(ctx, rw.ID, "us-east-1"); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("got %v, want ErrInvalid before launch defaults are configured", err)
+	if _, err := s.ActuationDriver(ctx, rw.ID, ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("got %v, want ErrInvalid before a namespace is configured", err)
+	}
+	if rw.ToResponse().AvenCapable {
+		t.Fatal("aven_capable with no namespace")
 	}
 
-	if _, err := s.UpdateKubernetesLaunchDefaults(ctx, rw.ID, UpdateKubernetesLaunchDefaultsRequest{
-		Namespace: "default", Image: "ghcr.io/karst-net/karst-relay:dev", CPU: "250m", Memory: "256Mi",
-	}); err != nil {
+	updated, err := s.UpdateKubernetesLaunchDefaults(ctx, rw.ID, UpdateKubernetesLaunchDefaultsRequest{Namespace: "karst"})
+	if err != nil {
 		t.Fatalf("update kubernetes launch defaults: %v", err)
 	}
-	driver, err := s.ActuationDriver(ctx, rw.ID, "us-east-1")
-	if err != nil {
-		t.Fatalf("actuation driver: %v", err)
+	if driver, err := s.ActuationDriver(ctx, rw.ID, ""); err != nil || driver == nil {
+		t.Fatalf("actuation driver with only a namespace = %v, %v", driver, err)
 	}
-	if driver == nil {
-		t.Fatal("got a nil driver once launch defaults are complete")
+	if !updated.ToResponse().AvenCapable {
+		t.Fatal("aven_capable = false with a namespace")
 	}
 }
 

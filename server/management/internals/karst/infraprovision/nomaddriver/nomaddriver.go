@@ -138,6 +138,9 @@ func (d *Driver) Create(ctx context.Context, allocationID string, req infraprovi
 	if req.Workload == infraprovision.WorkloadAven {
 		return d.createAven(ctx, allocationID, req)
 	}
+	if d.jobID == "" {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "this Nomad connection has no estavelle job -- set launch defaults' job ID to a registered parameterized karst-estavelle job"}
+	}
 	jobID, tlsServerName, err := d.describeLiveByAllocation(ctx, d.jobID, allocationID)
 	if err != nil {
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}

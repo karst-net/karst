@@ -87,9 +87,13 @@ func (s *Store) awsActuationDriver(ctx context.Context, record *Account, locatio
 	return cloudformationdriver.New(cloudformation.NewFromConfig(cfg), ecs.NewFromConfig(cfg), secretsmanager.NewFromConfig(cfg), defaults), nil
 }
 
+// nomadActuationDriver needs at least one job to dispatch. Which one a
+// workload needs is checked by the driver itself: an estavelle needs the
+// estavelle job ID, an aven the aven job ID (GitHub issue #631), so a
+// connection used only for avens doesn't need an estavelle job.
 func (s *Store) nomadActuationDriver(record *Account) (infraprovision.Driver, error) {
-	if record.LaunchNomadJobID == "" {
-		return nil, fmt.Errorf("%w: configure launch defaults for this connection before allocating a relay against it", ErrInvalid)
+	if record.LaunchNomadJobID == "" && record.LaunchNomadAvenJobID == "" {
+		return nil, fmt.Errorf("%w: configure launch defaults for this connection before allocating against it: an estavelle job ID for estavelles, an aven job ID for avens", ErrInvalid)
 	}
 	client, _, err := nomadClient(record.Secret)
 	if err != nil {
@@ -103,8 +107,11 @@ func (s *Store) kubernetesActuationDriver(record *Account) (infraprovision.Drive
 		Image: record.LaunchKubernetesImage, CPU: record.LaunchKubernetesCPU,
 		Memory: record.LaunchKubernetesMemory, ServiceAccount: record.LaunchKubernetesServiceAccount,
 	}
-	if record.LaunchKubernetesNamespace == "" || defaults.Image == "" {
-		return nil, fmt.Errorf("%w: configure launch defaults for this connection before allocating a relay against it", ErrInvalid)
+	// Only the namespace is needed by every workload. The estavelle image is
+	// checked when an estavelle is built; an aven's image always comes from
+	// its allocation (GitHub issue #631).
+	if record.LaunchKubernetesNamespace == "" {
+		return nil, fmt.Errorf("%w: configure launch defaults for this connection before allocating against it: a namespace", ErrInvalid)
 	}
 	clientset, err := kubernetesClient(record.Secret)
 	if err != nil {

@@ -2838,7 +2838,7 @@ type GroupLocation struct {
 
 // InfrastructureConnection defines model for InfrastructureConnection.
 type InfrastructureConnection struct {
-	// AvenCapable ADR-0072. False for an AWS connection none of whose placements runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820). Aven requests are refused unless the placement at their location is EC2.
+	// AvenCapable Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set.
 	AvenCapable      *bool      `json:"aven_capable,omitempty"`
 	CreatedAt        *time.Time `json:"created_at,omitempty"`
 	Id               *string    `json:"id,omitempty"`
