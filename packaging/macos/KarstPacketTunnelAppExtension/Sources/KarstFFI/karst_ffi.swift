@@ -416,6 +416,30 @@ fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterBool : FfiConverter {
+    typealias FfiType = Int8
+    typealias SwiftType = Bool
+
+    public static func lift(_ value: Int8) throws -> Bool {
+        return value != 0
+    }
+
+    public static func lower(_ value: Bool) -> Int8 {
+        return value ? 1 : 0
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Bool {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Bool, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterString: FfiConverter {
     typealias SwiftType = String
     typealias FfiType = RustBuffer
@@ -481,13 +505,21 @@ public protocol EngineHandleProtocol: AnyObject, Sendable {
     func statusJson() throws  -> String
     
     /**
-     * Ask the engine to stop, and wait for it to actually do so —
-     * `PacketTunnelProvider.stopTunnel`'s call, once wired. Unlike
-     * [`Drop`], this joins the background thread: `stopTunnel` is the one
-     * caller that both expects the tunnel to be fully down before it
-     * returns and can afford to wait for that.
+     * Ask the engine to stop, and wait a bounded time for it to do so —
+     * `PacketTunnelProvider.stopTunnel`'s call. Unlike [`Drop`], this
+     * waits for the background thread: `stopTunnel` expects the tunnel to
+     * be fully down before it returns.
+     *
+     * Returns `false` if the engine is still running after
+     * [`STOP_TIMEOUT`]: one of its threads is wedged (GitHub issue #635
+     * found the control sync loop stuck for 18 hours), and it still holds
+     * its sockets, so a new engine in this process cannot bind them. The
+     * caller should then end the process once it has reported the stop, so
+     * the next start gets a fresh one. Waiting forever instead, as this did
+     * before, outlasted Network Extension's own 20 s stop budget and left a
+     * process that could never start the tunnel again.
      */
-    func stop() 
+    func stop()  -> Bool
     
 }
 /**
@@ -626,16 +658,25 @@ open func statusJson()throws  -> String  {
 }
     
     /**
-     * Ask the engine to stop, and wait for it to actually do so —
-     * `PacketTunnelProvider.stopTunnel`'s call, once wired. Unlike
-     * [`Drop`], this joins the background thread: `stopTunnel` is the one
-     * caller that both expects the tunnel to be fully down before it
-     * returns and can afford to wait for that.
+     * Ask the engine to stop, and wait a bounded time for it to do so —
+     * `PacketTunnelProvider.stopTunnel`'s call. Unlike [`Drop`], this
+     * waits for the background thread: `stopTunnel` expects the tunnel to
+     * be fully down before it returns.
+     *
+     * Returns `false` if the engine is still running after
+     * [`STOP_TIMEOUT`]: one of its threads is wedged (GitHub issue #635
+     * found the control sync loop stuck for 18 hours), and it still holds
+     * its sockets, so a new engine in this process cannot bind them. The
+     * caller should then end the process once it has reported the stop, so
+     * the next start gets a fresh one. Waiting forever instead, as this did
+     * before, outlasted Network Extension's own 20 s stop budget and left a
+     * process that could never start the tunnel again.
      */
-open func stop()  {try! rustCall() {
+open func stop() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
     uniffi_karst_ffi_fn_method_enginehandle_stop(self.uniffiClonePointer(),$0
     )
-}
+})
 }
     
 
@@ -959,7 +1000,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_karst_ffi_checksum_method_enginehandle_status_json() != 3528) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_karst_ffi_checksum_method_enginehandle_stop() != 24853) {
+    if (uniffi_karst_ffi_checksum_method_enginehandle_stop() != 10762) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_karst_ffi_checksum_constructor_enginehandle_start() != 1871) {

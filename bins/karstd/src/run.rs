@@ -714,6 +714,12 @@ fn run_engine(
             .as_ref()
             .is_some_and(crate::control::Client::has_live_connection),
     );
+    // When `refresh_netmap`'s loop last went round, in `now_ms(started)`; 0
+    // until it first does (and forever on a node with no control client).
+    // The main loop below watches it: GitHub issue #635 found that loop
+    // silently stuck for 18 hours, leaving the netmap frozen and a tunnel
+    // stop waiting on it forever.
+    let netmap_progress = std::sync::atomic::AtomicU64::new(0);
     let exit_node = config
         .exit_node_state_file
         .as_ref()
@@ -1519,6 +1525,7 @@ fn run_engine(
             let control_endpoint_refresh = control_endpoint.as_deref();
             let last_push_refresh = &last_push;
             let control_synchronized_refresh = &control_synchronized;
+            let netmap_progress_refresh = &netmap_progress;
             let allowed_regions_refresh = &allowed_regions;
             let anchor_rtt_refresh = &anchor_rtt_pending;
             let ephemeral_anchors_refresh = &ephemeral_anchors;
@@ -1546,6 +1553,7 @@ fn run_engine(
                     relay_out,
                     last_push_refresh,
                     control_synchronized_refresh,
+                    netmap_progress_refresh,
                     allowed_regions_refresh,
                     anchor_rtt_refresh,
                     ephemeral_anchors_refresh,
@@ -1604,9 +1612,16 @@ fn run_engine(
         // not describe. This is what turns that into promptness rather than a
         // wait for whichever timer fires first — see `crate::wake`.
         let mut wake = crate::wake::Detector::new();
+        let mut netmap_stalled = false;
         while !shutdown.requested() {
             std::thread::sleep(TICK);
             let now = now_ms(started);
+            netmap_stalled = watch_netmap_progress(
+                netmap_progress.load(Ordering::Relaxed),
+                now,
+                netmap_stalled,
+                &control_synchronized,
+            );
             // **Before the scan, deliberately.** Setting `next_scan` into the
             // past here is what makes the enumeration below happen on this tick
             // instead of up to fifteen seconds later, and re-enumerating is the
@@ -5820,6 +5835,108 @@ fn tunnel_to_host_worker(
     }
 }
 
+/// How long `refresh_netmap`'s loop may go without completing a round
+/// before the main loop reports it stuck. A round normally takes `TICK`, and
+/// at most one `control::SYNC_TIMEOUT` (30 s) sync plus local work, so this
+/// is far beyond anything a healthy loop does.
+const NETMAP_STALL: Duration = Duration::from_secs(180);
+
+/// The main loop's watchdog over `refresh_netmap` (GitHub issue #635): given
+/// when that loop last went round (`last_progress_ms`, 0 = not started) and
+/// whether it was already reported stuck, logs the transition either way and
+/// returns the new state. A stuck loop also clears `control_synchronized`,
+/// since nothing is being synchronized, so status stops reporting a sync
+/// that froze.
+fn watch_netmap_progress(
+    last_progress_ms: u64,
+    now_ms: u64,
+    was_stalled: bool,
+    control_synchronized: &std::sync::atomic::AtomicBool,
+) -> bool {
+    if last_progress_ms == 0 {
+        return false;
+    }
+    let age = Duration::from_millis(now_ms.saturating_sub(last_progress_ms));
+    let stalled = age > NETMAP_STALL;
+    if stalled && !was_stalled {
+        control_synchronized.store(false, Ordering::Relaxed);
+        tracing::error!(
+            stalled_for_secs = age.as_secs(),
+            "karstd: the control sync loop has not run for {} s; the netmap is frozen \
+             and stopping the tunnel may hang until it does (GitHub issue #635)",
+            age.as_secs()
+        );
+    } else if !stalled && was_stalled {
+        tracing::warn!("karstd: the control sync loop is running again");
+    }
+    stalled
+}
+
+#[cfg(test)]
+mod netmap_watchdog_tests {
+    use super::{watch_netmap_progress, NETMAP_STALL};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn ms(d: std::time::Duration) -> u64 {
+        u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    #[test]
+    fn a_loop_that_never_started_is_not_stalled() {
+        let synced = AtomicBool::new(true);
+        assert!(!watch_netmap_progress(
+            0,
+            ms(NETMAP_STALL) * 10,
+            false,
+            &synced
+        ));
+        assert!(synced.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_loop_within_the_bound_is_not_stalled() {
+        let synced = AtomicBool::new(true);
+        assert!(!watch_netmap_progress(
+            1_000,
+            1_000 + ms(NETMAP_STALL),
+            false,
+            &synced
+        ));
+        assert!(synced.load(Ordering::Relaxed));
+    }
+
+    // GitHub issue #635: a stuck loop is reported once, clears
+    // control_synchronized, and recovers when the loop runs again.
+    #[test]
+    fn a_stuck_loop_is_reported_clears_sync_and_recovers() {
+        let synced = AtomicBool::new(true);
+        let stuck_at = 1_000;
+        let later = stuck_at + ms(NETMAP_STALL) + 1;
+        assert!(watch_netmap_progress(stuck_at, later, false, &synced));
+        assert!(
+            !synced.load(Ordering::Relaxed),
+            "a frozen sync must not stay reported as synchronized"
+        );
+        synced.store(true, Ordering::Relaxed);
+        assert!(watch_netmap_progress(
+            stuck_at,
+            later + 60_000,
+            true,
+            &synced
+        ));
+        assert!(
+            synced.load(Ordering::Relaxed),
+            "reported once, not cleared on every tick"
+        );
+        assert!(!watch_netmap_progress(
+            later + 60_000,
+            later + 60_100,
+            true,
+            &synced
+        ));
+    }
+}
+
 /// Keep the netmap current, applying changes to the running datapath.
 ///
 /// Its own thread, and the only async code in the daemon: `tonic` needs a
@@ -5855,6 +5972,7 @@ fn refresh_netmap(
     relayed: Option<&RelaySender>,
     last_push: &Mutex<Option<Instant>>,
     control_synchronized: &std::sync::atomic::AtomicBool,
+    netmap_progress: &std::sync::atomic::AtomicU64,
     allowed_regions: &Mutex<crate::netmap::AllowedRegions>,
     anchor_rtt: &Mutex<Vec<pb::KarstAnchorRtt>>,
     ephemeral_anchors: &Mutex<crate::netmap::EphemeralAnchors>,
@@ -5916,6 +6034,8 @@ fn refresh_netmap(
                 () = pushed.notified() => true,
             }
         });
+        // Never 0: 0 means "not started" to the main loop's stall watchdog.
+        netmap_progress.store(now_ms(started).max(1), Ordering::Relaxed);
         if due {
             *last_push
                 .lock()

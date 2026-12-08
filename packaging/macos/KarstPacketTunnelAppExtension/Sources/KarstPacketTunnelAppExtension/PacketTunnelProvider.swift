@@ -158,12 +158,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         do {
             statusJSON = try handle.statusJson()
         } catch let error as FfiError {
-            handle.stop()
+            _ = handle.stop()
             engine = nil
             finish(PacketTunnelProviderError.engine(Self.message(from: error)))
             return
         } catch {
-            handle.stop()
+            _ = handle.stop()
             engine = nil
             finish(error)
             return
@@ -173,7 +173,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         do {
             settings = try Self.networkSettings(fromStatusJSON: statusJSON)
         } catch {
-            handle.stop()
+            _ = handle.stop()
             engine = nil
             finish(error)
             return
@@ -185,7 +185,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
             if error != nil {
-                self.engine?.stop()
+                _ = self.engine?.stop()
                 self.engine = nil
             } else {
                 self.lastAppliedRouteSignature = Self.routeSignature(fromStatusJSON: statusJSON)
@@ -202,13 +202,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         os_log("stopTunnel: %{public}@", log: Self.log, type: .info, String(describing: reason))
         healthTimer?.cancel()
         healthTimer = nil
-        engine?.stop()
+        // Bounded: see `EngineHandle.stop()` and GitHub issue #635.
+        let stopped = engine?.stop() ?? true
         engine = nil
         if let fd = adoptedDescriptor {
             Self.releaseDescriptor(fd)
             adoptedDescriptor = nil
         }
         completionHandler()
+        if !stopped {
+            // A wedged engine still holds its sockets, so no later
+            // `startTunnel` in this process could bind them. End the process
+            // once the stop has been reported; the next start gets a fresh one.
+            os_log(
+                "stopTunnel: the engine did not stop in time; ending this extension process so the next start gets a fresh one (GitHub issue #635)",
+                log: Self.log, type: .fault
+            )
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+                exit(0)
+            }
+        }
     }
 
     private func startHealthTimer() {

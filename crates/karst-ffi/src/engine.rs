@@ -23,6 +23,13 @@ use std::thread::JoinHandle;
 
 use crate::FfiError;
 
+/// How long [`EngineHandle::stop`] waits for the engine thread. Well inside
+/// Network Extension's 20 s budget for `stopTunnel`, and far beyond a
+/// healthy engine's shutdown: every loop checks the flag at least every few
+/// hundred milliseconds, and a control sync is bounded at 30 s only while
+/// it is still answering.
+pub const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+
 /// A running engine, embedded over a `NEPacketTunnelProvider`'s adopted
 /// tunnel descriptor.
 ///
@@ -173,21 +180,21 @@ impl EngineHandle {
             .map_err(|error| FfiError::Engine(error.to_string()))
     }
 
-    /// Ask the engine to stop, and wait for it to actually do so —
-    /// `PacketTunnelProvider.stopTunnel`'s call, once wired. Unlike
-    /// [`Drop`], this joins the background thread: `stopTunnel` is the one
-    /// caller that both expects the tunnel to be fully down before it
-    /// returns and can afford to wait for that.
-    pub fn stop(&self) {
-        self.shutdown.request();
-        if let Some(thread) = self
-            .thread
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            let _ = thread.join();
-        }
+    /// Ask the engine to stop, and wait a bounded time for it to do so —
+    /// `PacketTunnelProvider.stopTunnel`'s call. Unlike [`Drop`], this
+    /// waits for the background thread: `stopTunnel` expects the tunnel to
+    /// be fully down before it returns.
+    ///
+    /// Returns `false` if the engine is still running after
+    /// [`STOP_TIMEOUT`]: one of its threads is wedged (GitHub issue #635
+    /// found the control sync loop stuck for 18 hours), and it still holds
+    /// its sockets, so a new engine in this process cannot bind them. The
+    /// caller should then end the process once it has reported the stop, so
+    /// the next start gets a fresh one. Waiting forever instead, as this did
+    /// before, outlasted Network Extension's own 20 s stop budget and left a
+    /// process that could never start the tunnel again.
+    pub fn stop(&self) -> bool {
+        self.stop_within(STOP_TIMEOUT)
     }
 }
 
@@ -219,6 +226,36 @@ fn init_tracing_once(state_dir: &std::path::Path) {
             .with_ansi(false)
             .try_init();
     });
+}
+
+impl EngineHandle {
+    /// [`Self::stop`] with its timeout as a parameter, so tests need not
+    /// wait out [`STOP_TIMEOUT`].
+    fn stop_within(&self, timeout: std::time::Duration) -> bool {
+        self.shutdown.request();
+        let mut slot = self
+            .thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(thread) = slot.take() else {
+            return true;
+        };
+        let deadline = std::time::Instant::now() + timeout;
+        while !thread.is_finished() {
+            if std::time::Instant::now() >= deadline {
+                tracing::error!(
+                    timeout_secs = timeout.as_secs(),
+                    "karst-ffi: the engine did not stop in time; a thread is wedged and still \
+                     holds its sockets (GitHub issue #635)"
+                );
+                *slot = Some(thread);
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = thread.join();
+        true
+    }
 }
 
 impl Drop for EngineHandle {
@@ -254,5 +291,51 @@ mod tests {
             unreachable!("start only ever returns FfiError::Engine")
         };
         assert!(!message.is_empty());
+    }
+
+    fn handle_with(thread: JoinHandle<()>, shutdown: Arc<karstd::run::Shutdown>) -> EngineHandle {
+        EngineHandle {
+            shutdown,
+            socket_path: PathBuf::from("/nonexistent/karst-ffi.sock"),
+            thread: Mutex::new(Some(thread)),
+        }
+    }
+
+    #[test]
+    fn stop_joins_an_engine_that_honours_shutdown() {
+        let shutdown = Arc::new(karstd::run::Shutdown::default());
+        let flag = Arc::clone(&shutdown);
+        let thread = std::thread::spawn(move || {
+            while !flag.requested() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        let handle = handle_with(thread, shutdown);
+        assert!(handle.stop_within(std::time::Duration::from_secs(5)));
+        assert!(
+            handle.stop_within(std::time::Duration::from_millis(1)),
+            "a second stop has nothing left to wait for"
+        );
+    }
+
+    // GitHub issue #635: a wedged engine thread must not block stop forever.
+    #[test]
+    fn stop_gives_up_on_a_wedged_engine_and_says_so() {
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wedged = Arc::clone(&release);
+        let thread = std::thread::spawn(move || {
+            while !wedged.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        let handle = handle_with(thread, Arc::new(karstd::run::Shutdown::default()));
+        let started = std::time::Instant::now();
+        assert!(!handle.stop_within(std::time::Duration::from_millis(200)));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        release.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            handle.stop_within(std::time::Duration::from_secs(5)),
+            "the kept thread is joined once it does exit"
+        );
     }
 }

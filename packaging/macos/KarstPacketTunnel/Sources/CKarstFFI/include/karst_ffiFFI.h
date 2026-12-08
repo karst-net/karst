@@ -273,7 +273,7 @@ RustBuffer uniffi_karst_ffi_fn_method_enginehandle_status_json(void*_Nonnull ptr
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_KARST_FFI_FN_METHOD_ENGINEHANDLE_STOP
 #define UNIFFI_FFIDEF_UNIFFI_KARST_FFI_FN_METHOD_ENGINEHANDLE_STOP
-void uniffi_karst_ffi_fn_method_enginehandle_stop(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+int8_t uniffi_karst_ffi_fn_method_enginehandle_stop(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_KARST_FFI_FN_FUNC_DEVICE_NAME
