@@ -4486,6 +4486,27 @@ fn metrics_report(
             stats.decrypt_failures,
         ),
         (
+            "karst_decrypt_failures_auth",
+            "Of karst_decrypt_failures: rejected as a forged or out-of-date AEAD tag.",
+            stats.decrypt_failures_auth,
+        ),
+        (
+            "karst_decrypt_failures_replay",
+            "Of karst_decrypt_failures: already seen, or outside the replay window.",
+            stats.decrypt_failures_replay,
+        ),
+        (
+            "karst_decrypt_failures_expired",
+            "Of karst_decrypt_failures: the session was past REJECT_AFTER_MS, or its \
+             counter space was exhausted.",
+            stats.decrypt_failures_expired,
+        ),
+        (
+            "karst_decrypt_failures_malformed",
+            "Of karst_decrypt_failures: too short to be a transport message at all.",
+            stats.decrypt_failures_malformed,
+        ),
+        (
             "karst_malformed",
             "Inbound datagrams that could not even be parsed as a fragment.",
             stats.malformed,
@@ -4651,15 +4672,27 @@ mod metrics_report_tests {
     /// `# HELP`/`# TYPE` lines outnumber value lines only by their own count
     /// — i.e. every metric name appears exactly three times (HELP, TYPE,
     /// value), never a stray duplicate from copy-pasting the tuple table.
+    ///
+    /// Counts by each line's own leading token rather than a raw substring
+    /// search: `karst_decrypt_failures_auth` legitimately contains
+    /// `karst_decrypt_failures` as a prefix, and a substring count would
+    /// charge every one of its own HELP/TYPE/value lines against the
+    /// shorter name too.
     #[test]
     fn no_metric_name_is_duplicated() {
+        fn leading_token(line: &str) -> &str {
+            line.strip_prefix("# HELP ")
+                .or_else(|| line.strip_prefix("# TYPE "))
+                .unwrap_or(line)
+                .split(' ')
+                .next()
+                .unwrap_or("")
+        }
+
         let out = metrics_report(&Stats::default(), 0, 0, false, false, no_sweeps());
         for line in out.lines().filter(|l| l.starts_with("# TYPE ")) {
-            let name = line
-                .strip_prefix("# TYPE ")
-                .and_then(|rest| rest.split(' ').next())
-                .expect("TYPE line has a name");
-            let occurrences = out.matches(name).count();
+            let name = leading_token(line);
+            let occurrences = out.lines().filter(|l| leading_token(l) == name).count();
             assert_eq!(
                 occurrences, 3,
                 "{name} appears {occurrences} times, want 3 (HELP, TYPE, value)"
@@ -4926,6 +4959,26 @@ fn report(
             );
             let _ = writeln!(out, "malformed = {}", stats.malformed);
             let _ = writeln!(out, "decrypt_failures = {}", stats.decrypt_failures);
+            let _ = writeln!(
+                out,
+                "decrypt_failures_auth = {}",
+                stats.decrypt_failures_auth
+            );
+            let _ = writeln!(
+                out,
+                "decrypt_failures_replay = {}",
+                stats.decrypt_failures_replay
+            );
+            let _ = writeln!(
+                out,
+                "decrypt_failures_expired = {}",
+                stats.decrypt_failures_expired
+            );
+            let _ = writeln!(
+                out,
+                "decrypt_failures_malformed = {}",
+                stats.decrypt_failures_malformed
+            );
             let _ = writeln!(out, "acl_denied_in = {}", stats.acl_denied_in);
             let _ = writeln!(out, "acl_denied_out = {}", stats.acl_denied_out);
             let _ = writeln!(out, "acl_unclassifiable = {}", stats.acl_unclassifiable);
@@ -5093,6 +5146,10 @@ struct StatsJson {
     tx_dropped_no_session: u64,
     malformed: u64,
     decrypt_failures: u64,
+    decrypt_failures_auth: u64,
+    decrypt_failures_replay: u64,
+    decrypt_failures_expired: u64,
+    decrypt_failures_malformed: u64,
     acl_denied_in: u64,
     acl_denied_out: u64,
     acl_unclassifiable: u64,
@@ -5278,7 +5335,7 @@ fn routing_json(
 }
 
 /// `Command::StatusJson`'s renderer — see [`StatusJson`].
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn status_json(
     config: &Config,
     engine: &Engine,
@@ -5357,6 +5414,10 @@ fn status_json(
             tx_dropped_no_session: stats.tx_dropped_no_session,
             malformed: stats.malformed,
             decrypt_failures: stats.decrypt_failures,
+            decrypt_failures_auth: stats.decrypt_failures_auth,
+            decrypt_failures_replay: stats.decrypt_failures_replay,
+            decrypt_failures_expired: stats.decrypt_failures_expired,
+            decrypt_failures_malformed: stats.decrypt_failures_malformed,
             acl_denied_in: stats.acl_denied_in,
             acl_denied_out: stats.acl_denied_out,
             acl_unclassifiable: stats.acl_unclassifiable,
@@ -6680,6 +6741,26 @@ fn bug_report(
     );
     let _ = writeln!(out, "malformed = {}", stats.malformed);
     let _ = writeln!(out, "decrypt_failures = {}", stats.decrypt_failures);
+    let _ = writeln!(
+        out,
+        "decrypt_failures_auth = {}",
+        stats.decrypt_failures_auth
+    );
+    let _ = writeln!(
+        out,
+        "decrypt_failures_replay = {}",
+        stats.decrypt_failures_replay
+    );
+    let _ = writeln!(
+        out,
+        "decrypt_failures_expired = {}",
+        stats.decrypt_failures_expired
+    );
+    let _ = writeln!(
+        out,
+        "decrypt_failures_malformed = {}",
+        stats.decrypt_failures_malformed
+    );
     let _ = writeln!(out, "acl_denied_in = {}", stats.acl_denied_in);
     let _ = writeln!(out, "acl_denied_out = {}", stats.acl_denied_out);
     let _ = writeln!(out, "acl_unclassifiable = {}", stats.acl_unclassifiable);

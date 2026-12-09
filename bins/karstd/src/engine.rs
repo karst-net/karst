@@ -28,6 +28,7 @@ use karst_crypto::hash;
 use karst_crypto::kem::KemPublicKey;
 use karst_node::{Action, Session};
 use karst_noise::handshake::{peer_id_hint, PeerPublic, ResponderRandomness};
+use karst_noise::transport::TransportError;
 use karst_proto::dos::{build_cookie_reply, mac1_key, mac2_key, CookieSecret, FragMacKey};
 use karst_proto::reassembly::{Accept, Reassembler, Reject};
 use karst_proto::{fragment, split_datagram, FragmentHeader, MessageType};
@@ -172,6 +173,22 @@ pub struct Stats {
     /// that is invisible in the statistics is indistinguishable from a packet
     /// that never arrived.
     pub decrypt_failures: u64,
+    /// Of `decrypt_failures`: rejected as a forged or out-of-date AEAD tag.
+    ///
+    /// GitHub issue #516's breakdown — `decrypt_failures` alone cannot tell
+    /// a genuine key disagreement apart from a sliding-window replay or a
+    /// session that simply expired mid-resync, and all three look identical
+    /// from outside the daemon until this split existed.
+    pub decrypt_failures_auth: u64,
+    /// Of `decrypt_failures`: the counter was already seen, or fell outside
+    /// the replay window (§8). Ordinary under reordering; a sustained rate
+    /// is not the same finding as `decrypt_failures_auth`.
+    pub decrypt_failures_replay: u64,
+    /// Of `decrypt_failures`: the session was past `REJECT_AFTER_MS`, or its
+    /// counter space was exhausted, at the moment the packet arrived.
+    pub decrypt_failures_expired: u64,
+    /// Of `decrypt_failures`: too short to be a transport message at all.
+    pub decrypt_failures_malformed: u64,
     /// Inbound datagrams that could not even be parsed as a fragment.
     ///
     /// Previously a silent `return` with no counter, which hid a real bug
@@ -245,6 +262,10 @@ struct Counters {
     tx_dropped_no_session: AtomicU64,
     malformed: AtomicU64,
     decrypt_failures: AtomicU64,
+    decrypt_failures_auth: AtomicU64,
+    decrypt_failures_replay: AtomicU64,
+    decrypt_failures_expired: AtomicU64,
+    decrypt_failures_malformed: AtomicU64,
     acl_denied_in: AtomicU64,
     acl_denied_out: AtomicU64,
     acl_unclassifiable: AtomicU64,
@@ -268,6 +289,10 @@ impl Counters {
             tx_dropped_no_session: self.tx_dropped_no_session.load(Ordering::Relaxed),
             malformed: self.malformed.load(Ordering::Relaxed),
             decrypt_failures: self.decrypt_failures.load(Ordering::Relaxed),
+            decrypt_failures_auth: self.decrypt_failures_auth.load(Ordering::Relaxed),
+            decrypt_failures_replay: self.decrypt_failures_replay.load(Ordering::Relaxed),
+            decrypt_failures_expired: self.decrypt_failures_expired.load(Ordering::Relaxed),
+            decrypt_failures_malformed: self.decrypt_failures_malformed.load(Ordering::Relaxed),
             acl_denied_in: self.acl_denied_in.load(Ordering::Relaxed),
             acl_denied_out: self.acl_denied_out.load(Ordering::Relaxed),
             acl_unclassifiable: self.acl_unclassifiable.load(Ordering::Relaxed),
@@ -278,6 +303,22 @@ impl Counters {
             file_transfer_completed: self.file_transfer_completed.load(Ordering::Relaxed),
             file_transfer_failed: self.file_transfer_failed.load(Ordering::Relaxed),
         }
+    }
+
+    /// Record an inbound transport-data rejection — both the aggregate
+    /// `decrypt_failures` every existing dashboard and test already reads,
+    /// and which specific [`TransportError`] it was, so a genuine key
+    /// disagreement no longer looks identical to replay-window chatter or a
+    /// session that simply expired mid-resync (#516).
+    fn record_decrypt_failure(&self, error: TransportError) {
+        self.decrypt_failures.fetch_add(1, Ordering::Relaxed);
+        let specific = match error {
+            TransportError::AuthenticationFailed => &self.decrypt_failures_auth,
+            TransportError::Replay => &self.decrypt_failures_replay,
+            TransportError::Expired => &self.decrypt_failures_expired,
+            TransportError::Malformed => &self.decrypt_failures_malformed,
+        };
+        specific.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -1556,8 +1597,8 @@ impl Engine {
                     // a *sustained* rate here means the two ends disagree about
                     // their keys, which is otherwise indistinguishable from the
                     // peer having gone quiet.
-                    Err(_) => {
-                        self.stats.decrypt_failures.fetch_add(1, Ordering::Relaxed);
+                    Err(error) => {
+                        self.stats.record_decrypt_failure(error);
                     }
                 }
                 return out;
@@ -1670,8 +1711,8 @@ impl Engine {
                         let payload = opened.into_payload();
                         self.deliver_to_host(&roster, peer, &payload, now_ms, &mut out);
                     }
-                    Err(_) => {
-                        self.stats.decrypt_failures.fetch_add(1, Ordering::Relaxed);
+                    Err(error) => {
+                        self.stats.record_decrypt_failure(error);
                     }
                 }
                 return out;
