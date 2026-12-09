@@ -511,6 +511,21 @@ func consoleMutations() []consoleCase {
 			path: "/karst/v1/infrastructure-connections/unknown-connection-id/placements/us-west-2",
 			want: []int{http.StatusNotFound}, template: "/karst/v1/infrastructure-connections/{connectionId}/placements/{location}",
 		},
+		{
+			// ADR-0077/issue #561: an approved-image registry entry --
+			// same "unknown-*" 404 shape as the placement cases above;
+			// registry rules are covered in infraconnections'
+			// approvedimages_test.go.
+			name: "approve an infrastructure connection image", method: http.MethodPost,
+			path: "/karst/v1/infrastructure-connections/unknown-connection-id/approved-images",
+			body: `{"image":"ghcr.io/karst-net/karst-estavelle:v1.4.0","label":"v1.4.0"}`,
+			want: []int{http.StatusNotFound}, template: "/karst/v1/infrastructure-connections/{connectionId}/approved-images",
+		},
+		{
+			name: "retire an infrastructure connection approved image", method: http.MethodDelete,
+			path: "/karst/v1/infrastructure-connections/unknown-connection-id/approved-images/unknown-image-id",
+			want: []int{http.StatusNotFound}, template: "/karst/v1/infrastructure-connections/{connectionId}/approved-images/{imageId}",
+		},
 	}
 }
 

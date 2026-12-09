@@ -425,6 +425,9 @@ func (s *Store) Create(ctx context.Context, draft Allocation) (*Allocation, erro
 		if err := infraconnections.CheckPlacement(tx, connection, allocation.Location, false); err != nil {
 			return fmt.Errorf("%w: %s", ErrInvalid, strings.TrimPrefix(err.Error(), infraconnections.ErrInvalid.Error()+": "))
 		}
+		if err := infraconnections.CheckApprovedImage(tx, connection, allocation.RunningImage); err != nil {
+			return fmt.Errorf("%w: %s", ErrInvalid, strings.TrimPrefix(err.Error(), infraconnections.ErrInvalid.Error()+": "))
+		}
 		// ADR-0045 §6 bullet 4, applied to this actuator by its
 		// 2026-11-04 addendum: each non-terminal allocation is one real,
 		// billable EC2 instance (or about to be one), so the ceiling is
@@ -639,6 +642,13 @@ func (s *Store) RequestReplace(ctx context.Context, id string, expectedRevision 
 		}
 		if desiredImage == current.RunningImage {
 			return fmt.Errorf("%w: desired image already matches the running image", ErrInvalid)
+		}
+		var connection infraconnections.Account
+		if err := tx.Where("account_id = ? AND id = ?", account, current.InfraConnectionID).First(&connection).Error; err != nil {
+			return err
+		}
+		if err := infraconnections.CheckApprovedImage(tx, connection, desiredImage); err != nil {
+			return fmt.Errorf("%w: %s", ErrInvalid, strings.TrimPrefix(err.Error(), infraconnections.ErrInvalid.Error()+": "))
 		}
 		if len(requirements) > 0 {
 			if s.fleet == nil {

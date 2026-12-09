@@ -1564,6 +1564,49 @@ paths:
         '204': {description: Removed}
         '422': {$ref: '#/components/responses/ValidationError'}
         default: {$ref: '#/components/responses/Error'}
+  /infrastructure-connections/{connectionId}/approved-images:
+    parameters: [{name: connectionId, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: listInfrastructureConnectionApprovedImages
+      tags: [settings]
+      description: >-
+        ADR-0077/issue #561. The images/versions an admin has approved this
+        connection to launch, newest first, including retired ones -- a
+        retired entry's record is kept, never removed.
+      responses:
+        '200': {description: Approved images, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/ApprovedImage'}}}}}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: approveInfrastructureConnectionImage
+      tags: [settings]
+      description: >-
+        ADR-0077/issue #561. Requires the admin or owner role. Approves
+        image for this connection -- the exact string an allocation's
+        desired_image (or an initial estavelle allocation's image) must
+        match to be accepted. Refused if the same string is already
+        approved and active on this connection.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ApprovedImageCreate'}}}}
+      responses:
+        '200': {description: The approved image, content: {application/json: {schema: {$ref: '#/components/schemas/ApprovedImage'}}}}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
+  /infrastructure-connections/{connectionId}/approved-images/{imageId}:
+    parameters:
+      - {name: connectionId, in: path, required: true, schema: {type: string}}
+      - {name: imageId, in: path, required: true, schema: {type: string}}
+    delete:
+      operationId: retireInfrastructureConnectionApprovedImage
+      tags: [settings]
+      description: >-
+        ADR-0077/issue #561. Requires the admin or owner role. Retires an
+        approved image -- one-way, and the row is kept (never deleted), so
+        the record of what a still-running allocation was approved against
+        is never lost. Refused if it is already retired.
+      responses:
+        '204': {description: Retired}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
   /infrastructure-connections/{connectionId}/nomad-launch-defaults:
     parameters: [{name: connectionId, in: path, required: true, schema: {type: string}}]
     put:
@@ -2599,6 +2642,23 @@ components:
         ec2_capacity_provider: {type: string}
         aven_capable: {type: boolean, description: True for ec2 with a capacity provider. Fargate cannot run an aven.}
         created_at: {type: string, format: date-time}
+    ApprovedImage:
+      type: object
+      description: ADR-0077/issue #561. One image/version an admin has approved a connection to launch.
+      required: [id, image, created_at]
+      properties:
+        id: {type: string, readOnly: true}
+        image: {type: string, description: 'The exact string an allocation''s desired_image (or an initial allocation''s image) must match.'}
+        label: {type: string, description: 'Optional display name, e.g. a release tag such as "v1.4.0".'}
+        created_at: {type: string, format: date-time, readOnly: true}
+        retired_at: {type: string, format: date-time, nullable: true, readOnly: true, description: 'Unset while active. Set once a retirement is recorded; never cleared.'}
+    ApprovedImageCreate:
+      type: object
+      additionalProperties: false
+      required: [image]
+      properties:
+        image: {type: string}
+        label: {type: string}
     InfrastructureConnectionLaunchDefaults:
       type: object
       additionalProperties: false

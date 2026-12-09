@@ -3,7 +3,7 @@
 
 import type { EnrollmentMetadata, EnrollmentGrant } from "@karst-net/ui";
 
-import type { AllowedRegion, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionPlacement, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
+import type { AllowedRegion, ApprovedImage, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionPlacement, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
 import { authenticatedFetch } from "./auth";
 
 const base = "/api/karst/v1";
@@ -449,6 +449,15 @@ export const api = {
     request<InfrastructureConnectionPlacement>(`/infrastructure-connections/${encodeURIComponent(id)}/placements`, { method: "POST", body: body(defaults) }),
   deleteInfrastructureConnectionPlacement: (id: string, location: string) =>
     request<void>(`/infrastructure-connections/${encodeURIComponent(id)}/placements/${encodeURIComponent(location || "unresolved")}`, { method: "DELETE" }),
+  // ADR-0077/#561: the images/versions an admin has approved this
+  // connection to launch -- what #560's version pickers offer instead of
+  // an unauthenticated live GitHub-releases call. Approving is the whole
+  // workflow step; retiring is one-way (the row is kept, never deleted).
+  approvedImages: (id: string) => request<ApprovedImage[]>(`/infrastructure-connections/${encodeURIComponent(id)}/approved-images`),
+  approveImage: (id: string, image: string, label?: string) =>
+    request<ApprovedImage>(`/infrastructure-connections/${encodeURIComponent(id)}/approved-images`, { method: "POST", body: body({ image, label }) }),
+  retireApprovedImage: (id: string, imageId: string) =>
+    request<void>(`/infrastructure-connections/${encodeURIComponent(id)}/approved-images/${encodeURIComponent(imageId)}`, { method: "DELETE" }),
   // ADR-0067: the Nomad analog -- a pre-registered parameterized job ID
   // and datacenter, same full-replace semantics.
   updateInfrastructureConnectionNomadLaunchDefaults: (id: string, defaults: InfrastructureConnectionNomadLaunchDefaults) =>

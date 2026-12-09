@@ -18,12 +18,11 @@ export function imageVersionTag(image: string | undefined): string | undefined {
 }
 
 /** True only when `running` is a recognized tag that differs from
- * `latest` (recentKarstReleases' own newest-first list, see
- * karst-releases.ts) -- i.e. there is something to highlight. This is
- * "not the newest listed tag", not a real version-ordering comparison:
- * issue #561's own registry, not this stop-gap, is where that belongs.
- * Both undefined (no recognized running tag, or the release list hasn't
- * loaded) deliberately read as "no", never as a false "update available". */
+ * `latest` (the connection's most recently approved image, issue #561) --
+ * i.e. there is something to highlight. This is "not the most recently
+ * approved tag", not a real version-ordering comparison. Both undefined
+ * (no recognized running tag, or the approved-image list hasn't loaded)
+ * deliberately read as "no", never as a false "update available". */
 export function updateAvailable(running: string | undefined, latest: string | undefined): boolean {
   return Boolean(running && latest && running !== latest);
 }

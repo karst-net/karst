@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { Dialog, EmptyState, Observed, Status } from "@karst-net/ui";
-import type { Estavelle, EstavelleAllocation, EstavelleService } from "@karst-net/api-client";
+import type { ApprovedImage, Estavelle, EstavelleAllocation, EstavelleService } from "@karst-net/api-client";
 import { api, type EstavelleReplacementRequirements, type ManagedEstavelleService } from "../api";
 import { EstavelleReadiness } from "./estavelle-readiness";
 import { EstavelleAccess } from "./estavelle-access";
@@ -11,7 +11,6 @@ import { AllocateEstavelle } from "./estavelle-allocation";
 import { Failure, Notice, Rows, useMutation, usePolledResource, useResource } from "../common";
 import { allocationStatus } from "../estavelle-allocation-status";
 import { replacementStatus } from "../estavelle-replacement-status";
-import { recentKarstReleases } from "../karst-releases";
 import { imageVersionTag, updateAvailable } from "../estavelle-version";
 import { EstavelleInstallation } from "./estavelle-installation";
 import { EstavelleRegistration } from "./estavelle-registration";
@@ -23,10 +22,20 @@ export function EstavelleServices() {
   const gateways = usePolledResource(api.avens, 15_000);
   const admission = usePolledResource(api.estavelleAdmissionTargets, 15_000);
   const allocations = usePolledResource(api.estavelleAllocations, 15_000);
-  // Issue #560's "Change version" stop-gap -- see karst-releases.ts's own
-  // doc comment, and issue #561 for the real admin-approved, per-connection
-  // registry this is meant to be replaced by.
-  const releases = useResource(recentKarstReleases);
+  // Issue #561/ADR-0077: each allocation's own connection has its own
+  // approved-image registry -- fetched lazily, one connection at a time,
+  // and cached here rather than via a hook per table row (hooks can't be
+  // called a variable number of times). Not re-fetched once a connection
+  // id is seen; the "Change version" dialog below loads its own fresh
+  // copy for whichever allocation is open, so staleness here is limited
+  // to the row-level "update available" hint.
+  const [approvedImagesByConnection, setApprovedImagesByConnection] = useState<Record<string, ApprovedImage[]>>({});
+  useEffect(() => {
+    const unseen = Array.from(new Set((allocations.value ?? []).map(a => a.infra_connection_id))).filter(id => !(id in approvedImagesByConnection));
+    if (unseen.length === 0) return;
+    void Promise.all(unseen.map(id => api.approvedImages(id).then(images => [id, images] as const, () => [id, []] as const)))
+      .then(pairs => setApprovedImagesByConnection(prev => ({ ...prev, ...Object.fromEntries(pairs) })));
+  }, [allocations.value]);
   const [now, setNow] = useState(Date.now());
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 5_000); return () => clearInterval(timer); }, []);
   const reload = () => { resource.reload(); endpoints.reload(); groups.reload(); gateways.reload(); admission.reload(); allocations.reload(); setNow(Date.now()); };
@@ -50,13 +59,17 @@ export function EstavelleServices() {
   // modeDraft's own inline-dialog shape rather than a separate component.
   const [replaceDraft, setReplaceDraft] = useState<EstavelleAllocation>();
   const [desiredImage, setDesiredImage] = useState("");
+  // Issue #561/ADR-0077: the connection's own approved-image registry,
+  // fetched fresh whenever this dialog opens on a given allocation --
+  // what the server actually validates `desired_image` against.
+  const replaceDraftImages = useResource(() => replaceDraft ? api.approvedImages(replaceDraft.infra_connection_id) : Promise.resolve([] as ApprovedImage[]), [replaceDraft?.infra_connection_id]);
+  const activeReplaceDraftImages = (replaceDraftImages.value ?? []).filter(i => !i.retired_at);
   // Issue #562/ADR-0075: the same four optional compatibility-requirement
-  // fields a rollout component carries (rollouts.tsx), entered by hand here
-  // too since #561's approved-image registry does not exist to look a
-  // chosen image's requirements up automatically. Declaring any of these
-  // has the server reject the whole replacement, before anything is
-  // provisioned, if the account's enrolled fleet does not already satisfy
-  // it.
+  // fields a rollout component carries (rollouts.tsx), entered by hand
+  // here too -- #561's registry does not derive these automatically (see
+  // ADR-0077's "reconsider if"). Declaring any of these has the server
+  // reject the whole replacement, before anything is provisioned, if the
+  // account's enrolled fleet does not already satisfy it.
   const emptyReplaceRequirements = { requires_estavelle_lifecycle_schema: "", requires_aven_ingress_schema: "", requires_dns_zone_affinity_schema: "", requires_exit_availability_schema: "" };
   const [replaceRequirements, setReplaceRequirements] = useState(emptyReplaceRequirements);
   if (resource.loading || endpoints.loading) return <p>Loading estavelles…</p>;
@@ -142,12 +155,13 @@ export function EstavelleServices() {
           // be retried or left alone, never started over.
           const canChangeVersion = allocation.state === "ready" && !allocation.replacement_state;
           const canRetryReplacement = allocation.replacement_state === "failed";
-          // Latest is recentKarstReleases' own newest-first order (see
-          // karst-releases.ts); runningTag is undefined for a blank
-          // "connection default" image or one pinned by digest -- see
-          // estavelle-version.ts's own doc comment for why that is never
-          // treated as a false "update available".
-          const latestRelease = releases.value?.[0];
+          // Latest is this allocation's own connection's most recently
+          // approved active image (issue #561/ADR-0077); runningTag is
+          // undefined for a blank "connection default" image or one
+          // pinned by digest -- see estavelle-version.ts's own doc
+          // comment for why that is never treated as a false "update
+          // available".
+          const latestRelease = imageVersionTag((approvedImagesByConnection[allocation.infra_connection_id] ?? []).find(i => !i.retired_at)?.image);
           const runningTag = imageVersionTag(allocation.running_image);
           const outdated = updateAvailable(runningTag, latestRelease);
           return <tr key={`allocation-${allocation.id}`}>
@@ -193,16 +207,17 @@ export function EstavelleServices() {
     </Dialog>
     <Dialog open={Boolean(replaceDraft)} title="Change estavelle version" onClose={() => { if (!saving) setReplaceDraft(undefined); }}>
       {replaceDraft && <><Notice message={message} />
-        <p>Allocation: <strong>{replaceDraft.name}</strong>. Running version: <strong>{imageVersionTag(replaceDraft.running_image) ?? (replaceDraft.running_image ? "Digest-pinned (version unknown)" : "Connection default")}</strong>{updateAvailable(imageVersionTag(replaceDraft.running_image), releases.value?.[0]) && <> — <Status state="warning" label={`Update available: ${releases.value?.[0]}`} /></>}.</p>
+        {(() => {
+          const latestReplaceDraftTag = imageVersionTag(activeReplaceDraftImages[0]?.image);
+          return <p>Allocation: <strong>{replaceDraft.name}</strong>. Running version: <strong>{imageVersionTag(replaceDraft.running_image) ?? (replaceDraft.running_image ? "Digest-pinned (version unknown)" : "Connection default")}</strong>{updateAvailable(imageVersionTag(replaceDraft.running_image), latestReplaceDraftTag) && <> — <Status state="warning" label={`Update available: ${latestReplaceDraftTag}`} /></>}.</p>;
+        })()}
         <p className="lede">Provisions a new instance at the desired version, waits for it to admit before draining and removing the current one, then shows the whole replacement's progress here — no estavelle-admission gap.</p>
-        {releases.error
-          ? <><p role="alert">Could not load recent Karst releases: {releases.error}. Enter a version manually.</p>
-            <label>Desired image/version<input required value={desiredImage} onChange={event => setDesiredImage(event.target.value)} /></label></>
-          : <label>Desired image/version<select required disabled={releases.loading} value={desiredImage} onChange={event => setDesiredImage(event.target.value)}>
-            <option value="">{releases.loading ? "Loading recent releases…" : "Choose one…"}</option>
-            {(releases.value ?? []).map(tag => <option key={tag} value={tag}>{tag}</option>)}
-          </select></label>}
-        <p className="lede">This list is recent karst-net/karst release tags, not a verified-for-your-connection catalog — picking one does not yet guarantee it resolves to a real image for this connection (issue #561).</p>
+        {replaceDraftImages.error && <Failure message={replaceDraftImages.error} retry={replaceDraftImages.reload} />}
+        <label>Desired image/version<select required disabled={replaceDraftImages.loading} value={desiredImage} onChange={event => setDesiredImage(event.target.value)}>
+          <option value="">{replaceDraftImages.loading ? "Loading approved images…" : "Choose one…"}</option>
+          {activeReplaceDraftImages.map(i => <option key={i.id} value={i.image}>{i.label || i.image}</option>)}
+        </select></label>
+        {!replaceDraftImages.loading && activeReplaceDraftImages.length === 0 && <p className="lede">This connection has no approved images yet — add one in Settings first (issue #561).</p>}
         <details><summary>Compatibility requirements (optional)</summary>
           <p className="lede">Set only if the desired version raises the account-wide requirement for a capability — entered by hand, since no release-to-schema manifest exists (issue #561). The replacement is refused outright, before anything is provisioned, if any enrolled agent has not yet reported it (issue #562).</p>
           <label>Requires Estavelle lifecycle schema<input type="number" min={0} value={replaceRequirements.requires_estavelle_lifecycle_schema} onChange={event => setReplaceRequirements({ ...replaceRequirements, requires_estavelle_lifecycle_schema: event.target.value })} /></label>

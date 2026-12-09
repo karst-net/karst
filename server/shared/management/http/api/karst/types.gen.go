@@ -1905,6 +1905,27 @@ type AnchorHistogramEntry struct {
 	Region   string `json:"region"`
 }
 
+// ApprovedImage ADR-0077/issue
+type ApprovedImage struct {
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+	Id        *string    `json:"id,omitempty"`
+
+	// Image The exact string an allocation's desired_image (or an initial allocation's image) must match.
+	Image string `json:"image"`
+
+	// Label Optional display name, e.g. a release tag such as "v1.4.0".
+	Label *string `json:"label,omitempty"`
+
+	// RetiredAt Unset while active. Set once a retirement is recorded; never cleared.
+	RetiredAt *time.Time `json:"retired_at,omitempty"`
+}
+
+// ApprovedImageCreate defines model for ApprovedImageCreate.
+type ApprovedImageCreate struct {
+	Image string  `json:"image"`
+	Label *string `json:"label,omitempty"`
+}
+
 // AuditAnchor defines model for AuditAnchor.
 type AuditAnchor struct {
 	// ContradictsAnchor true when the audit log no longer matches its recorded anchor (ADR-0016 VerifyAnchored) — the server has truncated or rewritten history since it was last anchored. False both when the log is intact and when there is no anchor to contradict.
@@ -3984,6 +4005,9 @@ type SetGroupLocationJSONRequestBody = LocationCreate
 
 // CreateInfrastructureConnectionJSONRequestBody defines body for CreateInfrastructureConnection for application/json ContentType.
 type CreateInfrastructureConnectionJSONRequestBody = InfrastructureConnectionCreate
+
+// ApproveInfrastructureConnectionImageJSONRequestBody defines body for ApproveInfrastructureConnectionImage for application/json ContentType.
+type ApproveInfrastructureConnectionImageJSONRequestBody = ApprovedImageCreate
 
 // UpdateInfrastructureConnectionKubernetesLaunchDefaultsJSONRequestBody defines body for UpdateInfrastructureConnectionKubernetesLaunchDefaults for application/json ContentType.
 type UpdateInfrastructureConnectionKubernetesLaunchDefaultsJSONRequestBody = InfrastructureConnectionKubernetesLaunchDefaults

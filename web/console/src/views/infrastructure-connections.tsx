@@ -3,9 +3,10 @@
 
 import { useState } from "react";
 import { Dialog, EmptyState, Observed } from "@karst-net/ui";
-import type { InfrastructureConnectionPlacement, InfrastructureConnection } from "@karst-net/api-client";
+import type { ApprovedImage, InfrastructureConnectionPlacement, InfrastructureConnection } from "@karst-net/api-client";
 import { api } from "../api";
 import { Failure, Notice, Rows, useMutation, useResource } from "../common";
+import { recentKarstReleases } from "../karst-releases";
 import { TutorialHint } from "../tutorial";
 
 type ConnectionType = InfrastructureConnection["type"];
@@ -133,6 +134,17 @@ export function InfrastructureConnections() {
   const [nomadLaunchDefaultsDraft, setNomadLaunchDefaultsDraft] = useState<NomadLaunchDefaultsDraft>();
   const [kubernetesLaunchDefaultsFor, setKubernetesLaunchDefaultsFor] = useState<InfrastructureConnection>();
   const [kubernetesLaunchDefaultsDraft, setKubernetesLaunchDefaultsDraft] = useState<KubernetesLaunchDefaultsDraft>();
+  // Issue #561/ADR-0077: the images/versions an admin has approved this
+  // connection to launch -- the server actually validates an allocation's
+  // or replacement's `image` against this list, not a free-form string.
+  const [approvedImagesFor, setApprovedImagesFor] = useState<InfrastructureConnection>();
+  const approvedImages = useResource(() => approvedImagesFor ? api.approvedImages(approvedImagesFor.id) : Promise.resolve([] as ApprovedImage[]), [approvedImagesFor?.id]);
+  const [newApprovedImage, setNewApprovedImage] = useState("");
+  const [newApprovedImageLabel, setNewApprovedImageLabel] = useState("");
+  // karst-releases.ts's GitHub-releases fetch, kept only as this dialog's
+  // own prefill convenience -- an admin still reviews/edits Image/Label
+  // before approving, so this never flows into provisioning directly.
+  const githubReleases = useResource(() => approvedImagesFor ? recentKarstReleases() : Promise.resolve([] as string[]), [approvedImagesFor?.id]);
 
   const addConnection = async () => {
     if (!connectionDraft) return;
@@ -183,6 +195,18 @@ export function InfrastructureConnections() {
     void run(() => api.deleteInfrastructureConnectionPlacement(launchDefaultsFor.id, placement.location), `The ${where} placement was removed.`);
   };
 
+  const addApprovedImage = async () => {
+    if (!approvedImagesFor || !newApprovedImage.trim()) return;
+    if (await run(() => api.approveImage(approvedImagesFor.id, newApprovedImage.trim(), newApprovedImageLabel.trim() || undefined), `${newApprovedImageLabel.trim() || newApprovedImage.trim()} was approved for ${approvedImagesFor.label || approvedImagesFor.type}.`)) {
+      setNewApprovedImage(""); setNewApprovedImageLabel(""); approvedImages.reload();
+    }
+  };
+  const retireApprovedImage = (image: ApprovedImage) => {
+    if (!approvedImagesFor) return;
+    if (!confirm(`Retire ${image.label || image.image}? It can no longer be picked for a new allocation or replacement, but one already running it is unaffected.`)) return;
+    void run(() => api.retireApprovedImage(approvedImagesFor.id, image.id), `${image.label || image.image} was retired.`).then((ok) => { if (ok) approvedImages.reload(); });
+  };
+
   const saveNomadLaunchDefaults = async () => {
     if (!nomadLaunchDefaultsFor || !nomadLaunchDefaultsDraft) return;
     const defaults = { job_id: nomadLaunchDefaultsDraft.jobId.trim(), datacenter: nomadLaunchDefaultsDraft.datacenter.trim(), aven_job_id: nomadLaunchDefaultsDraft.avenJobId.trim() };
@@ -226,6 +250,8 @@ export function InfrastructureConnections() {
                 <button onClick={() => { setNomadLaunchDefaultsFor(connection); setNomadLaunchDefaultsDraft(blankNomadLaunchDefaultsDraft(connection)); }}>Launch defaults</button>}
               {connection.type === "kubernetes" && connection.mode === "read_write" &&
                 <button onClick={() => { setKubernetesLaunchDefaultsFor(connection); setKubernetesLaunchDefaultsDraft(blankKubernetesLaunchDefaultsDraft(connection)); }}>Launch defaults</button>}
+              {" "}{connection.supports_allocation && connection.mode === "read_write" &&
+                <button onClick={() => { setNewApprovedImage(""); setNewApprovedImageLabel(""); setApprovedImagesFor(connection); }}>Approved images</button>}
               {" "}<button className="danger" onClick={() => removeConnection(connection)}>Remove</button>
             </td>
           </tr>)}
@@ -358,6 +384,31 @@ export function InfrastructureConnections() {
         <label>Service account (optional)<input aria-label="Launch Kubernetes service account" value={kubernetesLaunchDefaultsDraft.serviceAccount} onChange={(event) => setKubernetesLaunchDefaultsDraft((current) => current && { ...current, serviceAccount: event.target.value })} /></label>
         <div className="actions"><button type="button" onClick={() => setKubernetesLaunchDefaultsFor(undefined)}>Cancel</button><button className="primary" type="submit">Save launch defaults</button></div>
       </form>}
+    </Dialog>
+
+    <Dialog open={Boolean(approvedImagesFor)} title="Approved images" onClose={() => setApprovedImagesFor(undefined)}>
+      <p>The images {approvedImagesFor?.label || approvedImagesFor?.type} may launch: an allocation's or replacement's image must match one of these exactly, or the server refuses it (issue #561).</p>
+      {approvedImages.error && <Failure message={approvedImages.error} retry={approvedImages.reload} />}
+      {!approvedImages.error && (approvedImages.value ?? []).length > 0 && <table>
+        <thead><tr><th>Image</th><th>Label</th><th>Status</th><th>Added</th><th /></tr></thead>
+        <tbody>{(approvedImages.value ?? []).map((image) => <tr key={image.id}>
+          <td><code>{image.image}</code></td>
+          <td>{image.label || <span className="lede">—</span>}</td>
+          <td>{image.retired_at ? "Retired" : "Active"}</td>
+          <td><Observed at={image.created_at} /></td>
+          <td>{!image.retired_at && <button className="danger" onClick={() => retireApprovedImage(image)}>Retire</button>}</td>
+        </tr>)}</tbody>
+      </table>}
+      {!approvedImages.error && !approvedImages.loading && (approvedImages.value ?? []).length === 0 && <p className="lede">No images approved yet.</p>}
+      <form onSubmit={(event) => { event.preventDefault(); void addApprovedImage(); }}>
+        {!githubReleases.error && (githubReleases.value ?? []).length > 0 && <label>Import from GitHub release (optional)<select aria-label="Import from GitHub release" value="" onChange={(event) => { const tag = event.target.value; if (tag) { setNewApprovedImage(`ghcr.io/karst-net/karst-estavelle:${tag}`); setNewApprovedImageLabel(tag); } }}>
+          <option value="">Choose a recent karst-net/karst release…</option>
+          {(githubReleases.value ?? []).map((tag) => <option key={tag} value={tag}>{tag}</option>)}
+        </select></label>}
+        <label>Image<input aria-label="Approved image" required placeholder="ghcr.io/karst-net/karst-estavelle:v1.4.0" value={newApprovedImage} onChange={(event) => setNewApprovedImage(event.target.value)} /></label>
+        <label>Label (optional)<input aria-label="Approved image label" placeholder="v1.4.0" value={newApprovedImageLabel} onChange={(event) => setNewApprovedImageLabel(event.target.value)} /></label>
+        <div className="actions"><button type="button" onClick={() => setApprovedImagesFor(undefined)}>Close</button><button className="primary" type="submit" disabled={!newApprovedImage.trim()}>Approve image</button></div>
+      </form>
     </Dialog>
   </section>;
 }

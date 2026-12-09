@@ -487,7 +487,7 @@ func NewStore(db *gorm.DB, enc *crypt.FieldEncrypt) (*Store, error) {
 	if db == nil {
 		return nil, fmt.Errorf("cloud accounts: nil database")
 	}
-	if err := db.AutoMigrate(&Account{}, &Placement{}); err != nil {
+	if err := db.AutoMigrate(&Account{}, &Placement{}, &ApprovedImage{}); err != nil {
 		return nil, fmt.Errorf("cloud accounts: migrate: %w", err)
 	}
 	if err := migrateLaunchDefaultsToPlacements(db); err != nil {
