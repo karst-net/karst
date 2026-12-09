@@ -8,7 +8,7 @@
 //!
 //! Sans-io: time is a parameter, so rekey deadlines are deterministic.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use karst_crypto::aead::{Algorithm, Cipher, TAG_LEN as AEAD_TAG_LEN};
@@ -161,6 +161,13 @@ pub struct TransportSession {
     /// The replay window is genuinely shared mutable state, so it keeps a lock —
     /// but a short one, taken *after* decryption rather than around it.
     window: Mutex<ReplayWindow>,
+    /// Whether any inbound message has authenticated under these keys —
+    /// the proof §12.6 means by "the first transport message".
+    ///
+    /// An atomic flag rather than something the caller tracks per packet, so
+    /// a timer sweep can ask whether the peer is demonstrably using this
+    /// session without the datapath taking a session lock to tell it.
+    received: AtomicBool,
     established_ms: u64,
     peer_index: u32,
 }
@@ -193,6 +200,7 @@ impl TransportSession {
             recv_cipher: Cipher::new(aead, &recv_key),
             send_counter: AtomicU64::new(0),
             window: Mutex::new(ReplayWindow::new()),
+            received: AtomicBool::new(false),
             established_ms: now_ms,
             peer_index,
         }
@@ -203,6 +211,13 @@ impl TransportSession {
     pub fn needs_rekey(&self, now_ms: u64) -> bool {
         self.send_counter.load(Ordering::Relaxed) >= REKEY_AFTER_MESSAGES
             || now_ms.saturating_sub(self.established_ms) >= REKEY_AFTER_MS
+    }
+
+    /// Whether any inbound message has authenticated under this session —
+    /// i.e. whether the peer has demonstrably derived the same keys.
+    #[must_use]
+    pub fn has_received(&self) -> bool {
+        self.received.load(Ordering::Relaxed)
     }
 
     /// Whether the session must no longer be used at all — §10.
@@ -323,6 +338,7 @@ impl TransportSession {
         if !accepted {
             return Err(TransportError::Replay);
         }
+        self.received.store(true, Ordering::Relaxed);
         Ok(pt)
     }
 }

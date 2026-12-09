@@ -39,7 +39,7 @@
 
 use std::sync::Arc;
 
-use karst_node::{Action, Session};
+use karst_node::{Action, Session, YIELD_PROOF_MS};
 use karst_noise::handshake::{PeerPublic, ResponderRandomness, StaticKeys};
 use karst_proto::reassembly::{Accept, Config as ReasmConfig, Reassembler, SourceKey};
 use karst_proto::split_datagram;
@@ -248,4 +248,212 @@ fn a_restarted_peers_first_packet_decrypts_without_a_quiet_window() {
     // at all where it does not work.
     both.assert_traffic(Side::B, 320, "B's first packet after restarting");
     both.assert_traffic(Side::A, 330, "A's first reply after B's restart");
+}
+
+/// One node's session plus the reassembler its UDP reader would own.
+struct Node {
+    s: Session,
+    reasm: Reassembler,
+}
+
+impl Node {
+    fn new(me: &Arc<StaticKeys>, peer: &StaticKeys, index: u32) -> Self {
+        Self {
+            s: Session::new(Arc::clone(me), peer_of(peer), 7, index),
+            reasm: Reassembler::new(ReasmConfig::default()),
+        }
+    }
+
+    /// Deliver `datagrams` from `from`, answering any `HandshakeInit` with
+    /// `rand`. Returns what this node emits and what it decrypted.
+    fn feed(
+        &mut self,
+        from: SourceKey,
+        datagrams: &[Vec<u8>],
+        now: u64,
+        rand: u8,
+    ) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        let (mut out, mut delivered) = (Vec::new(), Vec::new());
+        for d in datagrams {
+            let Ok((hdr, payload)) = split_datagram(d) else {
+                continue;
+            };
+            let Accept::Complete(msg) = self.reasm.push(from, true, &hdr, payload, now) else {
+                continue;
+            };
+            let msg = msg.to_vec();
+            let actions = if msg.first() == Some(&0x01) {
+                self.s.respond_to(&msg, &rrand(rand), now)
+            } else {
+                self.s.deliver(&msg, now)
+            };
+            for a in actions {
+                match a {
+                    Action::Send(d) => out.push(d),
+                    Action::Deliver(p) => delivered.push(p),
+                    _ => {}
+                }
+            }
+        }
+        (out, delivered)
+    }
+}
+
+/// GitHub issue #516, reproduced from the engine-level explorer
+/// (`bins/karstd/tests/restart_race.rs`, seed 49) and scripted exactly.
+///
+/// A restarts and dials; old B answers, and A completes with old B's keys.
+/// Then B restarts — and a stale copy of A's `HandshakeInit` reaches the
+/// *new* B process, which answers it with fresh keys A never sees (A has no
+/// handshake outstanding and drops the response). New B's own handshake,
+/// which A did answer, then collides with that responder session in
+/// §13.12's tie-break, and new B loses.
+///
+/// Before the fix, new B discarded its own handshake — the one key set A
+/// provably held — and sealed everything under keys A never derived: both
+/// ends `established`, every packet failing AEAD at A until A's 120 s rekey.
+/// That is CI's signature exactly. Now new B keeps its own keys aside and,
+/// with nothing authenticated under the kept session by `YIELD_PROOF_MS`,
+/// switches to them and says so with a keepalive.
+#[test]
+fn a_tie_break_loser_whose_kept_session_never_proves_itself_falls_back_to_its_own_keys() {
+    // New B must be the one that *loses* the tie-break, which compares static
+    // KEM keys: give A whichever of the two keys compares higher.
+    let (k1, k2) = (keys(0xA1), keys(0xB1));
+    let (ak, bk) = if k1.kem_pk.to_bytes() > k2.kem_pk.to_bytes() {
+        (k1, k2)
+    } else {
+        (k2, k1)
+    };
+
+    // Before t = 1000: a previous A process and old B share a proven session.
+    let mut a_prev = Node::new(&ak, &bk, 1);
+    let mut b_old = Node::new(&bk, &ak, 2);
+    let init = Both::sends(a_prev.s.connect(0, [0x01; 32]));
+    let (resp, _) = b_old.feed(SRC_A, &init, 1, 1);
+    a_prev.feed(SRC_B, &resp, 2, 0);
+    let hi = a_prev.s.send(b"hi", 3).unwrap();
+    assert_eq!(b_old.feed(SRC_A, &hi, 4, 0).1.len(), 1);
+
+    // A restarts and dials. Old B answers; A completes with old B's keys.
+    let mut a = Node::new(&ak, &bk, 1);
+    let init_a = Both::sends(a.s.connect(1_000, [0x02; 32]));
+    let (resp_old, _) = b_old.feed(SRC_A, &init_a, 1_001, 2);
+    a.feed(SRC_B, &resp_old, 1_002, 0);
+    assert!(a.s.established() && a.s.initiated());
+
+    // B restarts and dials A.
+    let mut b = Node::new(&bk, &ak, 2);
+    let init_b = Both::sends(b.s.connect(2_000, [0x03; 32]));
+
+    // A stale copy of A's HandshakeInit reaches the new B process first.
+    let (resp_new, _) = b.feed(SRC_A, &init_a, 2_001, 3);
+    assert!(b.s.established(), "new B adopts the responder session");
+    let (nothing, _) = a.feed(SRC_B, &resp_new, 2_002, 0);
+    assert!(
+        nothing.is_empty(),
+        "A has no handshake outstanding: dropped"
+    );
+
+    // A answers new B's own handshake; new B completes it and loses the
+    // tie-break.
+    let (resp_b, _) = a.feed(SRC_B, &init_b, 2_003, 4);
+    b.feed(SRC_A, &resp_b, 2_004, 0);
+    assert!(
+        !b.s.initiated(),
+        "new B lost the tie-break and kept the responder session"
+    );
+
+    // Inside the yield window B still seals under the kept session, which A
+    // never derived — exactly the CI symptom, but now bounded.
+    let early = b.s.send(&packet(b"syn"), 2_100).unwrap();
+    assert!(
+        a.feed(SRC_B, &early, 2_101, 0).1.is_empty(),
+        "A cannot read the kept session; if this ever passes, the scenario no longer reproduces"
+    );
+    assert!(
+        Both::sends(b.s.poll(2_004 + YIELD_PROOF_MS - 1, [0x04; 32])).is_empty(),
+        "no fallback before the deadline"
+    );
+
+    // At the deadline new B falls back to its own keys and sends a keepalive.
+    let keepalive = Both::sends(b.s.poll(2_004 + YIELD_PROOF_MS, [0x05; 32]));
+    assert_eq!(
+        keepalive.len(),
+        1,
+        "the fallback announces itself with a keepalive"
+    );
+    assert!(
+        b.s.initiated(),
+        "new B now seals under its own handshake's keys"
+    );
+    let (_, delivered) = a.feed(SRC_B, &keepalive, 4_010, 0);
+    assert!(delivered.is_empty(), "a keepalive delivers nothing");
+
+    // Both directions now work, on the first try.
+    let t = 4_100;
+    let syn = b.s.send(&packet(b"syn"), t).unwrap();
+    assert_eq!(
+        a.feed(SRC_B, &syn, t, 0).1.len(),
+        1,
+        "A decrypts new B's traffic"
+    );
+    let ack = a.s.send(&packet(b"ack"), t + 1).unwrap();
+    assert_eq!(
+        b.feed(SRC_A, &ack, t + 1, 0).1.len(),
+        1,
+        "new B decrypts A's reply"
+    );
+}
+
+/// The ordinary simultaneous open must not trip the #516 fallback: the
+/// winner's post-handshake keepalive proves the loser's kept session long
+/// before `YIELD_PROOF_MS`, so the loser stays the responder — §13.12's
+/// convergence on one session, unchanged.
+#[test]
+fn an_ordinary_simultaneous_open_proves_the_kept_session_and_never_falls_back() {
+    let (k1, k2) = (keys(0xA1), keys(0xB1));
+    let (ak, bk) = if k1.kem_pk.to_bytes() > k2.kem_pk.to_bytes() {
+        (k1, k2)
+    } else {
+        (k2, k1)
+    };
+    let mut a = Node::new(&ak, &bk, 1);
+    let mut b = Node::new(&bk, &ak, 2);
+
+    // Both dial at once; each answers the other.
+    let init_a = Both::sends(a.s.connect(0, [0x11; 32]));
+    let init_b = Both::sends(b.s.connect(0, [0x12; 32]));
+    let (resp_to_a, _) = b.feed(SRC_A, &init_a, 1, 1);
+    let (resp_to_b, _) = a.feed(SRC_B, &init_b, 1, 2);
+
+    // A (the winner) completes and sends its keepalive; B completes and loses.
+    let (a_keepalive, _) = a.feed(SRC_B, &resp_to_a, 2, 0);
+    b.feed(SRC_A, &resp_to_b, 2, 0);
+    assert!(a.s.initiated() && !b.s.initiated());
+    assert_eq!(
+        a_keepalive.len(),
+        1,
+        "the winner sends a keepalive on completing"
+    );
+    b.feed(SRC_A, &a_keepalive, 3, 0);
+
+    // Well past the deadline, B has not switched: its kept session was proven.
+    assert!(Both::sends(b.s.poll(2 + YIELD_PROOF_MS * 2, [0x13; 32])).is_empty());
+    assert!(
+        !b.s.initiated(),
+        "a proven responder session is kept, per §13.12"
+    );
+    let now = 10_000;
+    let from_b = b.s.send(&packet(b"x"), now).unwrap();
+    assert_eq!(a.feed(SRC_B, &from_b, now, 0).1.len(), 1);
+    let from_a = a.s.send(&packet(b"y"), now).unwrap();
+    assert_eq!(b.feed(SRC_A, &from_a, now, 0).1.len(), 1);
+}
+
+/// A non-empty payload, so it is never mistaken for a keepalive.
+fn packet(body: &[u8]) -> Vec<u8> {
+    let mut p = vec![0x45; 20];
+    p.extend_from_slice(body);
+    p
 }

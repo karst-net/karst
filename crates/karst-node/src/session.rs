@@ -44,6 +44,17 @@ pub const RETRY_MAX_MS: u64 = 5_000;
 /// failure probability near 1e-4 rather than 7%.
 pub const HANDSHAKE_GIVE_UP_MS: u64 = 90_000;
 
+/// How long a simultaneous-open tie-break loser waits for its kept responder
+/// session to be proven before falling back to its own handshake's keys —
+/// GitHub issue #516.
+///
+/// The winner sends a keepalive the moment its own handshake completes (see
+/// [`Session::keepalive`]), so in the ordinary collision proof arrives within
+/// one round trip. Several round trips of slack keep a slow path from
+/// tripping the fallback, while staying far inside the seconds a stranded
+/// pair would otherwise sit at `established` decrypting nothing.
+pub const YIELD_PROOF_MS: u64 = 2_000;
+
 /// What the caller should do. The session never acts on the world itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -95,6 +106,22 @@ impl Handshake {
         self.next_retry_ms = now_ms.saturating_add(self.backoff_ms);
         true
     }
+}
+
+/// Keys a simultaneous-open tie-break loser completed and set aside — #516.
+///
+/// Losing §13.12's tie-break keeps the responder session derived from the
+/// winner's `HandshakeInit`, on the assumption that the winner completes that
+/// handshake with *this* node's response. Nothing guarantees it: the winner
+/// may already have completed the same `HandshakeInit` with another process
+/// holding this node's key — the previous incarnation, before a restart — or
+/// the `HandshakeInit` may be a replay. The loser would then seal everything
+/// under keys the peer never holds, while discarding the one key set it
+/// *knows* the peer holds: its own handshake, whose response authenticated.
+/// These are those keys, kept until the responder session proves itself.
+struct Yielded {
+    session: Arc<TransportSession>,
+    deadline_ms: u64,
 }
 
 enum State {
@@ -151,6 +178,11 @@ enum State {
         /// discards exactly that traffic — invisibly, since an AEAD failure is
         /// a drop.
         previous: Option<Arc<TransportSession>>,
+        /// This node's own completed handshake, set aside after losing a
+        /// simultaneous-open tie-break — see [`Yielded`]. Dropped once the
+        /// live session authenticates anything; adopted at `deadline_ms` if it
+        /// has not.
+        yielded: Option<Yielded>,
     },
 }
 
@@ -499,6 +531,7 @@ impl Session {
                 initiated,
                 pending,
                 previous,
+                yielded,
             } => {
                 // Expiry outranks everything: past `REJECT_AFTER_TIME` the keys
                 // must not be used, rekey in flight or not.
@@ -518,6 +551,25 @@ impl Session {
                 }
                 if previous.as_ref().is_some_and(|p| p.expired(now_ms)) {
                     *previous = None;
+                }
+
+                // #516: a tie-break loser's kept session either proved itself
+                // — the peer authenticated something under it — or the peer
+                // never completed the handshake it came from. In the second
+                // case switch to this node's own completed handshake, which
+                // the peer provably holds (its response authenticated), and
+                // say so at once with a keepalive rather than waiting for
+                // traffic. The kept session stays readable as `previous`.
+                if let Some(deadline_ms) = yielded.as_ref().map(|y| y.deadline_ms) {
+                    if session.has_received() {
+                        *yielded = None;
+                    } else if now_ms >= deadline_ms {
+                        if let Some(own) = yielded.take() {
+                            *previous = Some(core::mem::replace(session, own.session));
+                            *initiated = true;
+                        }
+                        return self.keepalive(now_ms);
+                    }
                 }
 
                 match rekey {
@@ -639,8 +691,29 @@ impl Session {
             }
         ) && !self.wins_simultaneous_open_tiebreak()
         {
-            if let State::Established { rekey, .. } = &mut self.state {
+            if let State::Established {
+                session,
+                rekey,
+                yielded,
+                ..
+            } = &mut self.state
+            {
                 *rekey = None;
+                // #516: the kept session is only an assumption until the peer
+                // authenticates something under it. Keep this handshake's keys
+                // — which the peer provably holds — so `poll` can fall back to
+                // them if that assumption turns out wrong.
+                if !session.has_received() {
+                    *yielded = Some(Yielded {
+                        session: Arc::new(TransportSession::new(
+                            &keys,
+                            Role::Initiator,
+                            self.index,
+                            now_ms,
+                        )),
+                        deadline_ms: now_ms.saturating_add(YIELD_PROOF_MS),
+                    });
+                }
             }
             return Vec::new();
         }
@@ -682,8 +755,26 @@ impl Session {
             initiated: true,
             pending: waiting,
             previous: replaced,
+            yielded: None,
         };
-        vec![Action::Established]
+        let mut actions = vec![Action::Established];
+        actions.extend(self.keepalive(now_ms));
+        actions
+    }
+
+    /// An empty transport message under the live session — #516.
+    ///
+    /// §12.6 leaves the responder holding new keys as a claim until a
+    /// transport message proves them, and an initiator with no traffic of its
+    /// own would otherwise never send one: the responder then keeps sealing
+    /// under keys the initiator may no longer hold. Sent whenever this node
+    /// starts sealing under keys from a handshake *it* initiated, the same
+    /// role `WireGuard`'s post-handshake keepalive plays. Receivers recognize
+    /// it by its empty payload and deliver nothing.
+    fn keepalive(&mut self, now_ms: u64) -> Vec<Action> {
+        self.send(&[], now_ms)
+            .map(|frags| frags.into_iter().map(Action::Send).collect())
+            .unwrap_or_default()
     }
 
     /// §13.12's simultaneous-open tie-break: the higher static KEM public key
@@ -700,14 +791,21 @@ impl Session {
             return Vec::new();
         };
         match inbound.open(datagram, now_ms) {
-            Ok(Opened::Pending(payload)) => {
-                // §12.6's first authenticated transport message: the peer
-                // completed the handshake this node answered, so the keys it
-                // was holding become the session.
-                self.promote(&inbound);
+            Ok(opened) => {
+                if matches!(opened, Opened::Pending(_)) {
+                    // §12.6's first authenticated transport message: the peer
+                    // completed the handshake this node answered, so the keys
+                    // it was holding become the session.
+                    self.promote(&inbound);
+                }
+                let payload = opened.into_payload();
+                // A keepalive ([`Self::keepalive`]) proves keys and carries
+                // nothing; there is no packet to deliver.
+                if payload.is_empty() {
+                    return Vec::new();
+                }
                 vec![Action::Deliver(payload)]
             }
-            Ok(opened) => vec![Action::Deliver(opened.into_payload())],
             Err(TransportError::Expired) => {
                 self.state = State::Idle;
                 vec![Action::Closed(CloseReason::Expired)]
@@ -860,6 +958,7 @@ impl Session {
             initiated: false,
             pending: None,
             previous: None,
+            yielded: None,
         };
         actions.push(Action::Established);
         actions
@@ -910,6 +1009,7 @@ impl Session {
             initiated,
             pending,
             previous,
+            yielded,
         } = &mut self.state
         else {
             return;
@@ -923,6 +1023,8 @@ impl Session {
             *pending = None;
         }
         *previous = Some(core::mem::replace(session, Arc::clone(proven)));
+        // Newer proof than anything set aside: the peer is using these keys.
+        *yielded = None;
         // The peer handshaked from its side, so this node is the responder for
         // this session: any rekey of its own is abandoned, and only the
         // initiator rekeys.

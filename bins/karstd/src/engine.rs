@@ -1591,7 +1591,11 @@ impl Engine {
                             }
                         }
                         let payload = opened.into_payload();
-                        self.deliver_to_host(&roster, peer, &payload, now_ms, &mut out);
+                        // A keepalive (`Session::keepalive`, #516) proves keys
+                        // and carries no packet.
+                        if !payload.is_empty() {
+                            self.deliver_to_host(&roster, peer, &payload, now_ms, &mut out);
+                        }
                     }
                     // Counted, not just dropped. A replay is expected traffic;
                     // a *sustained* rate here means the two ends disagree about
@@ -1709,7 +1713,11 @@ impl Engine {
                             }
                         }
                         let payload = opened.into_payload();
-                        self.deliver_to_host(&roster, peer, &payload, now_ms, &mut out);
+                        // A keepalive (`Session::keepalive`, #516) proves keys
+                        // and carries no packet.
+                        if !payload.is_empty() {
+                            self.deliver_to_host(&roster, peer, &payload, now_ms, &mut out);
+                        }
                     }
                     Err(error) => {
                         self.stats.record_decrypt_failure(error);

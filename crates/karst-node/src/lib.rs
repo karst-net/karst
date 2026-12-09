@@ -11,4 +11,4 @@
 
 pub mod session;
 
-pub use session::{Action, CloseReason, Inbound, Opened, Session};
+pub use session::{Action, CloseReason, Inbound, Opened, Session, YIELD_PROOF_MS};
