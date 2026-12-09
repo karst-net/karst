@@ -178,6 +178,37 @@ test("the table shows the running version and highlights Change version only whe
   await expect(dialog.getByText("Update available: v1.3.0")).toBeVisible();
 });
 
+// Issue #562/ADR-0075's compatibility pre-check, surfaced in the console
+// (issue #641): the "Change version" dialog offers the same four optional
+// requires_*_schema fields a rollout component already has, and posts
+// whichever ones were filled in alongside desired_image.
+test("Change version posts declared compatibility requirements, omitting blank ones", async ({ page }) => {
+  const ready = { id: "alloc-ready", name: "ready-host", infra_connection_id: connection.id, location: "us-west-2", permitted_groups: [group.id], state: "ready", revision: 5, running_image: "ghcr.io/karst-net/karst-estavelle:v1.2.0" };
+  let replaceBody: unknown;
+  await mockEstavelleServicesPage(page);
+  await page.route("**/api/karst/v1/estavelle-allocations", (route) => route.fulfill({ json: [ready] }));
+  await page.route(`**/api/karst/v1/estavelle-allocations/${ready.id}/replace`, async (route) => {
+    replaceBody = route.request().postDataJSON();
+    await route.fulfill({ json: { ...ready, desired_image: (replaceBody as { desired_image: string }).desired_image, replacement_state: "provisioning", revision: ready.revision + 1 } });
+  });
+
+  await page.goto("/#/estavelles");
+  await page.getByRole("row", { name: /ready-host/ }).getByRole("button", { name: /Change version/ }).click();
+  const dialog = page.getByLabel("Change estavelle version");
+  await dialog.getByLabel("Desired image/version").selectOption("v1.3.0");
+  await dialog.getByText("Compatibility requirements (optional)", { exact: true }).click();
+  await dialog.getByLabel("Requires Estavelle lifecycle schema").fill("2");
+  await dialog.getByLabel("Requires DNS-zone affinity schema").fill("1");
+  // Aven ingress and exit availability are left blank deliberately.
+  await dialog.getByRole("button", { name: "Start replacement" }).click();
+
+  await expect.poll(() => replaceBody).toEqual({
+    revision: ready.revision, desired_image: "v1.3.0",
+    requires_estavelle_lifecycle_schema: 2, requires_dns_zone_affinity_schema: 1,
+  });
+  await expect(page.getByText("ready-host version replacement started.")).toBeVisible();
+});
+
 test("only resources already in Authorized Locations are offered", async ({ page }) => {
   const unauthorized = { code: "eu-west-1", name: "Europe (Ireland)", kind: "region", lat: 53.3498, lon: -6.2603 };
   await page.route("**/api/karst/v1/estavelles", (route) => route.fulfill({ json: [] }));

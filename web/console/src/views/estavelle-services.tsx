@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { Dialog, EmptyState, Observed, Status } from "@karst-net/ui";
 import type { Estavelle, EstavelleAllocation, EstavelleService } from "@karst-net/api-client";
-import { api, type ManagedEstavelleService } from "../api";
+import { api, type EstavelleReplacementRequirements, type ManagedEstavelleService } from "../api";
 import { EstavelleReadiness } from "./estavelle-readiness";
 import { EstavelleAccess } from "./estavelle-access";
 import { AllocateEstavelle } from "./estavelle-allocation";
@@ -50,6 +50,15 @@ export function EstavelleServices() {
   // modeDraft's own inline-dialog shape rather than a separate component.
   const [replaceDraft, setReplaceDraft] = useState<EstavelleAllocation>();
   const [desiredImage, setDesiredImage] = useState("");
+  // Issue #562/ADR-0075: the same four optional compatibility-requirement
+  // fields a rollout component carries (rollouts.tsx), entered by hand here
+  // too since #561's approved-image registry does not exist to look a
+  // chosen image's requirements up automatically. Declaring any of these
+  // has the server reject the whole replacement, before anything is
+  // provisioned, if the account's enrolled fleet does not already satisfy
+  // it.
+  const emptyReplaceRequirements = { requires_estavelle_lifecycle_schema: "", requires_aven_ingress_schema: "", requires_dns_zone_affinity_schema: "", requires_exit_availability_schema: "" };
+  const [replaceRequirements, setReplaceRequirements] = useState(emptyReplaceRequirements);
   if (resource.loading || endpoints.loading) return <p>Loading estavelles…</p>;
   const { services, publication } = resource.value ?? { services: [], publication: { mode: "legacy" } };
   const ponor = endpoints.value ?? [];
@@ -148,7 +157,7 @@ export function EstavelleServices() {
               {outdated && <><br /><Status state="warning" label={`Update available: ${latestRelease}`} /></>}</td>
             <td>{groups.error ? "Group names unavailable" : allocation.permitted_groups.map(id => groups.value?.find(group => group.id === id)?.name ?? "Unavailable group").join(", ")}</td>
             <td><Status state={status.state} label={status.label} />{replacement && <><br /><Status state={replacement.state} label={replacement.label} /></>}</td>
-            <td>{canDeprovision && <button onClick={() => deprovisionAllocation(allocation)}>Deprovision</button>}{canChangeVersion && <button className={outdated ? "primary" : undefined} onClick={() => { setMessage(undefined); setDesiredImage(""); setReplaceDraft(allocation); }}>Change version{outdated ? " (update available)" : ""}</button>}{canRetryReplacement && <button onClick={() => retryReplacement(allocation)}>Retry replacement</button>}{canRemove && <button className="danger" onClick={() => removeAllocation(allocation)}>Remove</button>}</td>
+            <td>{canDeprovision && <button onClick={() => deprovisionAllocation(allocation)}>Deprovision</button>}{canChangeVersion && <button className={outdated ? "primary" : undefined} onClick={() => { setMessage(undefined); setDesiredImage(""); setReplaceRequirements(emptyReplaceRequirements); setReplaceDraft(allocation); }}>Change version{outdated ? " (update available)" : ""}</button>}{canRetryReplacement && <button onClick={() => retryReplacement(allocation)}>Retry replacement</button>}{canRemove && <button className="danger" onClick={() => removeAllocation(allocation)}>Remove</button>}</td>
           </tr>;
         })}
       </Rows>}
@@ -194,7 +203,24 @@ export function EstavelleServices() {
             {(releases.value ?? []).map(tag => <option key={tag} value={tag}>{tag}</option>)}
           </select></label>}
         <p className="lede">This list is recent karst-net/karst release tags, not a verified-for-your-connection catalog — picking one does not yet guarantee it resolves to a real image for this connection (issue #561).</p>
-        <div className="actions"><button disabled={saving} onClick={() => setReplaceDraft(undefined)}>Cancel</button><button className="primary" disabled={saving || !desiredImage.trim()} onClick={async () => { setSaving(true); if (await run(() => api.replaceEstavelleAllocation(replaceDraft.id!, replaceDraft.revision!, desiredImage.trim()), `${replaceDraft.name} version replacement started.`)) setReplaceDraft(undefined); setSaving(false); }}>Start replacement</button></div>
+        <details><summary>Compatibility requirements (optional)</summary>
+          <p className="lede">Set only if the desired version raises the account-wide requirement for a capability — entered by hand, since no release-to-schema manifest exists (issue #561). The replacement is refused outright, before anything is provisioned, if any enrolled agent has not yet reported it (issue #562).</p>
+          <label>Requires Estavelle lifecycle schema<input type="number" min={0} value={replaceRequirements.requires_estavelle_lifecycle_schema} onChange={event => setReplaceRequirements({ ...replaceRequirements, requires_estavelle_lifecycle_schema: event.target.value })} /></label>
+          <label>Requires Aven ingress schema<input type="number" min={0} value={replaceRequirements.requires_aven_ingress_schema} onChange={event => setReplaceRequirements({ ...replaceRequirements, requires_aven_ingress_schema: event.target.value })} /></label>
+          <label>Requires DNS-zone affinity schema<input type="number" min={0} value={replaceRequirements.requires_dns_zone_affinity_schema} onChange={event => setReplaceRequirements({ ...replaceRequirements, requires_dns_zone_affinity_schema: event.target.value })} /></label>
+          <label>Requires exit availability schema<input type="number" min={0} value={replaceRequirements.requires_exit_availability_schema} onChange={event => setReplaceRequirements({ ...replaceRequirements, requires_exit_availability_schema: event.target.value })} /></label>
+        </details>
+        <div className="actions"><button disabled={saving} onClick={() => setReplaceDraft(undefined)}>Cancel</button><button className="primary" disabled={saving || !desiredImage.trim()} onClick={async () => {
+          setSaving(true);
+          const requirements: EstavelleReplacementRequirements = {
+            requires_estavelle_lifecycle_schema: replaceRequirements.requires_estavelle_lifecycle_schema.trim() ? Number(replaceRequirements.requires_estavelle_lifecycle_schema) : undefined,
+            requires_aven_ingress_schema: replaceRequirements.requires_aven_ingress_schema.trim() ? Number(replaceRequirements.requires_aven_ingress_schema) : undefined,
+            requires_dns_zone_affinity_schema: replaceRequirements.requires_dns_zone_affinity_schema.trim() ? Number(replaceRequirements.requires_dns_zone_affinity_schema) : undefined,
+            requires_exit_availability_schema: replaceRequirements.requires_exit_availability_schema.trim() ? Number(replaceRequirements.requires_exit_availability_schema) : undefined,
+          };
+          if (await run(() => api.replaceEstavelleAllocation(replaceDraft.id!, replaceDraft.revision!, desiredImage.trim(), requirements), `${replaceDraft.name} version replacement started.`)) setReplaceDraft(undefined);
+          setSaving(false);
+        }}>Start replacement</button></div>
       </>}
     </Dialog>
     <Dialog open={preview !== undefined} title="Preview service publication" onClose={() => { if (!saving) setPreview(undefined); }}>
