@@ -18,12 +18,12 @@ const componentOrder: Array<{ name: RolloutComponent["name"]; label: string }> =
   { name: "console", label: "Console" },
 ];
 
-type Draft = { target_release: string; maintenance_window_note: string; byComponent: Record<string, { target_digest: string; verification_ref: string; requires_relay_lifecycle_schema: string; requires_gateway_ingress_schema: string }> };
+type Draft = { target_release: string; maintenance_window_note: string; byComponent: Record<string, { target_digest: string; verification_ref: string; requires_relay_lifecycle_schema: string; requires_gateway_ingress_schema: string; requires_dns_zone_affinity_schema: string; requires_exit_availability_schema: string }> };
 
 function emptyDraft(): Draft {
   return {
     target_release: "", maintenance_window_note: "",
-    byComponent: Object.fromEntries(componentOrder.map(c => [c.name, { target_digest: "", verification_ref: "", requires_relay_lifecycle_schema: "", requires_gateway_ingress_schema: "" }])),
+    byComponent: Object.fromEntries(componentOrder.map(c => [c.name, { target_digest: "", verification_ref: "", requires_relay_lifecycle_schema: "", requires_gateway_ingress_schema: "", requires_dns_zone_affinity_schema: "", requires_exit_availability_schema: "" }])),
   };
 }
 
@@ -35,6 +35,8 @@ function toComponentDrafts(draft: Draft): RolloutComponentDraft[] {
       target_digest: input.target_digest.trim(), verification_ref: input.verification_ref.trim(),
       requires_relay_lifecycle_schema: input.requires_relay_lifecycle_schema.trim() ? Number(input.requires_relay_lifecycle_schema) : undefined,
       requires_gateway_ingress_schema: input.requires_gateway_ingress_schema.trim() ? Number(input.requires_gateway_ingress_schema) : undefined,
+      requires_dns_zone_affinity_schema: input.requires_dns_zone_affinity_schema.trim() ? Number(input.requires_dns_zone_affinity_schema) : undefined,
+      requires_exit_availability_schema: input.requires_exit_availability_schema.trim() ? Number(input.requires_exit_availability_schema) : undefined,
     };
   });
 }
@@ -196,6 +198,8 @@ export function Rollouts() {
             {component.name === "control" && <>
               <label>Requires Estavelle lifecycle schema (optional)<input type="number" min={0} value={input.requires_relay_lifecycle_schema} onChange={event => setField("requires_relay_lifecycle_schema", event.target.value)} /></label>
               <label>Requires Aven ingress schema (optional)<input type="number" min={0} value={input.requires_gateway_ingress_schema} onChange={event => setField("requires_gateway_ingress_schema", event.target.value)} /></label>
+              <label>Requires DNS-zone affinity schema (optional)<input type="number" min={0} value={input.requires_dns_zone_affinity_schema} onChange={event => setField("requires_dns_zone_affinity_schema", event.target.value)} /></label>
+              <label>Requires exit availability schema (optional)<input type="number" min={0} value={input.requires_exit_availability_schema} onChange={event => setField("requires_exit_availability_schema", event.target.value)} /></label>
             </>}
           </fieldset>;
         })}

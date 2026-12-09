@@ -119,7 +119,13 @@ export type EstavelleAllocationDraft = { name: string; infra_connection_id: stri
 /** The writable fields of a RolloutComponent/RolloutPlan — status, observed_digest,
  * compatibility, etc. are server-derived (karst-openapi.yml's own `readOnly`
  * markings) and never accepted from callers. ADR-0066/#484. */
-export type RolloutComponentDraft = Pick<RolloutComponent, "name" | "sequence" | "current_digest" | "target_digest" | "verification_ref" | "requires_estavelle_lifecycle_schema" | "requires_aven_ingress_schema">;
+export type RolloutComponentDraft = Pick<RolloutComponent, "name" | "sequence" | "current_digest" | "target_digest" | "verification_ref" | "requires_estavelle_lifecycle_schema" | "requires_aven_ingress_schema" | "requires_dns_zone_affinity_schema" | "requires_exit_availability_schema">;
+/** The same four optional compatibility-requirement fields a rollout
+ * component carries, reused for #560's estavelle version replacement
+ * (ADR-0075/#562): entered by hand, the same workaround ADR-0066 already
+ * established for rollout, since #561's approved-image registry does not
+ * exist to look a chosen image's requirements up automatically. */
+export type EstavelleReplacementRequirements = Pick<RolloutComponent, "requires_estavelle_lifecycle_schema" | "requires_aven_ingress_schema" | "requires_dns_zone_affinity_schema" | "requires_exit_availability_schema">;
 export type RolloutPlanDraft = { target_release: string; maintenance_window_note?: string; components: RolloutComponentDraft[] };
 export type Group = { id: string; name: string; peers_count: number; resources_count: number; issued?: string; peers?: Array<{ id: string; name: string }>; resources?: Array<{ id: string; type: string }> };
 
@@ -284,8 +290,12 @@ export const api = {
   // Issue #560: zero-downtime version replacement -- name a desired image/
   // version different from the one currently running; the in-process
   // reconciliation loop takes it from there. The allocation's own state
-  // and access grant never change, only replacement_state.
-  replaceEstavelleAllocation: (id: string, revision: number, desiredImage: string) => request<EstavelleAllocation>(`/estavelle-allocations/${encodeURIComponent(id)}/replace`, { method: "PUT", body: body({ revision, desired_image: desiredImage }) }),
+  // and access grant never change, only replacement_state. requirements
+  // is #562/ADR-0075's optional compatibility pre-check: declaring any of
+  // its four fields has the server reject the request outright, before
+  // anything is provisioned, if the account's enrolled fleet does not
+  // already satisfy it.
+  replaceEstavelleAllocation: (id: string, revision: number, desiredImage: string, requirements?: EstavelleReplacementRequirements) => request<EstavelleAllocation>(`/estavelle-allocations/${encodeURIComponent(id)}/replace`, { method: "PUT", body: body({ revision, desired_image: desiredImage, ...requirements }) }),
   retryEstavelleAllocationReplacement: (id: string, revision: number) => request<EstavelleAllocation>(`/estavelle-allocations/${encodeURIComponent(id)}/retry-replacement`, { method: "POST", body: body({ revision }) }),
 
   // ── component rollout (ADR-0066, #484) ──────────────────────────────────────
