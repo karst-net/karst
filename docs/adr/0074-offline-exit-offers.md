@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # ADR-0074: Keep offering an exit whose avens are offline, marked offline
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Deciders:** Project owner (issue #629)
 - **Related:** [#629](https://github.com/karst-net/karst/issues/629), [#626](https://github.com/karst-net/karst/issues/626) / #628, [#609](https://github.com/karst-net/karst/issues/609) / #614, ADR-0068

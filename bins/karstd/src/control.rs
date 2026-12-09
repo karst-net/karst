@@ -1366,6 +1366,12 @@ impl Client {
             // `pinned_egress_ip` — ADR-0068, same declaration pattern as
             // `aven_ingress_schema` just above.
             dns_zone_affinity_schema: 1,
+            // This node understands `KarstRouteOffer.aven_offline` — ADR-0074
+            // (issue #629), same declaration pattern as
+            // `dns_zone_affinity_schema` just above: a selected exit keeps
+            // failing closed instead of going dormant when the offer is kept
+            // but flagged offline rather than withdrawn.
+            exit_availability_schema: 1,
             software: Some(pb::KarstSoftwareIdentity {
                 version: crate::VERSION.to_owned(),
                 revision: crate::REVISION.to_owned(),

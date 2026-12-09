@@ -38,7 +38,7 @@ func TestRecordRouteObservationsStoresEgressAndIngress(t *testing.T) {
 	store := newRouteTelemetryTestStore(t)
 	h := &NetmapHandler{RouteTelemetry: store}
 	route := effectiveRoute("route-a:selected-peer-id", "10.20.0.0/16", "gateway-a")
-	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a")
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a", nil)
 	if skipped != nil {
 		t.Fatal(skipped)
 	}
@@ -68,7 +68,7 @@ func TestRecordRouteObservationsStoresForwardingActive(t *testing.T) {
 	store := newRouteTelemetryTestStore(t)
 	h := &NetmapHandler{RouteTelemetry: store}
 	route := effectiveRoute("route-a:selected-peer-id", "10.20.0.0/16", "gateway-a")
-	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a")
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a", nil)
 	if skipped != nil {
 		t.Fatal(skipped)
 	}
@@ -102,7 +102,7 @@ func TestRecordRouteObservationsStoresObservedEgressIP(t *testing.T) {
 	store := newRouteTelemetryTestStore(t)
 	h := &NetmapHandler{RouteTelemetry: store}
 	route := effectiveRoute("route-a:selected-peer-id", "10.20.0.0/16", "gateway-a")
-	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a")
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "gateway-a", nil)
 	if skipped != nil {
 		t.Fatal(skipped)
 	}
@@ -140,7 +140,7 @@ func TestRecordRouteObservationsRejectsNonGatewayReportsEvenWithIngress(t *testi
 	store := newRouteTelemetryTestStore(t)
 	h := &NetmapHandler{RouteTelemetry: store}
 	route := effectiveRoute("route-a:selected-peer-id", "10.20.0.0/16", "gateway-a")
-	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "not-the-gateway")
+	offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "not-the-gateway", nil)
 	if skipped != nil {
 		t.Fatal(skipped)
 	}
@@ -175,7 +175,7 @@ func TestGatewayReadinessMixedVersionReports(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newRouteTelemetryTestStore(t)
 			h := &NetmapHandler{RouteTelemetry: store}
-			offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{effectiveRoute("route-a:gateway-a", "10.20.0.0/16", "gateway-a")}}, "gateway-a")
+			offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{effectiveRoute("route-a:gateway-a", "10.20.0.0/16", "gateway-a")}}, "gateway-a", nil)
 			if skipped != nil {
 				t.Fatal(skipped)
 			}

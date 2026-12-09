@@ -424,6 +424,7 @@ each route's LP(route_id, prefix, gateway_id) || BE32(metric) ||
              BE32(kind) || BE32(masquerade ? 1 : 0) ||
              BE32(keep_route ? 1 : 0) || BE32(role) ||
              LP(dns_zone) || LP(pinned_egress_ip) ||
+             BE32(aven_offline ? 1 : 0) ||
 LP("karst-dns") ||
 LP(dns_config.zone) || BE32(dns_config.magic_dns ? 1 : 0) ||
 LP(dns_config.nameservers[0]) || ... ||
@@ -507,6 +508,20 @@ route declares either new field; a response with no routes is unaffected.
 The `dns_zone_affinity_schema` capability flags on the request and response
 are themselves excluded from the hash, the same way `gateway_ingress_schema`
 already is — only the content they gate moves the version. Pre-change version
+values are intentionally incompatible. Both implementations and the shared
+vectors moved together.
+
+**Compatibility note (2026-12-08).** `BE32(aven_offline ? 1 : 0)` was added
+after `pinned_egress_ip`, for `KarstRouteOffer.aven_offline` — ADR-0074
+(issue #629), control keeping an EXIT offer whose candidates are all offline
+instead of withdrawing it. Unlike `dns_zone`/`pinned_egress_ip` immediately
+before it, this is a plain scalar hashed unconditionally, the same treatment
+`masquerade`/`keep_route` already get on the same line: a selected exit
+flipping between live and offline must move the version, or the client is
+never actually told. `exit_availability_schema` is excluded from the hash
+itself, the same way `dns_zone_affinity_schema` already is. Any response
+carrying at least one route therefore moves, whether or not that route sets
+`aven_offline`; a response with no routes is unaffected. Pre-change version
 values are intentionally incompatible. Both implementations and the shared
 vectors moved together.
 

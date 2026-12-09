@@ -100,6 +100,13 @@ type Identity struct {
 	// SetDnsZoneAffinitySchema call.
 	DnsZoneAffinitySchema uint32 `gorm:"not null;default:0"`
 
+	// ExitAvailabilitySchema mirrors DnsZoneAffinitySchema exactly —
+	// ADR-0074's netmap-time capability declaration for
+	// KarstRouteOffer.aven_offline, persisted for the same
+	// fleet-compatibility-preview reason. See control/netmap.go's
+	// unconditional SetExitAvailabilitySchema call.
+	ExitAvailabilitySchema uint32 `gorm:"not null;default:0"`
+
 	// Candidates is this node's own self-reported AVEN candidate list
 	// (`karst_control.proto`'s `KarstNetmapRequest.candidates`), order
 	// preserved, redistributed to this node's peers as

@@ -85,5 +85,37 @@ try MainActor.assumeIsolated {
 
     precondition(ExitNodeMenu.emptyMessage(controlSynchronized: true) != ExitNodeMenu.emptyMessage(controlSynchronized: false))
 
-    print("exit-node menu distinguishes confirmed-empty, unsynchronized, and offered states")
+    // ADR-0074 (issue #629): a selected exit whose offer is present but
+    // flagged offline must read "— offline", not "— connecting" — the two
+    // are both `!active`, but the operator-visible reason differs.
+    let parsedOffline = StatusParser.parseJSON(#"""
+    {"interface":"karst0","peers":[],"control":{"control_synchronized":true,"control_peers":0,
+     "routing":{"offers":1,"selected_exit":"internet","exit_route_active":false,"gateway_active":false,
+     "gateway_forwarding":false,"gateway_error":null,
+     "routes":[{"route_id":"internet","prefix":"0.0.0.0/0","kind":"exit","role":"recipient","active":false,"offline":true}]}}}
+    """#)
+    precondition(parsedOffline.exitOffers.first?.offline == true, "offline must parse through from status_json")
+
+    var offline = DaemonStatus()
+    offline.interface = "karst0"
+    offline.exitOffers = [ExitOffer(routeID: "internet", prefix: "0.0.0.0/0", active: false, offline: true, gatewayName: "gatewayA")]
+    offline.selectedExit = "internet"
+    let offlineTitles = titles(offline)
+    precondition(
+        offlineTitles.contains("Via gatewayA (0.0.0.0/0) — offline"),
+        "an offline selected exit must say so in the menu; got: \(offlineTitles)"
+    )
+    precondition(!offlineTitles.contains("Via gatewayA (0.0.0.0/0) — connecting"))
+
+    var connecting = DaemonStatus()
+    connecting.interface = "karst0"
+    connecting.exitOffers = [ExitOffer(routeID: "internet", prefix: "0.0.0.0/0", active: false, offline: false, gatewayName: "gatewayA")]
+    connecting.selectedExit = "internet"
+    let connectingTitles = titles(connecting)
+    precondition(
+        connectingTitles.contains("Via gatewayA (0.0.0.0/0) — connecting"),
+        "a merely-connecting selected exit (not offline) must keep its existing label; got: \(connectingTitles)"
+    )
+
+    print("exit-node menu distinguishes confirmed-empty, unsynchronized, offered, and offline states")
 }

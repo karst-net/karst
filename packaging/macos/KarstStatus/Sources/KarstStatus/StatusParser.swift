@@ -72,6 +72,12 @@ struct ExitOffer: Equatable {
     /// Whether this device currently routes through it (consented and
     /// installed).
     var active = false
+    /// Every candidate aven behind this route currently holds no control
+    /// session, and control kept the offer instead of withdrawing it —
+    /// ADR-0074 (issue #629), `control.routing.routes[].offline`. A
+    /// selected offline exit still keeps failing closed (`active` stays
+    /// false, the default route stays in the tunnel); this is only why.
+    var offline = false
     /// The gateway peer's name, when one of this device's peers carries the
     /// offer's prefix in its allowed IPs; nil if none does yet.
     var gatewayName: String?
@@ -160,6 +166,7 @@ enum StatusParser {
             offer.routeID = route["route_id"] as? String ?? ""
             offer.prefix = route["prefix"] as? String ?? ""
             offer.active = route["active"] as? Bool ?? false
+            offer.offline = route["offline"] as? Bool ?? false
             offer.gatewayName = gatewayByPrefix[offer.prefix]
             if !offer.routeID.isEmpty {
                 status.exitOffers.append(offer)

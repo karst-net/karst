@@ -102,6 +102,13 @@ pub struct Offer {
     /// not a round-tripped `IpAddr::to_string()`, which need not format
     /// identically (most visibly for IPv6).
     pinned_egress_ip_text: String,
+    /// ADR-0074 (issue #629): true when every candidate aven behind this
+    /// EXIT/RECIPIENT route currently holds no control session, and control
+    /// kept offering it anyway rather than withdrawing it -- a selected
+    /// offline exit must still keep failing closed, not go dormant.
+    /// `false` for every other offer (a subnet route, an AVEN-role offer,
+    /// or one from a server that has not shipped this field).
+    pub aven_offline: bool,
 }
 
 impl Offer {
@@ -189,6 +196,7 @@ impl Offer {
             masquerade: wire.masquerade,
             keep_route: wire.keep_route,
             role,
+            aven_offline: wire.aven_offline,
         })
     }
 
@@ -211,6 +219,7 @@ impl Offer {
             },
             dns_zone: self.dns_zone_text.clone(),
             pinned_egress_ip: self.pinned_egress_ip_text.clone(),
+            aven_offline: self.aven_offline,
         }
     }
 
@@ -248,6 +257,7 @@ impl Offer {
             },
             dns_zone: &self.dns_zone_text,
             pinned_egress_ip: &self.pinned_egress_ip_text,
+            aven_offline: self.aven_offline,
         }
     }
 }
@@ -427,6 +437,7 @@ mod tests {
             role: role as i32,
             dns_zone: String::new(),
             pinned_egress_ip: String::new(),
+            aven_offline: false,
         }
     }
 
@@ -683,6 +694,33 @@ mod tests {
         let effective = select_effective(&parsed);
         assert_eq!(effective.len(), 1);
         assert_eq!(effective[0].aven_id, b"gw-primary");
+    }
+
+    // ── ADR-0074: aven_offline (issue #629) ─────────────────────────────────
+
+    #[test]
+    fn an_offline_exit_offer_is_accepted_and_round_trips() {
+        let mut offer = wire(
+            "0.0.0.0/0",
+            pb::KarstRouteKind::Exit,
+            pb::KarstRouteRole::Recipient,
+        );
+        offer.aven_offline = true;
+        let parsed = Offer::from_wire(offer, b"client").unwrap();
+        assert!(parsed.aven_offline);
+        assert!(parsed.to_wire().aven_offline);
+        assert!(parsed.view().aven_offline);
+    }
+
+    #[test]
+    fn an_ordinary_offer_defaults_to_not_offline() {
+        let offer = wire(
+            "10.20.0.0/16",
+            pb::KarstRouteKind::Subnet,
+            pb::KarstRouteRole::Recipient,
+        );
+        let parsed = Offer::from_wire(offer, b"client").unwrap();
+        assert!(!parsed.aven_offline);
     }
 
     /// The failure mode ADR-0068 exists to close: two HA candidates for the
