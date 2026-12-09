@@ -128,15 +128,17 @@ pub unsafe extern "C" fn karst_embed_free_string(s: *mut c_char) {
     drop(unsafe { CString::from_raw(s) });
 }
 
-fn vec_into_raw_bytes(mut v: Vec<u8>) -> (*mut u8, usize) {
-    v.shrink_to_fit();
+/// Hand a byte buffer to C as a `(ptr, len)` pair.
+///
+/// Goes through `Box<[u8]>`, not a `shrink_to_fit`'d `Vec`: `shrink_to_fit`
+/// only *requests* capacity == length, so rebuilding a `Vec` in
+/// [`karst_embed_free_bytes`] with `capacity = len` could deallocate with a
+/// layout that does not match the allocation. A boxed slice's allocation is
+/// exactly `len` bytes by construction (and a zero-length one is a
+/// dangling, never-freed pointer), so the free side can rebuild it exactly.
+fn vec_into_raw_bytes(v: Vec<u8>) -> (*mut u8, usize) {
     let len = v.len();
-    let ptr = if len == 0 {
-        std::ptr::NonNull::dangling().as_ptr()
-    } else {
-        v.as_mut_ptr()
-    };
-    std::mem::forget(v);
+    let ptr = Box::into_raw(v.into_boxed_slice()).cast::<u8>();
     (ptr, len)
 }
 
@@ -150,10 +152,10 @@ pub unsafe extern "C" fn karst_embed_free_bytes(buf: *mut u8, len: usize) {
     if buf.is_null() {
         return;
     }
-    // SAFETY: forwarded from this function's own contract above — `len` is
-    // both the length and the capacity, matching `vec_into_raw_bytes`'s own
-    // `shrink_to_fit` before handing the pointer out.
-    drop(unsafe { Vec::from_raw_parts(buf, len, len) });
+    // SAFETY: forwarded from this function's own contract above — `(buf,
+    // len)` came from `vec_into_raw_bytes`'s `Box::<[u8]>::into_raw`, so it
+    // is exactly that boxed slice's pointer and length.
+    drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(buf, len)) });
 }
 
 /// Provision this node from a pasted administrator invitation. Returns `0`
