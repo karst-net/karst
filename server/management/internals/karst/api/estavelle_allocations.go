@@ -277,7 +277,7 @@ func handleRelayAllocationDeprovision(w http.ResponseWriter, r *http.Request, ct
 func handleEstavelleAllocationReplace(w http.ResponseWriter, r *http.Request, ctx context.Context, store estavelleAllocationStore) {
 	var request struct {
 		ExpectedRevision                 *uint64 `json:"revision"`
-		DesiredImage                      string  `json:"desired_image"`
+		DesiredImage                     string  `json:"desired_image"`
 		RequiresEstavelleLifecycleSchema *uint32 `json:"requires_estavelle_lifecycle_schema,omitempty"`
 		RequiresAvenIngressSchema        *uint32 `json:"requires_aven_ingress_schema,omitempty"`
 		RequiresDnsZoneAffinitySchema    *uint32 `json:"requires_dns_zone_affinity_schema,omitempty"`
