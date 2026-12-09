@@ -909,6 +909,8 @@ export type RolloutComponent = {
      */
     requires_estavelle_lifecycle_schema?: number | null;
     requires_aven_ingress_schema?: number | null;
+    requires_dns_zone_affinity_schema?: number | null;
+    requires_exit_availability_schema?: number | null;
     readonly status?: 'pending' | 'applied' | 'failed';
     readonly failure_reason?: string;
     /**
@@ -920,7 +922,7 @@ export type RolloutComponent = {
 
 export type RolloutComponentCompatibility = {
     component: 'control' | 'console' | 'estavelle_job';
-    capability: 'estavelle_lifecycle_schema' | 'aven_ingress_schema';
+    capability: 'estavelle_lifecycle_schema' | 'aven_ingress_schema' | 'dns_zone_affinity_schema' | 'exit_availability_schema';
     required: number;
     incompatible_peer_count: number;
     blocking: boolean;
@@ -1578,6 +1580,8 @@ export type RolloutComponentWritable = {
      */
     requires_estavelle_lifecycle_schema?: number | null;
     requires_aven_ingress_schema?: number | null;
+    requires_dns_zone_affinity_schema?: number | null;
+    requires_exit_availability_schema?: number | null;
 };
 
 export type EstavelleWritable = EstavelleCreate & {
@@ -3612,6 +3616,13 @@ export type ReplaceEstavelleAllocationData = {
          * The version/image to replace the running instance with. A bare release tag is expanded to `ghcr.io/karst-net/karst-estavelle:<tag>`, as for `image` on creation.
          */
         desired_image: string;
+        /**
+         * Set only if desired_image raises the account-wide requirement; entered by hand -- no release-to-schema manifest exists (#561).
+         */
+        requires_estavelle_lifecycle_schema?: number | null;
+        requires_aven_ingress_schema?: number | null;
+        requires_dns_zone_affinity_schema?: number | null;
+        requires_exit_availability_schema?: number | null;
     };
     path: {
         id: string;

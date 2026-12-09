@@ -25,6 +25,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/estavelleservice"
 	"github.com/netbirdio/netbird/management/internals/karst/infraconnections"
 	"github.com/netbirdio/netbird/management/internals/karst/locationreg"
+	"github.com/netbirdio/netbird/management/internals/karst/node"
 	karstpolicy "github.com/netbirdio/netbird/management/internals/karst/policy"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	"github.com/netbirdio/netbird/management/server/types"
@@ -36,6 +37,7 @@ type estavelleAllocationEnv struct {
 	alloc      *estavellealloc.Store
 	registry   *estavellereg.Store
 	grants     *estavelleservice.Store
+	nodes      *node.Store
 	connection string
 	group      string
 }
@@ -48,12 +50,15 @@ func estavelleAllocationFixture(t *testing.T) estavelleAllocationEnv {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	require.NoError(t, db.AutoMigrate(&infraconnections.Account{}, &infraconnections.Placement{}, &types.Group{}, &karstpolicy.Version{}))
+	require.NoError(t, db.Exec("CREATE TABLE peers (key TEXT PRIMARY KEY, account_id TEXT)").Error)
 	connection := infraconnections.Account{ID: "conn-1", AccountID: "a", Type: infraconnections.TypeAWS, Mode: infraconnections.ModeReadWrite, Label: "aws"}
 	require.NoError(t, db.Create(&connection).Error)
 	require.NoError(t, db.Create(&infraconnections.Placement{ID: "pl-1", AccountID: "a", ConnectionID: "conn-1", Location: "us-west-2", Region: "us-west-2"}).Error)
 	group := types.Group{ID: "engineering", AccountID: "a", Name: "Engineering"}
 	require.NoError(t, db.Create(&group).Error)
-	alloc, err := estavellealloc.NewStore(db)
+	nodes, err := node.NewStore(db)
+	require.NoError(t, err)
+	alloc, err := estavellealloc.NewStore(db, nodes)
 	require.NoError(t, err)
 	// Create refuses every request until this is set (ADR-0045 §6 bullet
 	// 4's "mandatory configuration, no unlimited value," applied to this
@@ -68,7 +73,7 @@ func estavelleAllocationFixture(t *testing.T) estavelleAllocationEnv {
 	// rejects that unless it is already in the Authorized Locations registry.
 	// Coordinates match cloudcatalog's own entry for it exactly.
 	require.NoError(t, db.Create(&locationreg.StoredLocation{AccountID: "a", ID: "loc-1", Lat: 45.8696, Lon: -119.6880, Label: "US West (Oregon)"}).Error)
-	return estavelleAllocationEnv{db: db, alloc: alloc, registry: registry, grants: grants, connection: connection.ID, group: group.ID}
+	return estavelleAllocationEnv{db: db, alloc: alloc, registry: registry, grants: grants, nodes: nodes, connection: connection.ID, group: group.ID}
 }
 
 func estavelleAllocationRouter(e estavelleAllocationEnv, role types.UserRole) *mux.Router {
@@ -405,6 +410,56 @@ func TestEstavelleAllocationReplaceStartsAReplacementAndRejectsWhenNotReady(t *t
 	// A second replace request while one is already in flight is refused.
 	w = allocationRequest(admin, http.MethodPut, "/"+ready.ID+"/replace", fmt.Sprintf(`{"revision":%d,"desired_image":"v3"}`, replacing.Revision))
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+}
+
+// TestEstavelleAllocationReplaceRejectsAnIncompatibleDesiredImage is issue
+// #562/ADR-0075's hard pre-flight check: declaring a requires_* field the
+// account's currently enrolled fleet does not satisfy refuses the whole
+// request (422) before anything is provisioned, with no override --
+// unlike rollout's own soft-warn-with-override Start.
+func TestEstavelleAllocationReplaceRejectsAnIncompatibleDesiredImage(t *testing.T) {
+	e := estavelleAllocationFixture(t)
+	admin := estavelleAllocationRouter(e, types.UserRoleAdmin)
+	scaler := estavelleAllocationRouter(e, types.UserRoleScaler)
+	ready := readyAllocationOverHTTP(t, e, admin, scaler)
+
+	require.NoError(t, e.db.Create(&node.Identity{Handle: "peer-1", PublicKey: []byte{1}}).Error)
+	require.NoError(t, e.db.Exec("INSERT INTO peers VALUES (?, ?)", "peer-1", "a").Error)
+	// peer-1 never declares estavelle_lifecycle_schema; it stays at 0.
+
+	w := allocationRequest(admin, http.MethodPut, "/"+ready.ID+"/replace",
+		fmt.Sprintf(`{"revision":%d,"desired_image":"v2","requires_estavelle_lifecycle_schema":2}`, ready.Revision))
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "enrolled karst agents")
+
+	// Rejected outright: no replacement in flight, so the allocation's own
+	// revision is still the one this request named, and a corrected retry
+	// does not need to re-fetch.
+	unchanged, err := e.alloc.Get(estavellealloc.WithAccount(context.Background(), "a"), ready.ID)
+	require.NoError(t, err)
+	require.Empty(t, unchanged.ReplacementState)
+	require.Equal(t, ready.Revision, unchanged.Revision)
+}
+
+// TestEstavelleAllocationReplaceSucceedsWhenFleetSatisfiesRequirement is the
+// same declared requirement as above, but against a fleet that already
+// reports the schema -- the replacement proceeds exactly as issue #560's
+// original (no-requirements) path does.
+func TestEstavelleAllocationReplaceSucceedsWhenFleetSatisfiesRequirement(t *testing.T) {
+	e := estavelleAllocationFixture(t)
+	admin := estavelleAllocationRouter(e, types.UserRoleAdmin)
+	scaler := estavelleAllocationRouter(e, types.UserRoleScaler)
+	ready := readyAllocationOverHTTP(t, e, admin, scaler)
+
+	require.NoError(t, e.db.Create(&node.Identity{Handle: "peer-1", PublicKey: []byte{1}}).Error)
+	require.NoError(t, e.db.Exec("INSERT INTO peers VALUES (?, ?)", "peer-1", "a").Error)
+	require.NoError(t, e.nodes.SetEstavelleLifecycleSchema(context.Background(), "peer-1", 2))
+
+	w := allocationRequest(admin, http.MethodPut, "/"+ready.ID+"/replace",
+		fmt.Sprintf(`{"revision":%d,"desired_image":"v2","requires_estavelle_lifecycle_schema":2}`, ready.Revision))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	replacing := decodeAllocation(t, w)
+	require.Equal(t, estavellealloc.ReplacementStateProvisioning, replacing.ReplacementState)
 }
 
 // TestEstavelleAllocationRetryReplacementResumesFromTheFailedStep exercises

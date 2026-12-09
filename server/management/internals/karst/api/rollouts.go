@@ -12,8 +12,8 @@ import (
 	"strconv"
 
 	"github.com/gorilla/mux"
-	"gorm.io/gorm"
 
+	"github.com/netbirdio/netbird/management/internals/karst/compat"
 	"github.com/netbirdio/netbird/management/internals/karst/rollout"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	"github.com/netbirdio/netbird/management/server/permissions"
@@ -33,16 +33,11 @@ type rolloutStore interface {
 	Delete(ctx context.Context, id string, expectedRevision uint64) error
 }
 
-// rolloutFleetChecker is node.Store's own CountEstavelleLifecycleBelow/
-// CountAvenIngressBelow, mirroring rollout package's own narrow
-// fleetChecker interface so this file does not need to import node
-// directly, and so rollout.Preview can be called with whatever concrete
-// store bootstrap.go wires in (normally the same *node.Store already
-// threaded into NetmapHandler).
-type rolloutFleetChecker interface {
-	CountEstavelleLifecycleBelow(ctx context.Context, account string, required uint32, tx *gorm.DB) (int64, error)
-	CountAvenIngressBelow(ctx context.Context, account string, required uint32, tx *gorm.DB) (int64, error)
-}
+// rolloutFleetChecker is compat.FleetChecker under this file's original
+// name -- an alias, not a redeclaration, so whatever concrete store
+// bootstrap.go wires in (normally the same *node.Store already threaded
+// into NetmapHandler) keeps satisfying it with no change at any call site.
+type rolloutFleetChecker = compat.FleetChecker
 
 type RolloutOptions struct {
 	Audit auditReader
@@ -56,6 +51,8 @@ type rolloutComponentRequest struct {
 	VerificationRef                  string  `json:"verification_ref"`
 	RequiresEstavelleLifecycleSchema *uint32 `json:"requires_estavelle_lifecycle_schema,omitempty"`
 	RequiresAvenIngressSchema        *uint32 `json:"requires_aven_ingress_schema,omitempty"`
+	RequiresDnsZoneAffinitySchema    *uint32 `json:"requires_dns_zone_affinity_schema,omitempty"`
+	RequiresExitAvailabilitySchema   *uint32 `json:"requires_exit_availability_schema,omitempty"`
 }
 
 // rolloutPlanPayload is the flat JSON shape every route below returns:
@@ -229,6 +226,8 @@ func handleRolloutsCreate(w http.ResponseWriter, r *http.Request, ctx context.Co
 			VerificationRef:                  component.VerificationRef,
 			RequiresEstavelleLifecycleSchema: component.RequiresEstavelleLifecycleSchema,
 			RequiresAvenIngressSchema:        component.RequiresAvenIngressSchema,
+			RequiresDnsZoneAffinitySchema:    component.RequiresDnsZoneAffinitySchema,
+			RequiresExitAvailabilitySchema:   component.RequiresExitAvailabilitySchema,
 		}
 	}
 	draft := rollout.Plan{TargetRelease: request.TargetRelease, MaintenanceWindowNote: request.MaintenanceWindowNote}

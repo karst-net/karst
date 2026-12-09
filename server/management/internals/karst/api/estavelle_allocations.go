@@ -14,6 +14,7 @@ import (
 
 	"github.com/gorilla/mux"
 
+	"github.com/netbirdio/netbird/management/internals/karst/compat"
 	"github.com/netbirdio/netbird/management/internals/karst/estavellealloc"
 	"github.com/netbirdio/netbird/management/internals/karst/estavellereg"
 	"github.com/netbirdio/netbird/management/internals/karst/estavelleservice"
@@ -32,8 +33,9 @@ type estavelleAllocationStore interface {
 	Delete(ctx context.Context, id string, expectedRevision uint64) error
 	// RequestReplace/RetryReplacement are issue #560's zero-downtime
 	// version replacement console entry points -- see estavellealloc.Store's
-	// own doc comments on each.
-	RequestReplace(ctx context.Context, id string, expectedRevision uint64, desiredImage string) (*estavellealloc.Allocation, error)
+	// own doc comments on each. requirements is issue #562/ADR-0075's
+	// compatibility pre-check, passed through unchanged.
+	RequestReplace(ctx context.Context, id string, expectedRevision uint64, desiredImage string, requirements ...compat.Requirement) (*estavellealloc.Allocation, error)
 	RetryReplacement(ctx context.Context, id string, expectedRevision uint64) (*estavellealloc.Allocation, error)
 }
 
@@ -266,11 +268,20 @@ func handleRelayAllocationDeprovision(w http.ResponseWriter, r *http.Request, ct
 // reconciliation loop (estavellealloc's own replacementTick) takes it from
 // there. Mirrors handleRelayAllocationDeprovision's revision-required
 // shape; store.RequestReplace itself enforces state == ready, no
-// replacement already in flight, and a real change.
+// replacement already in flight, and a real change. The optional
+// requires_* fields (issue #562/ADR-0075) are entered by hand the same way
+// as a rollout component's, since #561's approved-image registry does not
+// exist yet to look them up automatically; store.RequestReplace rejects
+// the request outright, before anything is provisioned, if any of them is
+// incompatible with the account's currently enrolled fleet.
 func handleEstavelleAllocationReplace(w http.ResponseWriter, r *http.Request, ctx context.Context, store estavelleAllocationStore) {
 	var request struct {
-		ExpectedRevision *uint64 `json:"revision"`
-		DesiredImage     string  `json:"desired_image"`
+		ExpectedRevision                 *uint64 `json:"revision"`
+		DesiredImage                     string  `json:"desired_image"`
+		RequiresEstavelleLifecycleSchema *uint32 `json:"requires_estavelle_lifecycle_schema,omitempty"`
+		RequiresAvenIngressSchema        *uint32 `json:"requires_aven_ingress_schema,omitempty"`
+		RequiresDnsZoneAffinitySchema    *uint32 `json:"requires_dns_zone_affinity_schema,omitempty"`
+		RequiresExitAvailabilitySchema   *uint32 `json:"requires_exit_availability_schema,omitempty"`
 	}
 	if !decodeRelayAllocationRequest(w, r, 1024, &request) {
 		return
@@ -283,7 +294,20 @@ func handleEstavelleAllocationReplace(w http.ResponseWriter, r *http.Request, ct
 		util.WriteErrorResponse("desired_image is required", http.StatusBadRequest, w)
 		return
 	}
-	allocation, err := store.RequestReplace(ctx, mux.Vars(r)["id"], *request.ExpectedRevision, request.DesiredImage)
+	var requirements []compat.Requirement
+	if request.RequiresEstavelleLifecycleSchema != nil {
+		requirements = append(requirements, compat.Requirement{Capability: compat.CapabilityEstavelleLifecycleSchema, Required: *request.RequiresEstavelleLifecycleSchema})
+	}
+	if request.RequiresAvenIngressSchema != nil {
+		requirements = append(requirements, compat.Requirement{Capability: compat.CapabilityAvenIngressSchema, Required: *request.RequiresAvenIngressSchema})
+	}
+	if request.RequiresDnsZoneAffinitySchema != nil {
+		requirements = append(requirements, compat.Requirement{Capability: compat.CapabilityDnsZoneAffinitySchema, Required: *request.RequiresDnsZoneAffinitySchema})
+	}
+	if request.RequiresExitAvailabilitySchema != nil {
+		requirements = append(requirements, compat.Requirement{Capability: compat.CapabilityExitAvailabilitySchema, Required: *request.RequiresExitAvailabilitySchema})
+	}
+	allocation, err := store.RequestReplace(ctx, mux.Vars(r)["id"], *request.ExpectedRevision, request.DesiredImage, requirements...)
 	if err != nil {
 		relayAllocationError(ctx, w, err)
 		return

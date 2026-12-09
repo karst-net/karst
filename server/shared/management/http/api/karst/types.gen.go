@@ -1383,7 +1383,9 @@ func (e RolloutComponentStatus) Valid() bool {
 // Defines values for RolloutComponentCompatibilityCapability.
 const (
 	RolloutComponentCompatibilityCapabilityAvenIngressSchema        RolloutComponentCompatibilityCapability = "aven_ingress_schema"
+	RolloutComponentCompatibilityCapabilityDnsZoneAffinitySchema    RolloutComponentCompatibilityCapability = "dns_zone_affinity_schema"
 	RolloutComponentCompatibilityCapabilityEstavelleLifecycleSchema RolloutComponentCompatibilityCapability = "estavelle_lifecycle_schema"
+	RolloutComponentCompatibilityCapabilityExitAvailabilitySchema   RolloutComponentCompatibilityCapability = "exit_availability_schema"
 )
 
 // Valid indicates whether the value is a known member of the RolloutComponentCompatibilityCapability enum.
@@ -1391,7 +1393,11 @@ func (e RolloutComponentCompatibilityCapability) Valid() bool {
 	switch e {
 	case RolloutComponentCompatibilityCapabilityAvenIngressSchema:
 		return true
+	case RolloutComponentCompatibilityCapabilityDnsZoneAffinitySchema:
+		return true
 	case RolloutComponentCompatibilityCapabilityEstavelleLifecycleSchema:
+		return true
+	case RolloutComponentCompatibilityCapabilityExitAvailabilitySchema:
 		return true
 	default:
 		return false
@@ -3303,11 +3309,13 @@ type RolloutComponent struct {
 	ObservedAt *time.Time           `json:"observed_at,omitempty"`
 
 	// ObservedDigest From the deployment-versions snapshot at the time this component was marked applied; empty if the snapshot was unavailable.
-	ObservedDigest            *string `json:"observed_digest,omitempty"`
-	RequiresAvenIngressSchema *int    `json:"requires_aven_ingress_schema,omitempty"`
+	ObservedDigest                *string `json:"observed_digest,omitempty"`
+	RequiresAvenIngressSchema     *int    `json:"requires_aven_ingress_schema,omitempty"`
+	RequiresDnsZoneAffinitySchema *int    `json:"requires_dns_zone_affinity_schema,omitempty"`
 
 	// RequiresEstavelleLifecycleSchema Set only if this release raises the account-wide requirement; entered by hand -- no release-to-schema manifest exists.
 	RequiresEstavelleLifecycleSchema *int `json:"requires_estavelle_lifecycle_schema,omitempty"`
+	RequiresExitAvailabilitySchema   *int `json:"requires_exit_availability_schema,omitempty"`
 
 	// Sequence 0-based apply order
 	Sequence     int                     `json:"sequence"`
@@ -3701,8 +3709,14 @@ type RecordEstavelleAllocationProvisioningJSONBody struct {
 // ReplaceEstavelleAllocationJSONBody defines parameters for ReplaceEstavelleAllocation.
 type ReplaceEstavelleAllocationJSONBody struct {
 	// DesiredImage The version/image to replace the running instance with. A bare release tag is expanded to `ghcr.io/karst-net/karst-estavelle:<tag>`, as for `image` on creation.
-	DesiredImage string `json:"desired_image"`
-	Revision     int    `json:"revision"`
+	DesiredImage                  string `json:"desired_image"`
+	RequiresAvenIngressSchema     *int   `json:"requires_aven_ingress_schema,omitempty"`
+	RequiresDnsZoneAffinitySchema *int   `json:"requires_dns_zone_affinity_schema,omitempty"`
+
+	// RequiresEstavelleLifecycleSchema Set only if desired_image raises the account-wide requirement; entered by hand -- no release-to-schema manifest exists (#561).
+	RequiresEstavelleLifecycleSchema *int `json:"requires_estavelle_lifecycle_schema,omitempty"`
+	RequiresExitAvailabilitySchema   *int `json:"requires_exit_availability_schema,omitempty"`
+	Revision                         int  `json:"revision"`
 }
 
 // RetryEstavelleAllocationReplacementJSONBody defines parameters for RetryEstavelleAllocationReplacement.

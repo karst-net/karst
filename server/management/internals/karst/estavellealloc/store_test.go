@@ -13,10 +13,34 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"github.com/netbirdio/netbird/management/internals/karst/compat"
 	"github.com/netbirdio/netbird/management/internals/karst/infraconnections"
 	"github.com/netbirdio/netbird/management/internals/karst/locationreg"
 	"github.com/netbirdio/netbird/management/server/types"
 )
+
+// fakeFleet is RequestReplace's compat.FleetChecker double (issue #562):
+// no live DB needed to test the pre-check's own wiring, since the
+// counting query itself is already covered by node package's own tests.
+type fakeFleet struct {
+	estavelleBelow, avenBelow, dnsBelow, exitBelow int64
+}
+
+func (f *fakeFleet) CountEstavelleLifecycleBelow(_ context.Context, _ string, _ uint32, _ *gorm.DB) (int64, error) {
+	return f.estavelleBelow, nil
+}
+
+func (f *fakeFleet) CountAvenIngressBelow(_ context.Context, _ string, _ uint32, _ *gorm.DB) (int64, error) {
+	return f.avenBelow, nil
+}
+
+func (f *fakeFleet) CountDnsZoneAffinityBelow(_ context.Context, _ string, _ uint32, _ *gorm.DB) (int64, error) {
+	return f.dnsBelow, nil
+}
+
+func (f *fakeFleet) CountExitAvailabilityBelow(_ context.Context, _ string, _ uint32, _ *gorm.DB) (int64, error) {
+	return f.exitBelow, nil
+}
 
 // env is the fixture's own handle on everything a test needs: the store
 // under test, plus one already-valid infra connection and group id in
@@ -26,6 +50,7 @@ type env struct {
 	db           *gorm.DB
 	connectionID string
 	groupID      string
+	fleet        *fakeFleet
 }
 
 func fixture(t *testing.T) env {
@@ -36,7 +61,8 @@ func fixture(t *testing.T) env {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	require.NoError(t, db.AutoMigrate(&infraconnections.Account{}, &infraconnections.Placement{}, &types.Group{}))
-	store, err := NewStore(db)
+	fleet := &fakeFleet{}
+	store, err := NewStore(db, fleet)
 	require.NoError(t, err)
 	// Create refuses every request until this is set (ADR-0045 §6 bullet
 	// 4's "mandatory configuration, no unlimited value," applied to this
@@ -54,7 +80,7 @@ func fixture(t *testing.T) env {
 	// requireAuthorizedLocation itself resolves a cloud location through.
 	authorized := locationreg.StoredLocation{AccountID: "a", ID: "loc-1", Lat: 45.8696, Lon: -119.6880, Label: "US West (Oregon)"}
 	require.NoError(t, db.Create(&authorized).Error)
-	return env{store: store, db: db, connectionID: connection.ID, groupID: group.ID}
+	return env{store: store, db: db, connectionID: connection.ID, groupID: group.ID, fleet: fleet}
 }
 
 func (e env) draft() Allocation {
@@ -294,7 +320,7 @@ func TestNewStoreExpandsBareTagsStoredBeforeTheFix(t *testing.T) {
 	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", full.ID).
 		Updates(map[string]any{"running_image": "registry.example/mirror/estavelle:v1"}).Error)
 
-	_, err = NewStore(e.db)
+	_, err = NewStore(e.db, nil)
 	require.NoError(t, err)
 
 	var got Allocation
@@ -664,6 +690,70 @@ func TestRequestReplaceRejectsWhileAlreadyInFlight(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = e.store.RequestReplace(ctx, created.ID, replacing.Revision, "v3")
+	require.ErrorIs(t, err, ErrInvalid)
+}
+
+// The four tests below cover issue #562/ADR-0075's compatibility pre-check:
+// RequestReplace must refuse a replacement whose declared requirements the
+// account's currently enrolled fleet does not satisfy, before anything is
+// provisioned, and must leave every other path (no requirements declared)
+// behaving exactly as before.
+
+func TestRequestReplaceWithNoRequirementsIsUnaffected(t *testing.T) {
+	e := fixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	created, err := e.store.Create(ctx, e.draft())
+	require.NoError(t, err)
+	ready := readyAllocation(t, e, ctx, created)
+	e.fleet.estavelleBelow = 99 // would block if any requirement were declared
+
+	replacing, err := e.store.RequestReplace(ctx, created.ID, ready.Revision, "v2")
+	require.NoError(t, err)
+	require.Equal(t, ReplacementStateProvisioning, replacing.ReplacementState)
+}
+
+func TestRequestReplaceSucceedsWhenFleetSatisfiesRequirements(t *testing.T) {
+	e := fixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	created, err := e.store.Create(ctx, e.draft())
+	require.NoError(t, err)
+	ready := readyAllocation(t, e, ctx, created)
+
+	replacing, err := e.store.RequestReplace(ctx, created.ID, ready.Revision, "v2", compat.Requirement{Capability: compat.CapabilityEstavelleLifecycleSchema, Required: 1})
+	require.NoError(t, err)
+	require.Equal(t, ReplacementStateProvisioning, replacing.ReplacementState)
+}
+
+func TestRequestReplaceRejectsWhenFleetIsIncompatible(t *testing.T) {
+	e := fixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	created, err := e.store.Create(ctx, e.draft())
+	require.NoError(t, err)
+	ready := readyAllocation(t, e, ctx, created)
+	e.fleet.estavelleBelow = 3
+
+	_, err = e.store.RequestReplace(ctx, created.ID, ready.Revision, "v2", compat.Requirement{Capability: compat.CapabilityEstavelleLifecycleSchema, Required: 2})
+	require.ErrorIs(t, err, ErrInvalid)
+	require.ErrorContains(t, err, "3 enrolled Karst agents")
+
+	// The rejected request must not have changed anything: no replacement
+	// in flight, revision unchanged, so a corrected retry still targets the
+	// same expectedRevision.
+	current, err := e.store.Get(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, ready.Revision, current.Revision)
+	require.Empty(t, current.ReplacementState)
+}
+
+func TestRequestReplaceRejectsWhenNoFleetCheckerIsConfigured(t *testing.T) {
+	e := fixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	created, err := e.store.Create(ctx, e.draft())
+	require.NoError(t, err)
+	ready := readyAllocation(t, e, ctx, created)
+	e.store.fleet = nil
+
+	_, err = e.store.RequestReplace(ctx, created.ID, ready.Revision, "v2", compat.Requirement{Capability: compat.CapabilityEstavelleLifecycleSchema, Required: 1})
 	require.ErrorIs(t, err, ErrInvalid)
 }
 

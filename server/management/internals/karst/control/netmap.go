@@ -21,6 +21,7 @@ import (
 	pb "google.golang.org/protobuf/proto"
 
 	"github.com/netbirdio/netbird/management/internals/karst/bedrock"
+	"github.com/netbirdio/netbird/management/internals/karst/compat"
 	"github.com/netbirdio/netbird/management/internals/karst/ephemeralanchor"
 	"github.com/netbirdio/netbird/management/internals/karst/estavellereg"
 	"github.com/netbirdio/netbird/management/internals/karst/estavelleservice"
@@ -385,8 +386,8 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 		if err != nil {
 			return nil, fmt.Errorf("load Relay publication compatibility: %w", err)
 		}
-		if publication.Mode == "services" && publication.SchemaVersion >= 2 && req.GetEstavelleLifecycleSchema() != 1 {
-			h.recordControlCheck(ctx, self, node.ControlCheck{Status: "incompatible", Capability: "estavelle_lifecycle_schema", RequiredSchema: 1, ReportedSchema: req.GetEstavelleLifecycleSchema()})
+		if publication.Mode == "services" && publication.SchemaVersion >= 2 && req.GetEstavelleLifecycleSchema() != node.RequiredEstavelleLifecycleSchema {
+			h.recordControlCheck(ctx, self, node.ControlCheck{Status: "incompatible", Capability: compat.CapabilityEstavelleLifecycleSchema, RequiredSchema: node.RequiredEstavelleLifecycleSchema, ReportedSchema: req.GetEstavelleLifecycleSchema()})
 			return nil, status.Error(codes.FailedPrecondition, "Relay lifecycle schema 1 is required by this account; upgrade the agent before using service modes")
 		}
 	}
@@ -576,11 +577,11 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 		// otherwise silently misinterpret as an ordinary one.
 		for _, offer := range resp.Routes {
 			if offer.GetDnsZone() != "" || offer.GetPinnedEgressIp() != "" {
-				if req.GetDnsZoneAffinitySchema() != 1 {
-					h.recordControlCheck(ctx, self, node.ControlCheck{Status: "incompatible", Capability: "dns_zone_affinity_schema", RequiredSchema: 1, ReportedSchema: req.GetDnsZoneAffinitySchema()})
+				if req.GetDnsZoneAffinitySchema() != node.RequiredDnsZoneAffinitySchema {
+					h.recordControlCheck(ctx, self, node.ControlCheck{Status: "incompatible", Capability: compat.CapabilityDnsZoneAffinitySchema, RequiredSchema: node.RequiredDnsZoneAffinitySchema, ReportedSchema: req.GetDnsZoneAffinitySchema()})
 					return nil, status.Error(codes.FailedPrecondition, "DNS-zone Gateway affinity requires dns_zone_affinity_schema 1; upgrade the agent")
 				}
-				resp.DnsZoneAffinitySchema = 1
+				resp.DnsZoneAffinitySchema = node.RequiredDnsZoneAffinitySchema
 				break
 			}
 		}
@@ -693,11 +694,11 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 	}
 	for _, rule := range filter {
 		if len(rule.DstCidrs) != 0 {
-			if req.GetAvenIngressSchema() != 1 {
-				h.recordControlCheck(ctx, self, node.ControlCheck{Status: "incompatible", Capability: "aven_ingress_schema", RequiredSchema: 1, ReportedSchema: req.GetAvenIngressSchema()})
+			if req.GetAvenIngressSchema() != node.RequiredAvenIngressSchema {
+				h.recordControlCheck(ctx, self, node.ControlCheck{Status: "incompatible", Capability: compat.CapabilityAvenIngressSchema, RequiredSchema: node.RequiredAvenIngressSchema, ReportedSchema: req.GetAvenIngressSchema()})
 				return nil, status.Error(codes.FailedPrecondition, "Gateway destination-scoped ingress requires gateway_ingress_schema 1; upgrade the agent")
 			}
-			resp.AvenIngressSchema = 1
+			resp.AvenIngressSchema = node.RequiredAvenIngressSchema
 		}
 	}
 	resp.PacketFilter = filter
