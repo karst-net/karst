@@ -230,8 +230,16 @@ fn a_genuine_peer_gets_a_cookie_reply_under_load_and_still_connects() {
         "B answers with a HandshakeResponse"
     );
 
-    let nothing = deliver(&a, &mut reasm_a, b_addr, msg2, 6);
-    assert!(nothing.datagrams.is_empty());
+    // A completes and confirms with one keepalive (#516), which delivers
+    // nothing at B.
+    let keepalive = deliver(&a, &mut reasm_a, b_addr, msg2, 6);
+    assert_eq!(
+        keepalive.datagrams.len(),
+        1,
+        "the initiator confirms with one keepalive"
+    );
+    let quiet = deliver(&b, &mut reasm_b, a_addr, keepalive, 7);
+    assert!(quiet.datagrams.is_empty() && quiet.packets.is_empty());
 
     assert!(
         a.established(0),

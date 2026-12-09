@@ -199,8 +199,16 @@ fn establish(a: &Engine, reasm_a: &mut Reassembler, b: &Engine, reasm_b: &mut Re
         3,
         "HandshakeResponse is three fragments"
     );
-    let nothing = deliver(a, reasm_a, b_addr, msg2, 2);
-    assert!(nothing.datagrams.is_empty());
+    // Completing as initiator sends exactly one keepalive (#516), which
+    // confirms the responder's keys and delivers nothing to its host.
+    let keepalive = deliver(a, reasm_a, b_addr, msg2, 2);
+    assert_eq!(
+        keepalive.datagrams.len(),
+        1,
+        "the initiator confirms with one keepalive"
+    );
+    let quiet = deliver(b, reasm_b, a_addr, keepalive, 3);
+    assert!(quiet.datagrams.is_empty() && quiet.packets.is_empty());
 }
 
 #[test]
