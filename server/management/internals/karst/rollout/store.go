@@ -105,6 +105,8 @@ type PlanComponent struct {
 	VerificationRef                  string     `gorm:"not null" json:"verification_ref"`
 	RequiresEstavelleLifecycleSchema *uint32    `json:"requires_estavelle_lifecycle_schema,omitempty"`
 	RequiresAvenIngressSchema        *uint32    `json:"requires_aven_ingress_schema,omitempty"`
+	RequiresDnsZoneAffinitySchema    *uint32    `json:"requires_dns_zone_affinity_schema,omitempty"`
+	RequiresExitAvailabilitySchema   *uint32    `json:"requires_exit_availability_schema,omitempty"`
 	Status                           string     `gorm:"not null;default:'pending'" json:"status"`
 	FailureReason                    string     `json:"failure_reason,omitempty"`
 	ObservedDigest                   string     `json:"observed_digest,omitempty"`

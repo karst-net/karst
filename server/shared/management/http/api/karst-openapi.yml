@@ -814,7 +814,7 @@ paths:
     put:
       operationId: replaceEstavelleAllocation
       tags: [estavelles]
-      description: Issue #560's zero-downtime version replacement -- name a desired image/version different from the one currently running on a ready allocation. The in-process reconciliation loop (estavellealloc's replacementTick) drives create-new/wait-admitting/drain-old/destroy-old from here; the allocation's own state and access grant never change.
+      description: Issue #560's zero-downtime version replacement -- name a desired image/version different from the one currently running on a ready allocation. The in-process reconciliation loop (estavellealloc's replacementTick) drives create-new/wait-admitting/drain-old/destroy-old from here; the allocation's own state and access grant never change. The optional requires_* fields (issue #562/ADR-0075) declare the schema the desired image needs -- set only if known, entered by hand as for a rollout component, since no release-to-schema manifest exists (#561) -- and are checked against the account's currently enrolled fleet before anything is provisioned; an incompatible fleet rejects the request outright with a 422.
       requestBody:
         required: true
         content:
@@ -826,6 +826,10 @@ paths:
               properties:
                 revision: {type: integer, minimum: 0}
                 desired_image: {type: string, minLength: 1, description: "The version/image to replace the running instance with. A bare release tag is expanded to `ghcr.io/karst-net/karst-estavelle:<tag>`, as for `image` on creation."}
+                requires_estavelle_lifecycle_schema: {type: integer, minimum: 0, nullable: true, description: Set only if desired_image raises the account-wide requirement; entered by hand -- no release-to-schema manifest exists (#561).}
+                requires_aven_ingress_schema: {type: integer, minimum: 0, nullable: true}
+                requires_dns_zone_affinity_schema: {type: integer, minimum: 0, nullable: true}
+                requires_exit_availability_schema: {type: integer, minimum: 0, nullable: true}
       responses:
         '200': {description: Replacement started, content: {application/json: {schema: {$ref: '#/components/schemas/EstavelleAllocation'}}}}
         '422': {$ref: '#/components/responses/ValidationError'}
@@ -2350,6 +2354,8 @@ components:
         verification_ref: {type: string, minLength: 1, description: The operator's own attestation that they ran cosign verify against target_digest per deploy/nomad/prod/README.md. Control never re-verifies this.}
         requires_estavelle_lifecycle_schema: {type: integer, minimum: 0, nullable: true, description: Set only if this release raises the account-wide requirement; entered by hand -- no release-to-schema manifest exists.}
         requires_aven_ingress_schema: {type: integer, minimum: 0, nullable: true}
+        requires_dns_zone_affinity_schema: {type: integer, minimum: 0, nullable: true}
+        requires_exit_availability_schema: {type: integer, minimum: 0, nullable: true}
         status: {type: string, readOnly: true, enum: [pending, applied, failed]}
         failure_reason: {type: string, readOnly: true}
         observed_digest: {type: string, readOnly: true, description: From the deployment-versions snapshot at the time this component was marked applied; empty if the snapshot was unavailable.}
@@ -2360,7 +2366,7 @@ components:
       additionalProperties: false
       properties:
         component: {type: string, enum: [control, console, estavelle_job]}
-        capability: {type: string, enum: [estavelle_lifecycle_schema, aven_ingress_schema]}
+        capability: {type: string, enum: [estavelle_lifecycle_schema, aven_ingress_schema, dns_zone_affinity_schema, exit_availability_schema]}
         required: {type: integer, minimum: 0}
         incompatible_peer_count: {type: integer, minimum: 0}
         blocking: {type: boolean}

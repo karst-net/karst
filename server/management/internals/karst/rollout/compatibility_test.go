@@ -16,7 +16,7 @@ import (
 // needed to test Preview's own logic, since the counting query itself is
 // already covered by node package's CheckEstavelleLifecycle tests.
 type fakeFleet struct {
-	relayBelow, gatewayBelow int64
+	relayBelow, gatewayBelow, dnsBelow, exitBelow int64
 }
 
 func (f fakeFleet) CountEstavelleLifecycleBelow(_ context.Context, _ string, _ uint32, _ *gorm.DB) (int64, error) {
@@ -25,6 +25,14 @@ func (f fakeFleet) CountEstavelleLifecycleBelow(_ context.Context, _ string, _ u
 
 func (f fakeFleet) CountAvenIngressBelow(_ context.Context, _ string, _ uint32, _ *gorm.DB) (int64, error) {
 	return f.gatewayBelow, nil
+}
+
+func (f fakeFleet) CountDnsZoneAffinityBelow(_ context.Context, _ string, _ uint32, _ *gorm.DB) (int64, error) {
+	return f.dnsBelow, nil
+}
+
+func (f fakeFleet) CountExitAvailabilityBelow(_ context.Context, _ string, _ uint32, _ *gorm.DB) (int64, error) {
+	return f.exitBelow, nil
 }
 
 func requireSchema(v uint32) *uint32 { return &v }
@@ -62,15 +70,15 @@ func TestPreviewBlocksAndExplainsWhenFleetIsIncompatible(t *testing.T) {
 	require.True(t, rollout.AnyBlocking(result))
 }
 
-func TestPreviewCoversMultipleComponentsAndBothCapabilitiesIndependently(t *testing.T) {
+func TestPreviewCoversMultipleComponentsAndAllCapabilitiesIndependently(t *testing.T) {
 	components := []rollout.PlanComponent{
 		{Name: rollout.ComponentControl, RequiresEstavelleLifecycleSchema: requireSchema(1), RequiresAvenIngressSchema: requireSchema(1)},
-		{Name: rollout.ComponentEstavelleJob, RequiresEstavelleLifecycleSchema: requireSchema(1)},
+		{Name: rollout.ComponentEstavelleJob, RequiresEstavelleLifecycleSchema: requireSchema(1), RequiresDnsZoneAffinitySchema: requireSchema(1), RequiresExitAvailabilitySchema: requireSchema(1)},
 		{Name: rollout.ComponentConsole},
 	}
-	result, err := rollout.Preview(context.Background(), "a", components, fakeFleet{relayBelow: 3, gatewayBelow: 0})
+	result, err := rollout.Preview(context.Background(), "a", components, fakeFleet{relayBelow: 3, gatewayBelow: 0, dnsBelow: 4, exitBelow: 0})
 	require.NoError(t, err)
-	require.Len(t, result, 3, "control contributes two rows, estavelle_job one, console none")
+	require.Len(t, result, 5, "control contributes two rows, estavelle_job three, console none")
 
 	byComponentAndCapability := map[string]rollout.ComponentCompatibility{}
 	for _, row := range result {
@@ -79,6 +87,8 @@ func TestPreviewCoversMultipleComponentsAndBothCapabilitiesIndependently(t *test
 	require.True(t, byComponentAndCapability[rollout.ComponentControl+"/estavelle_lifecycle_schema"].Blocking)
 	require.False(t, byComponentAndCapability[rollout.ComponentControl+"/aven_ingress_schema"].Blocking, "gatewayBelow is 0")
 	require.True(t, byComponentAndCapability[rollout.ComponentEstavelleJob+"/estavelle_lifecycle_schema"].Blocking)
+	require.True(t, byComponentAndCapability[rollout.ComponentEstavelleJob+"/dns_zone_affinity_schema"].Blocking, "dnsBelow is 4")
+	require.False(t, byComponentAndCapability[rollout.ComponentEstavelleJob+"/exit_availability_schema"].Blocking, "exitBelow is 0")
 	require.True(t, rollout.AnyBlocking(result))
 }
 

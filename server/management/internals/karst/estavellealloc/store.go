@@ -29,6 +29,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/netbirdio/netbird/management/internals/karst/cloudcatalog"
+	"github.com/netbirdio/netbird/management/internals/karst/compat"
 	"github.com/netbirdio/netbird/management/internals/karst/infraconnections"
 	"github.com/netbirdio/netbird/management/internals/karst/locationreg"
 	"github.com/netbirdio/netbird/management/server/migration"
@@ -172,9 +173,15 @@ type Store struct {
 	// request rather than silently allowing an unbounded number of real,
 	// billable instances per account.
 	maxConcurrentAllocations int
+	// fleet backs RequestReplace's compatibility pre-check (issue #562,
+	// ADR-0075): nil is accepted (a caller that never passes requirements,
+	// e.g. every call site predating #562, does not need one), but passing
+	// a non-empty requirements slice to RequestReplace with no fleet
+	// configured is a caller error, not a silent skip -- see RequestReplace.
+	fleet compat.FleetChecker
 }
 
-func NewStore(db *gorm.DB) (*Store, error) {
+func NewStore(db *gorm.DB, fleet compat.FleetChecker) (*Store, error) {
 	if db == nil {
 		return nil, fmt.Errorf("estavelle allocation: nil database")
 	}
@@ -197,7 +204,7 @@ func NewStore(db *gorm.DB) (*Store, error) {
 	if err := expandBareImageTags(ctx, db); err != nil {
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, fleet: fleet}, nil
 }
 
 // estavelleImageRepository is the repository the console's version picker
@@ -590,7 +597,20 @@ func validReplacementTransition(from, to string) bool {
 // instance is still around (see TransitionReplacement's own doc comment on
 // why the correlation ID this drives is distinct from the original
 // instance's).
-func (s *Store) RequestReplace(ctx context.Context, id string, expectedRevision uint64, desiredImage string) (*Allocation, error) {
+//
+// requirements is issue #562/ADR-0075's compatibility pre-check: an
+// optional, caller-declared "desiredImage needs fleet capability X at
+// schema >= N" set, since #561's approved-image registry does not exist
+// yet and so this method cannot look a requirement up on its own. Variadic
+// and optional so every call site that predates #562 keeps compiling
+// unchanged. A non-empty requirements with no fleet checker configured
+// (s.fleet == nil) is a caller/wiring error, surfaced as ErrInvalid rather
+// than silently skipping the check. When any requirement is blocking, the
+// whole request is rejected before the transaction's Updates call below --
+// nothing is provisioned, matching #562's acceptance criteria -- not a
+// soft warn-with-override the way rollout.Start offers; an allocation
+// replacement has no equivalent override flow today.
+func (s *Store) RequestReplace(ctx context.Context, id string, expectedRevision uint64, desiredImage string, requirements ...compat.Requirement) (*Allocation, error) {
 	account, err := accountFromContext(ctx)
 	if err != nil {
 		return nil, err
@@ -619,6 +639,25 @@ func (s *Store) RequestReplace(ctx context.Context, id string, expectedRevision 
 		}
 		if desiredImage == current.RunningImage {
 			return fmt.Errorf("%w: desired image already matches the running image", ErrInvalid)
+		}
+		if len(requirements) > 0 {
+			if s.fleet == nil {
+				return fmt.Errorf("%w: compatibility requirements were declared but no fleet checker is configured", ErrInvalid)
+			}
+			for i := range requirements {
+				requirements[i].Component = id
+			}
+			compatibility, err := compat.Preview(ctx, account, requirements, s.fleet)
+			if err != nil {
+				return err
+			}
+			if compat.AnyBlocking(compatibility) {
+				for _, result := range compatibility {
+					if result.Blocking {
+						return fmt.Errorf("%w: %s", ErrInvalid, result.Message)
+					}
+				}
+			}
 		}
 		updates := map[string]any{
 			"desired_image":              desiredImage,

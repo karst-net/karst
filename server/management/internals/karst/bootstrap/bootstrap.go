@@ -353,7 +353,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	// ADR-0063/#455: the admin-triggered relay allocation record and its
 	// own state machine, independent of relayServiceStore's access state
 	// and the scaler's pool state. See estavellealloc's own package doc.
-	relayAllocationStore, err := estavellealloc.NewStore(db)
+	relayAllocationStore, err := estavellealloc.NewStore(db, nodes)
 	if err != nil {
 		return nil, fmt.Errorf("karst: relay allocation store: %w", err)
 	}

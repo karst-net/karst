@@ -9,6 +9,22 @@ import (
 	"gorm.io/gorm"
 )
 
+// RequiredEstavelleLifecycleSchema/RequiredAvenIngressSchema/
+// RequiredDnsZoneAffinitySchema are the schema versions
+// control.NetmapHandler.Handle currently enforces/implements for their
+// respective capabilities -- named here (ADR-0075, issue #562) only to
+// deduplicate the literal 1 control/netmap.go otherwise repeats at both the
+// comparison against a reporting node and the value control itself
+// declares back in its response; no behavior change. Deliberately kept in
+// this package, not compat: the value a specific control binary currently
+// enforces is build-specific, unlike compat's capability name strings,
+// which are shared with rollout/estavellealloc's declared requirements.
+const (
+	RequiredEstavelleLifecycleSchema = uint32(1)
+	RequiredAvenIngressSchema        = uint32(1)
+	RequiredDnsZoneAffinitySchema    = uint32(1)
+)
+
 // SetEstavelleLifecycleSchema records a declaration for an identity authenticated
 // by the control channel. A later legacy declaration replaces an earlier one;
 // upgrading once must not permanently claim support after a downgrade.
