@@ -44,7 +44,7 @@ sha2 = { version = "0.10", default-features = false }
 # `sys_windows`-pattern wrapper — the same reasoning `bins/karstd`'s
 # `Cargo.toml` gives for `windows-service`.
 # Pinned below the newest release (0.100, which requires Rust 1.95): the
-# workspace MSRV is 1.89 (`rust-toolchain.toml`), and 0.6 is the newest
+# workspace MSRV is 1.94.1 (`rust-toolchain.toml`), and 0.6 is the newest
 # series whose own `rust-version` (1.82) fits under it. Its `Key` API is
 # identical to 0.100's for everything this module calls.
 windows-registry = "0.6"

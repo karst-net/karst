@@ -289,19 +289,14 @@ pub struct CostModel {
 /// like [`EdgeClass`]: a third component sharing the pool model (§7b's own
 /// table lists several candidates, none built) is a new decision each time,
 /// not a string an operator should be able to spell into existence
-/// unnoticed. [`Self::Relay`] is the default (see [`Default`] below) so
+/// unnoticed. [`Self::Relay`] is the default (`#[default]` below) so
 /// every pool declared before this field existed keeps parsing unchanged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PoolKind {
+    #[default]
     Relay,
     Turn,
-}
-
-impl Default for PoolKind {
-    fn default() -> Self {
-        Self::Relay
-    }
 }
 
 /// A capacity pool — ADR-0045 §1.

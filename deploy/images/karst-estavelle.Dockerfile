@@ -4,7 +4,7 @@
 
 # Build from the repository root:
 #   docker build -f deploy/images/karst-estavelle.Dockerfile -t ghcr.io/karst-net/karst-estavelle:dev .
-FROM rust:1.89-bookworm AS build
+FROM rust:1.94.1-bookworm AS build
 RUN apt-get update \
     && apt-get install --no-install-recommends -y libprotobuf-dev protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
