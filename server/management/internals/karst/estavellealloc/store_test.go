@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -60,7 +61,7 @@ func fixture(t *testing.T) env {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&infraconnections.Account{}, &infraconnections.Placement{}, &types.Group{}))
+	require.NoError(t, db.AutoMigrate(&infraconnections.Account{}, &infraconnections.Placement{}, &infraconnections.ApprovedImage{}, &types.Group{}))
 	fleet := &fakeFleet{}
 	store, err := NewStore(db, fleet)
 	require.NoError(t, err)
@@ -80,6 +81,10 @@ func fixture(t *testing.T) env {
 	// requireAuthorizedLocation itself resolves a cloud location through.
 	authorized := locationreg.StoredLocation{AccountID: "a", ID: "loc-1", Lat: 45.8696, Lon: -119.6880, Label: "US West (Oregon)"}
 	require.NoError(t, db.Create(&authorized).Error)
+	// RequestReplace's own placeholder image across this file's tests
+	// (issue #561/ADR-0077: CheckApprovedImage rejects anything else on
+	// conn-1).
+	require.NoError(t, db.Create(&infraconnections.ApprovedImage{ID: "img-1", AccountID: "a", ConnectionID: "conn-1", Image: "ghcr.io/karst-net/karst-estavelle:v2"}).Error)
 	return env{store: store, db: db, connectionID: connection.ID, groupID: group.ID, fleet: fleet}
 }
 
@@ -281,14 +286,14 @@ func TestCreateSeedsRunningImageFromTheRequestedImageAndTrimsIt(t *testing.T) {
 	e := fixture(t)
 	ctx := WithAccount(context.Background(), "a")
 	draft := e.draft()
-	draft.Image = "  v1.2.3  "
+	draft.Image = "  v2  "
 	created, err := e.store.Create(ctx, draft)
 	require.NoError(t, err)
-	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v1.2.3", created.RunningImage)
+	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v2", created.RunningImage)
 
 	var stored Allocation
 	require.NoError(t, e.db.Where("id = ?", created.ID).First(&stored).Error)
-	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v1.2.3", stored.RunningImage)
+	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v2", stored.RunningImage)
 }
 
 // Issue #598: the console's version picker sends a bare release tag; every
@@ -743,6 +748,54 @@ func TestRequestReplaceRejectsWhenFleetIsIncompatible(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ready.Revision, current.Revision)
 	require.Empty(t, current.ReplacementState)
+}
+
+// The three tests below cover issue #561/ADR-0077's approved-image
+// registry gate: Create and RequestReplace must refuse an image the
+// allocation's own connection has not approved, before anything is
+// provisioned -- fixture()'s own conn-1 has only "v2" approved.
+
+func TestCreateRejectsAnUnapprovedImage(t *testing.T) {
+	e := fixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	draft := e.draft()
+	draft.Image = "v9"
+	_, err := e.store.Create(ctx, draft)
+	require.ErrorIs(t, err, ErrInvalid)
+	require.ErrorContains(t, err, "not approved")
+}
+
+func TestRequestReplaceRejectsAnUnapprovedImage(t *testing.T) {
+	e := fixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	created, err := e.store.Create(ctx, e.draft())
+	require.NoError(t, err)
+	ready := readyAllocation(t, e, ctx, created)
+
+	_, err = e.store.RequestReplace(ctx, created.ID, ready.Revision, "v9")
+	require.ErrorIs(t, err, ErrInvalid)
+	require.ErrorContains(t, err, "not approved")
+
+	// The rejected request must not have changed anything, same as an
+	// incompatible-fleet rejection.
+	current, err := e.store.Get(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, ready.Revision, current.Revision)
+	require.Empty(t, current.ReplacementState)
+}
+
+func TestRequestReplaceRetiringAnApprovedImageBlocksFutureUseButNotAlreadyRunning(t *testing.T) {
+	e := fixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	created, err := e.store.Create(ctx, e.draft())
+	require.NoError(t, err)
+	ready := readyAllocation(t, e, ctx, created)
+	require.NoError(t, e.db.Model(&infraconnections.ApprovedImage{}).Where("id = ?", "img-1").
+		Update("retired_at", time.Now().UTC()).Error)
+
+	_, err = e.store.RequestReplace(ctx, created.ID, ready.Revision, "v2")
+	require.ErrorIs(t, err, ErrInvalid)
+	require.ErrorContains(t, err, "not approved")
 }
 
 func TestRequestReplaceRejectsWhenNoFleetCheckerIsConfigured(t *testing.T) {

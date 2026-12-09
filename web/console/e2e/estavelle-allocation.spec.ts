@@ -15,13 +15,14 @@ const group = { id: "group-engineering", name: "engineering", peers_count: 32, r
 // resources[0]'s coordinates exactly, the same way a real admin would have
 // added it from the discovered region before allocating against it.
 const authorizedLocations = [{ id: "location-us-west-2", lat: 45.84, lon: -119.7, label: "US West (Oregon)" }];
-// AllocateEstavelle fetches this directly (karst-releases.ts), the same
-// live GitHub endpoint "Change version" already uses -- mocked here so
-// opening the dialog never makes a real network call, and so the default
-// version selection ("v1.3.0", the newest) is deterministic.
-const karstReleases = [
-  { tag_name: "v1.3.0", draft: false, published_at: "2026-11-01T00:00:00Z" },
-  { tag_name: "v1.2.0", draft: false, published_at: "2026-10-01T00:00:00Z" },
+// Issue #561/ADR-0077: both AllocateEstavelle's "Version" field and
+// "Change version" (estavelle-services.tsx) list the chosen connection's
+// own approved-image registry instead of a live GitHub call -- newest
+// first, matching ListApprovedImages' own order, so the default version
+// selection ("v1.3.0", the most recently approved) is deterministic.
+const approvedImages = [
+  { id: "img-1", image: "v1.3.0", label: "v1.3.0", created_at: "2026-11-01T00:00:00Z" },
+  { id: "img-2", image: "v1.2.0", label: "v1.2.0", created_at: "2026-10-01T00:00:00Z" },
 ];
 
 async function mockEstavelleServicesPage(page: import("@playwright/test").Page) {
@@ -36,8 +37,8 @@ async function mockEstavelleServicesPage(page: import("@playwright/test").Page) 
   });
   await page.route("**/api/karst/v1/infrastructure-connections", (route) => route.fulfill({ json: [connection] }));
   await page.route(`**/api/karst/v1/infrastructure-connections/${connection.id}/resources`, (route) => route.fulfill({ json: resources }));
+  await page.route(`**/api/karst/v1/infrastructure-connections/${connection.id}/approved-images`, (route) => route.fulfill({ json: approvedImages }));
   await page.route("**/api/karst/v1/locations", (route) => route.fulfill({ json: authorizedLocations }));
-  await page.route("https://api.github.com/repos/karst-net/karst/releases**", (route) => route.fulfill({ json: karstReleases }));
 }
 
 test("allocating a relay walks discovery, reviews, and posts the expected request", async ({ page }) => {
@@ -62,7 +63,7 @@ test("allocating a relay walks discovery, reviews, and posts the expected reques
   await page.getByLabel("Infrastructure connection", { exact: true }).selectOption(connection.id);
   await page.getByLabel("Location", { exact: true }).selectOption("us-west-2");
   await page.getByRole("checkbox", { name: "engineering" }).check();
-  // Defaults to the most recent release tag, with no admin action needed.
+  // Defaults to the most recently approved image, with no admin action needed.
   await expect(page.getByLabel("Version", { exact: true })).toHaveValue("v1.3.0");
 
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
@@ -143,7 +144,7 @@ test("a ready allocation offers deprovision; a requested one offers remove inste
   await expect.poll(() => deletedId).toBe(requested.id);
 });
 
-test("the table shows the running version and highlights Change version only when a newer release is known", async ({ page }) => {
+test("the table shows the running version and highlights Change version only when a newer approved image is known", async ({ page }) => {
   const outdated = { id: "alloc-outdated", name: "outdated-host", infra_connection_id: connection.id, location: "us-west-2", permitted_groups: [group.id], state: "ready", revision: 2, running_image: "ghcr.io/karst-net/karst-estavelle:v1.2.0" };
   const current = { id: "alloc-current", name: "current-host", infra_connection_id: connection.id, location: "us-west-2", permitted_groups: [group.id], state: "ready", revision: 3, running_image: "ghcr.io/karst-net/karst-estavelle:v1.3.0" };
   const digestPinned = { id: "alloc-digest", name: "digest-host", infra_connection_id: connection.id, location: "us-west-2", permitted_groups: [group.id], state: "ready", revision: 1, running_image: "ghcr.io/karst-net/karst-estavelle@sha256:2a67a89ec46b21c4cc1ced0344f33280b541342acaf8679ed16726fab4f81ab9" };
@@ -224,8 +225,8 @@ test("only resources already in Authorized Locations are offered", async ({ page
   await page.route("**/api/karst/v1/infrastructure-connections", (route) => route.fulfill({ json: [connection] }));
   // Two discovered regions; only one (resources[0]) is in Authorized Locations.
   await page.route(`**/api/karst/v1/infrastructure-connections/${connection.id}/resources`, (route) => route.fulfill({ json: [...resources, unauthorized] }));
+  await page.route(`**/api/karst/v1/infrastructure-connections/${connection.id}/approved-images`, (route) => route.fulfill({ json: approvedImages }));
   await page.route("**/api/karst/v1/locations", (route) => route.fulfill({ json: authorizedLocations }));
-  await page.route("https://api.github.com/repos/karst-net/karst/releases**", (route) => route.fulfill({ json: karstReleases }));
 
   await page.goto("/#/estavelles");
   await page.getByRole("button", { name: "Add estavelle" }).click();

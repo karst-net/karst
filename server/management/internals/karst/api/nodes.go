@@ -319,6 +319,11 @@ type infraConnectionReadWriter interface {
 	ListPlacements(ctx context.Context, connectionID string) ([]infraconnections.Placement, error)
 	PutPlacement(ctx context.Context, connectionID string, req infraconnections.UpdateLaunchDefaultsRequest) (*infraconnections.Placement, error)
 	DeletePlacement(ctx context.Context, connectionID, location string) error
+	// ListApprovedImages, ApproveImage and RetireImage manage a
+	// connection's approved-image registry (ADR-0077, issue #561).
+	ListApprovedImages(ctx context.Context, connectionID string) ([]infraconnections.ApprovedImage, error)
+	ApproveImage(ctx context.Context, connectionID, image, label string) (*infraconnections.ApprovedImage, error)
+	RetireImage(ctx context.Context, connectionID, imageID string) error
 }
 
 // tenancyReader is ADR-0037's read side: which other accounts the
@@ -723,6 +728,9 @@ func RegisterEndpoints(nodes nodeReader, peers peerReader, peerWriter peerWriter
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/placements", h.infraConnectionListPlacements).Methods(http.MethodGet, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/placements", h.infraConnectionPutPlacement).Methods(http.MethodPost)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/placements/{location}", h.infraConnectionDeletePlacement).Methods(http.MethodDelete, http.MethodOptions)
+	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/approved-images", h.infraConnectionListApprovedImages).Methods(http.MethodGet, http.MethodOptions)
+	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/approved-images", h.infraConnectionApproveImage).Methods(http.MethodPost, http.MethodOptions)
+	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/approved-images/{imageId}", h.infraConnectionRetireImage).Methods(http.MethodDelete, http.MethodOptions)
 	karstRouter.HandleFunc("/regions", h.regionsList).Methods(http.MethodGet, http.MethodOptions)
 	karstRouter.HandleFunc("/regions", h.regionsCreate).Methods(http.MethodPost, http.MethodOptions)
 	karstRouter.HandleFunc("/regions/{provider}/{region}", h.regionsDelete).Methods(http.MethodDelete, http.MethodOptions)
@@ -3587,6 +3595,83 @@ func (h *handler) infraConnectionDeletePlacement(w http.ResponseWriter, r *http.
 	}
 	if err := h.infraConnections.DeletePlacement(r.Context(), mux.Vars(r)["connectionId"], mux.Vars(r)["location"]); err != nil {
 		writePlacementError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// approvedImagesPreamble is the shared gate for the approved-image
+// registry endpoints (ADR-0077, issue #561): read for anyone signed in,
+// changes for the same admin role as launch defaults/placements, since an
+// approved image decides what a request is allowed to launch.
+func (h *handler) approvedImagesPreamble(w http.ResponseWriter, r *http.Request, write bool) bool {
+	if _, err := nbcontext.GetUserAuthFromContext(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return false
+	}
+	if h.infraConnections == nil {
+		util.WriteError(r.Context(), status.Errorf(status.PreconditionFailed, "infrastructure connections are not configured"), w)
+		return false
+	}
+	if write {
+		if err := requireInfraConnectionAdminRole(r.Context()); err != nil {
+			util.WriteError(r.Context(), err, w)
+			return false
+		}
+	}
+	return true
+}
+
+func writeApprovedImageError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, infraconnections.ErrNotFound) {
+		util.WriteError(r.Context(), status.Errorf(status.NotFound, "infrastructure connection or approved image not found"), w)
+		return
+	}
+	util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "%s", err), w)
+}
+
+func (h *handler) infraConnectionListApprovedImages(w http.ResponseWriter, r *http.Request) {
+	if !h.approvedImagesPreamble(w, r, false) {
+		return
+	}
+	images, err := h.infraConnections.ListApprovedImages(r.Context(), mux.Vars(r)["connectionId"])
+	if err != nil {
+		writeApprovedImageError(w, r, err)
+		return
+	}
+	resp := make([]infraconnections.ApprovedImageResponse, 0, len(images))
+	for _, a := range images {
+		resp = append(resp, a.ToResponse())
+	}
+	util.WriteJSONObject(r.Context(), w, resp)
+}
+
+func (h *handler) infraConnectionApproveImage(w http.ResponseWriter, r *http.Request) {
+	if !h.approvedImagesPreamble(w, r, true) {
+		return
+	}
+	var req struct {
+		Image string `json:"image"`
+		Label string `json:"label"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		util.WriteErrorResponse("couldn't parse JSON request", http.StatusBadRequest, w)
+		return
+	}
+	approved, err := h.infraConnections.ApproveImage(r.Context(), mux.Vars(r)["connectionId"], req.Image, req.Label)
+	if err != nil {
+		writeApprovedImageError(w, r, err)
+		return
+	}
+	util.WriteJSONObject(r.Context(), w, approved.ToResponse())
+}
+
+func (h *handler) infraConnectionRetireImage(w http.ResponseWriter, r *http.Request) {
+	if !h.approvedImagesPreamble(w, r, true) {
+		return
+	}
+	if err := h.infraConnections.RetireImage(r.Context(), mux.Vars(r)["connectionId"], mux.Vars(r)["imageId"]); err != nil {
+		writeApprovedImageError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

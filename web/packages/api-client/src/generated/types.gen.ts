@@ -1242,6 +1242,31 @@ export type InfrastructureConnectionPlacement = {
 };
 
 /**
+ * ADR-0077/issue
+ */
+export type ApprovedImage = {
+    readonly id: string;
+    /**
+     * The exact string an allocation's desired_image (or an initial allocation's image) must match.
+     */
+    image: string;
+    /**
+     * Optional display name, e.g. a release tag such as "v1.4.0".
+     */
+    label?: string;
+    readonly created_at: string;
+    /**
+     * Unset while active. Set once a retirement is recorded; never cleared.
+     */
+    readonly retired_at?: string | null;
+};
+
+export type ApprovedImageCreate = {
+    image: string;
+    label?: string;
+};
+
+/**
  * ADR-0045's 2026-11-04 addendum; ADR-0067's CloudFormation actuation path. Every field replaces the stored value, including to empty -- there is no partial-update shape. Only meaningful for a read-write AWS connection; refused otherwise. Actuates as an ECS Fargate Spot service: cluster_arn/execution_role_arn/cpu/memory/log_group size and place the task, and there is no AMI id here -- an allocation's own desired/running image already supplies a real ghcr.io/karst-net/karst-estavelle:<tag> reference.
  */
 export type InfrastructureConnectionLaunchDefaults = {
@@ -1660,6 +1685,20 @@ export type InfrastructureConnectionWritable = {
      * ADR-0072. The locations an AWS connection launches in.
      */
     placements?: Array<InfrastructureConnectionPlacement>;
+};
+
+/**
+ * ADR-0077/issue
+ */
+export type ApprovedImageWritable = {
+    /**
+     * The exact string an allocation's desired_image (or an initial allocation's image) must match.
+     */
+    image: string;
+    /**
+     * Optional display name, e.g. a release tag such as "v1.4.0".
+     */
+    label?: string;
 };
 
 export type LocationWritable = LocationCreate;
@@ -5297,6 +5336,100 @@ export type DeleteInfrastructureConnectionPlacementResponses = {
 };
 
 export type DeleteInfrastructureConnectionPlacementResponse = DeleteInfrastructureConnectionPlacementResponses[keyof DeleteInfrastructureConnectionPlacementResponses];
+
+export type ListInfrastructureConnectionApprovedImagesData = {
+    body?: never;
+    path: {
+        connectionId: string;
+    };
+    query?: never;
+    url: '/infrastructure-connections/{connectionId}/approved-images';
+};
+
+export type ListInfrastructureConnectionApprovedImagesErrors = {
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type ListInfrastructureConnectionApprovedImagesError = ListInfrastructureConnectionApprovedImagesErrors[keyof ListInfrastructureConnectionApprovedImagesErrors];
+
+export type ListInfrastructureConnectionApprovedImagesResponses = {
+    /**
+     * Approved images
+     */
+    200: Array<ApprovedImage>;
+};
+
+export type ListInfrastructureConnectionApprovedImagesResponse = ListInfrastructureConnectionApprovedImagesResponses[keyof ListInfrastructureConnectionApprovedImagesResponses];
+
+export type ApproveInfrastructureConnectionImageData = {
+    body: ApprovedImageCreate;
+    path: {
+        connectionId: string;
+    };
+    query?: never;
+    url: '/infrastructure-connections/{connectionId}/approved-images';
+};
+
+export type ApproveInfrastructureConnectionImageErrors = {
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type ApproveInfrastructureConnectionImageError = ApproveInfrastructureConnectionImageErrors[keyof ApproveInfrastructureConnectionImageErrors];
+
+export type ApproveInfrastructureConnectionImageResponses = {
+    /**
+     * The approved image
+     */
+    200: ApprovedImage;
+};
+
+export type ApproveInfrastructureConnectionImageResponse = ApproveInfrastructureConnectionImageResponses[keyof ApproveInfrastructureConnectionImageResponses];
+
+export type RetireInfrastructureConnectionApprovedImageData = {
+    body?: never;
+    path: {
+        connectionId: string;
+        imageId: string;
+    };
+    query?: never;
+    url: '/infrastructure-connections/{connectionId}/approved-images/{imageId}';
+};
+
+export type RetireInfrastructureConnectionApprovedImageErrors = {
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type RetireInfrastructureConnectionApprovedImageError = RetireInfrastructureConnectionApprovedImageErrors[keyof RetireInfrastructureConnectionApprovedImageErrors];
+
+export type RetireInfrastructureConnectionApprovedImageResponses = {
+    /**
+     * Retired
+     */
+    204: void;
+};
+
+export type RetireInfrastructureConnectionApprovedImageResponse = RetireInfrastructureConnectionApprovedImageResponses[keyof RetireInfrastructureConnectionApprovedImageResponses];
 
 export type UpdateInfrastructureConnectionNomadLaunchDefaultsData = {
     body: InfrastructureConnectionNomadLaunchDefaults;

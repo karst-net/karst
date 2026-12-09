@@ -261,14 +261,14 @@ func TestProvisionStepPassesTheAllocationsRunningImageThrough(t *testing.T) {
 	driver := &fakeDriver{instance: infraprovision.Instance{ID: "i-1", TLSServerName: "alloc-x-abc.aws.karst.internal"}}
 	de := newDriveEnv(t, driver, nil)
 	draft := de.draft()
-	draft.Image = "v1.2.3"
+	draft.Image = "v2"
 	created, err := de.store.Create(de.ctx.alloc, draft)
 	require.NoError(t, err)
-	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v1.2.3", created.RunningImage, "Create must have already seeded RunningImage from the requested Image, expanded to a pullable reference")
+	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v2", created.RunningImage, "Create must have already seeded RunningImage from the requested Image, expanded to a pullable reference")
 
 	require.NoError(t, provisionStep(de.ctx, de.store, de.deps, *created))
 
-	require.Equal(t, []string{"ghcr.io/karst-net/karst-estavelle:v1.2.3"}, driver.createImages)
+	require.Equal(t, []string{"ghcr.io/karst-net/karst-estavelle:v2"}, driver.createImages)
 }
 
 func TestProvisionStepFailsWhenControlAPIBaseMissing(t *testing.T) {

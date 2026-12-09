@@ -49,7 +49,7 @@ func estavelleAllocationFixture(t *testing.T) estavelleAllocationEnv {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&infraconnections.Account{}, &infraconnections.Placement{}, &types.Group{}, &karstpolicy.Version{}))
+	require.NoError(t, db.AutoMigrate(&infraconnections.Account{}, &infraconnections.Placement{}, &infraconnections.ApprovedImage{}, &types.Group{}, &karstpolicy.Version{}))
 	require.NoError(t, db.Exec("CREATE TABLE peers (key TEXT PRIMARY KEY, account_id TEXT)").Error)
 	connection := infraconnections.Account{ID: "conn-1", AccountID: "a", Type: infraconnections.TypeAWS, Mode: infraconnections.ModeReadWrite, Label: "aws"}
 	require.NoError(t, db.Create(&connection).Error)
@@ -73,6 +73,9 @@ func estavelleAllocationFixture(t *testing.T) estavelleAllocationEnv {
 	// rejects that unless it is already in the Authorized Locations registry.
 	// Coordinates match cloudcatalog's own entry for it exactly.
 	require.NoError(t, db.Create(&locationreg.StoredLocation{AccountID: "a", ID: "loc-1", Lat: 45.8696, Lon: -119.6880, Label: "US West (Oregon)"}).Error)
+	// Every replace request below uses "v2" -- issue #561/ADR-0077's
+	// CheckApprovedImage rejects anything else on conn-1.
+	require.NoError(t, db.Create(&infraconnections.ApprovedImage{ID: "img-1", AccountID: "a", ConnectionID: "conn-1", Image: "ghcr.io/karst-net/karst-estavelle:v2"}).Error)
 	return estavelleAllocationEnv{db: db, alloc: alloc, registry: registry, grants: grants, nodes: nodes, connection: connection.ID, group: group.ID}
 }
 
