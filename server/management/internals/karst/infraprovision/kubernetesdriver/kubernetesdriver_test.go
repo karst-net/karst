@@ -5,9 +5,11 @@ package kubernetesdriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,6 +25,9 @@ type fakePods struct {
 	pods        map[string]*corev1.Pod
 	createErr   error
 	createCalls int
+	// terminating pods are marked deleted by Delete but stay, as a pod
+	// does through its grace period, until a test removes them.
+	terminating map[string]bool
 }
 
 func newFakePods() *fakePods { return &fakePods{pods: map[string]*corev1.Pod{}} }
@@ -52,11 +57,107 @@ func (f *fakePods) Get(_ context.Context, name string, _ metav1.GetOptions) (*co
 }
 
 func (f *fakePods) Delete(_ context.Context, name string, _ metav1.DeleteOptions) error {
-	if _, ok := f.pods[name]; !ok {
+	pod, ok := f.pods[name]
+	if !ok {
 		return notFound(name)
+	}
+	if f.terminating[name] {
+		now := metav1.Now()
+		pod.DeletionTimestamp = &now
+		return nil
 	}
 	delete(f.pods, name)
 	return nil
+}
+
+// fakeStatefulSets stands in for statefulSetsAPI. Deleting a StatefulSet
+// deletes its pod, as the garbage collector would.
+type fakeStatefulSets struct {
+	sets                     map[string]*appsv1.StatefulSet
+	pods                     *fakePods
+	createCalls, updateCalls int
+}
+
+func (f *fakeStatefulSets) Create(_ context.Context, set *appsv1.StatefulSet, _ metav1.CreateOptions) (*appsv1.StatefulSet, error) {
+	f.createCalls++
+	if _, exists := f.sets[set.Name]; exists {
+		return nil, k8serrors.NewAlreadyExists(schema.GroupResource{Group: "apps", Resource: "statefulsets"}, set.Name)
+	}
+	f.sets[set.Name] = set.DeepCopy()
+	return set, nil
+}
+
+func (f *fakeStatefulSets) Get(_ context.Context, name string, _ metav1.GetOptions) (*appsv1.StatefulSet, error) {
+	set, ok := f.sets[name]
+	if !ok {
+		return nil, k8serrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "statefulsets"}, name)
+	}
+	return set.DeepCopy(), nil
+}
+
+func (f *fakeStatefulSets) Update(_ context.Context, set *appsv1.StatefulSet, _ metav1.UpdateOptions) (*appsv1.StatefulSet, error) {
+	f.updateCalls++
+	f.sets[set.Name] = set.DeepCopy()
+	return set, nil
+}
+
+func (f *fakeStatefulSets) Delete(ctx context.Context, name string, _ metav1.DeleteOptions) error {
+	if _, ok := f.sets[name]; !ok {
+		return k8serrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "statefulsets"}, name)
+	}
+	delete(f.sets, name)
+	_ = f.pods.Delete(ctx, avenPodName(name), metav1.DeleteOptions{})
+	return nil
+}
+
+type fakeClaims struct {
+	claims map[string]bool
+}
+
+func (f *fakeClaims) Get(_ context.Context, name string, _ metav1.GetOptions) (*corev1.PersistentVolumeClaim, error) {
+	if !f.claims[name] {
+		return nil, k8serrors.NewNotFound(schema.GroupResource{Resource: "persistentvolumeclaims"}, name)
+	}
+	return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}}, nil
+}
+
+func (f *fakeClaims) Delete(_ context.Context, name string, _ metav1.DeleteOptions) error {
+	if !f.claims[name] {
+		return k8serrors.NewNotFound(schema.GroupResource{Resource: "persistentvolumeclaims"}, name)
+	}
+	delete(f.claims, name)
+	return nil
+}
+
+// avenCluster is a fake namespace for aven tests.
+type avenCluster struct {
+	pods   *fakePods
+	sets   *fakeStatefulSets
+	claims *fakeClaims
+}
+
+func newAvenCluster() *avenCluster {
+	pods := &fakePods{pods: map[string]*corev1.Pod{}, terminating: map[string]bool{}}
+	return &avenCluster{
+		pods:   pods,
+		sets:   &fakeStatefulSets{sets: map[string]*appsv1.StatefulSet{}, pods: pods},
+		claims: &fakeClaims{claims: map[string]bool{}},
+	}
+}
+
+func (c *avenCluster) driver(defaults LaunchDefaults) *Driver {
+	return &Driver{pods: c.pods, statefulSets: c.sets, claims: c.claims, defaults: defaults}
+}
+
+// runController does what the StatefulSet controller would: run the set's
+// pod from its current template, and create its state claim.
+func (c *avenCluster) runController(name string) {
+	set := c.sets.sets[name]
+	c.pods.pods[avenPodName(name)] = &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: avenPodName(name), Labels: set.Spec.Template.Labels},
+		Spec:       *set.Spec.Template.Spec.DeepCopy(),
+	}
+	c.claims.claims[avenClaimName(name)] = true
 }
 
 func testDriver(pods podsAPI) *Driver {
@@ -203,34 +304,47 @@ func TestCreateRejectsAnUnparseableResourceQuantity(t *testing.T) {
 	}
 }
 
-func TestCreateAven_LaunchesAForwardingCapableKarstdPod(t *testing.T) {
-	pods := newFakePods()
-	d := &Driver{pods: pods, defaults: LaunchDefaults{Image: "ghcr.io/karst-net/karst-estavelle:v1", CPU: "250m", Memory: "256Mi"}}
+func avenRequest(invitation string) infraprovision.CreateRequest {
+	return infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: invitation, Image: "ghcr.io/karst-net/karstd:v2"}
+}
 
-	instance, err := d.Create(context.Background(), "alloc1", infraprovision.CreateRequest{
-		Workload:   infraprovision.WorkloadAven,
-		Invitation: "karst-invite-v1:secret",
-		Image:      "ghcr.io/karst-net/karstd:v2",
-	})
+func TestCreateAven_LaunchesAForwardingCapableKarstdStatefulSet(t *testing.T) {
+	cluster := newAvenCluster()
+	d := cluster.driver(LaunchDefaults{Image: "ghcr.io/karst-net/karst-estavelle:v1", CPU: "250m", Memory: "256Mi"})
+
+	instance, err := d.Create(context.Background(), "alloc1", avenRequest("karst-invite-v1:secret"))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	if instance.ID != "karst-aven-alloc1" {
-		t.Fatalf("instance id = %q, want the aven pod name", instance.ID)
+		t.Fatalf("instance id = %q, want the aven StatefulSet name", instance.ID)
 	}
-	pod := pods.pods["karst-aven-alloc1"]
-	if pod == nil {
-		t.Fatal("no aven pod created")
+	set := cluster.sets.sets["karst-aven-alloc1"]
+	if set == nil {
+		t.Fatal("no aven StatefulSet created")
 	}
-	main := pod.Spec.Containers[0]
+	if set.Spec.Replicas == nil || *set.Spec.Replicas != 1 {
+		t.Fatalf("replicas = %v, want 1", set.Spec.Replicas)
+	}
+	for k, v := range set.Spec.Selector.MatchLabels {
+		if set.Spec.Template.Labels[k] != v {
+			t.Fatalf("selector %s=%s does not match the pod template's labels %v", k, v, set.Spec.Template.Labels)
+		}
+	}
+	spec := set.Spec.Template.Spec
+	if spec.RestartPolicy != "" && spec.RestartPolicy != corev1.RestartPolicyAlways {
+		t.Fatalf("restart policy = %q; a StatefulSet only accepts Always", spec.RestartPolicy)
+	}
+	main := spec.Containers[0]
 	if main.Image != "ghcr.io/karst-net/karstd:v2" {
 		t.Fatalf("image = %q, want the allocation's karstd image, not the estavelle launch default", main.Image)
 	}
 	if len(main.Env) != 2 || main.Env[0].Name != "KARST_INVITATION" || main.Env[0].Value != "karst-invite-v1:secret" || main.Env[1].Name != "KARST_STATE_DIR" {
 		t.Fatalf("env = %+v, want KARST_INVITATION and KARST_STATE_DIR", main.Env)
 	}
-	// Enrollment refuses a group/world-writable directory, and an emptyDir
-	// is 0777: karstd must create its own directory beneath the mount.
+	// Enrollment refuses a group/world-writable directory, and a fresh
+	// volume's root may be one: karstd must create its own directory
+	// beneath the mount.
 	if main.Env[1].Value == avenVolumePath || len(main.Args) != 2 || main.Args[1] != main.Env[1].Value+"/karstd.toml" {
 		t.Fatalf("state dir %q, args %v: config and state must sit in a subdirectory of the volume", main.Env[1].Value, main.Args)
 	}
@@ -240,20 +354,49 @@ func TestCreateAven_LaunchesAForwardingCapableKarstdPod(t *testing.T) {
 	if main.SecurityContext.Privileged != nil && *main.SecurityContext.Privileged {
 		t.Fatal("the long-running karstd container must not be privileged")
 	}
-	if len(pod.Spec.InitContainers) != 1 {
-		t.Fatalf("want one init container enabling forwarding, got %d", len(pod.Spec.InitContainers))
+	if len(spec.InitContainers) != 1 {
+		t.Fatalf("want one init container enabling forwarding, got %d", len(spec.InitContainers))
 	}
 	var tun bool
-	for _, v := range pod.Spec.Volumes {
+	for _, v := range spec.Volumes {
 		if v.HostPath != nil && v.HostPath.Path == "/dev/net/tun" {
 			tun = true
+		}
+		if v.Name == avenStateVolume {
+			t.Fatal("the state volume must come from the claim template, not a pod volume that dies with the pod")
 		}
 	}
 	if !tun {
 		t.Fatal("aven pod has no /dev/net/tun")
 	}
-	if _, estavelle := pods.pods["karst-estavelle-alloc1"]; estavelle {
-		t.Fatal("an aven must never be launched under the estavelle pod name")
+	var mounted bool
+	for _, m := range main.VolumeMounts {
+		mounted = mounted || (m.Name == avenStateVolume && m.MountPath == avenVolumePath)
+	}
+	if len(set.Spec.VolumeClaimTemplates) != 1 || set.Spec.VolumeClaimTemplates[0].Name != avenStateVolume || !mounted {
+		t.Fatalf("claim templates %+v, mounts %+v: want the state claim mounted at %s", set.Spec.VolumeClaimTemplates, main.VolumeMounts, avenVolumePath)
+	}
+	if sc := set.Spec.VolumeClaimTemplates[0].Spec.StorageClassName; sc != nil {
+		t.Fatalf("storage class = %q, want the cluster default when none is configured", *sc)
+	}
+	if len(cluster.pods.pods) != 0 {
+		t.Fatal("an aven must not be launched as a bare pod")
+	}
+
+	if _, err := d.Create(context.Background(), "alloc1", avenRequest("karst-invite-v1:secret")); err != nil || cluster.sets.createCalls != 1 {
+		t.Fatalf("retry: %v after %d creates; want the existing StatefulSet found", err, cluster.sets.createCalls)
+	}
+}
+
+func TestCreateAven_UsesTheConfiguredStorageClass(t *testing.T) {
+	cluster := newAvenCluster()
+	d := cluster.driver(LaunchDefaults{StorageClass: "fast-ssd"})
+	if _, err := d.Create(context.Background(), "alloc1", avenRequest("karst-invite-v1:x")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	sc := cluster.sets.sets["karst-aven-alloc1"].Spec.VolumeClaimTemplates[0].Spec.StorageClassName
+	if sc == nil || *sc != "fast-ssd" {
+		t.Fatalf("storage class = %v, want fast-ssd", sc)
 	}
 }
 
@@ -262,45 +405,126 @@ func TestCreateAven_RefusesWithoutImageOrInvitation(t *testing.T) {
 		{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:x"},
 		{Workload: infraprovision.WorkloadAven, Image: "ghcr.io/karst-net/karstd:v2"},
 	} {
-		pods := newFakePods()
-		d := &Driver{pods: pods}
-		if _, err := d.Create(context.Background(), "alloc1", req); err == nil {
+		cluster := newAvenCluster()
+		if _, err := cluster.driver(LaunchDefaults{}).Create(context.Background(), "alloc1", req); err == nil {
 			t.Fatalf("Create(%+v) succeeded, want refusal", req)
 		}
-		if pods.createCalls != 0 {
+		if cluster.sets.createCalls != 0 || cluster.pods.createCalls != 0 {
 			t.Fatal("nothing may be created for an incomplete aven request")
 		}
 	}
 }
 
-// ADR-0073: Rekey recreates the aven's pod, under the same name, with the
-// new invitation; a pod already carrying it is kept, and a pod that is
-// gone is brought back.
-func TestRekey_RecreatesThePodWithTheNewInvitation(t *testing.T) {
-	pods := newFakePods()
-	d := &Driver{pods: pods, defaults: LaunchDefaults{CPU: "250m", Memory: "256Mi"}}
+// An aven launched as a bare pod, before StatefulSets, is found rather
+// than launched a second time.
+func TestCreateAven_FindsAnOlderBarePod(t *testing.T) {
+	cluster := newAvenCluster()
+	cluster.pods.pods["karst-aven-alloc1"] = &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "karst-aven-alloc1"}}
+	instance, err := cluster.driver(LaunchDefaults{}).Create(context.Background(), "alloc1", avenRequest("karst-invite-v1:x"))
+	if err != nil || instance.ID != "karst-aven-alloc1" || cluster.sets.createCalls != 0 {
+		t.Fatalf("got %+v, %v after %d StatefulSet creates; want the bare pod", instance, err, cluster.sets.createCalls)
+	}
+}
+
+// ADR-0073: Rekey puts the new invitation in the StatefulSet's template and
+// replaces the pod still running the old one, keeping the state volume.
+func TestRekey_UpdatesTheTemplateAndReplacesTheOldPod(t *testing.T) {
+	cluster := newAvenCluster()
+	d := cluster.driver(LaunchDefaults{CPU: "250m", Memory: "256Mi"})
 	ctx := context.Background()
-	inst, err := d.Create(ctx, "alloc-1", infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:old", Image: "ghcr.io/karst-net/karstd:v2"})
+	inst, err := d.Create(ctx, "alloc-1", avenRequest("karst-invite-v1:old"))
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	req := infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:new", Image: "ghcr.io/karst-net/karstd:v2"}
+	cluster.runController(inst.ID)
+	req := avenRequest("karst-invite-v1:new")
 
 	got, err := d.Rekey(ctx, inst.ID, "alloc-1", req)
 	if err != nil || got.ID != inst.ID {
-		t.Fatalf("rekey = %+v, %v; want the same pod name", got, err)
+		t.Fatalf("rekey = %+v, %v; want the same StatefulSet", got, err)
 	}
-	if v := podInvitation(pods.pods[inst.ID]); v != "karst-invite-v1:new" {
-		t.Fatalf("pod invitation = %q", v)
+	if v := invitationIn(cluster.sets.sets[inst.ID].Spec.Template.Spec); v != "karst-invite-v1:new" {
+		t.Fatalf("template invitation = %q", v)
 	}
-	if _, err := d.Rekey(ctx, inst.ID, "alloc-1", req); err != nil || pods.createCalls != 2 {
-		t.Fatalf("retry: %v after %d creates; want the replacement kept", err, pods.createCalls)
+	if _, ok := cluster.pods.pods[avenPodName(inst.ID)]; ok {
+		t.Fatal("the pod running the old invitation was not replaced")
 	}
-	delete(pods.pods, inst.ID)
-	if _, err := d.Rekey(ctx, inst.ID, "alloc-1", req); err != nil || pods.pods[inst.ID] == nil {
-		t.Fatalf("a removed pod was not brought back: %v", err)
+	if !cluster.claims.claims[avenClaimName(inst.ID)] {
+		t.Fatal("re-keying must keep the state volume")
+	}
+
+	cluster.runController(inst.ID)
+	if _, err := d.Rekey(ctx, inst.ID, "alloc-1", req); err != nil || cluster.sets.updateCalls != 1 {
+		t.Fatalf("retry: %v after %d updates; want nothing changed", err, cluster.sets.updateCalls)
+	}
+	if _, ok := cluster.pods.pods[avenPodName(inst.ID)]; !ok {
+		t.Fatal("a retry deleted the pod already running the new invitation")
 	}
 	if _, err := d.Rekey(ctx, "karst-estavelle-alloc-1", "alloc-1", req); err == nil {
 		t.Fatal("an estavelle pod was re-keyed")
+	}
+}
+
+// Re-keying an aven that is an older version's bare pod moves it to a
+// StatefulSet; one whose StatefulSet is gone gets a new one.
+func TestRekey_ReplacesABarePodWithAStatefulSet(t *testing.T) {
+	cluster := newAvenCluster()
+	cluster.pods.pods["karst-aven-alloc1"] = &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "karst-aven-alloc1"}}
+	d := cluster.driver(LaunchDefaults{})
+	got, err := d.Rekey(context.Background(), "karst-aven-alloc1", "alloc1", avenRequest("karst-invite-v1:new"))
+	if err != nil || got.ID != "karst-aven-alloc1" {
+		t.Fatalf("rekey = %+v, %v", got, err)
+	}
+	if _, ok := cluster.pods.pods["karst-aven-alloc1"]; ok {
+		t.Fatal("the bare pod was kept")
+	}
+	if set := cluster.sets.sets["karst-aven-alloc1"]; set == nil || invitationIn(set.Spec.Template.Spec) != "karst-invite-v1:new" {
+		t.Fatal("no StatefulSet with the new invitation")
+	}
+}
+
+// Teardown deletes the StatefulSet, its pod and its state claim, and
+// reports ErrStillDeleting while the pod is still terminating.
+func TestDestroyAven_WaitsOutATerminatingPod(t *testing.T) {
+	cluster := newAvenCluster()
+	d := cluster.driver(LaunchDefaults{})
+	ctx := context.Background()
+	inst, err := d.Create(ctx, "alloc1", avenRequest("karst-invite-v1:x"))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	cluster.runController(inst.ID)
+	cluster.pods.terminating[avenPodName(inst.ID)] = true
+
+	if _, err := d.Destroy(ctx, inst.ID); !errors.Is(err, infraprovision.ErrStillDeleting) {
+		t.Fatalf("destroy = %v, want ErrStillDeleting while the pod terminates", err)
+	}
+	if _, ok := cluster.sets.sets[inst.ID]; ok {
+		t.Fatal("StatefulSet not deleted")
+	}
+	if cluster.claims.claims[avenClaimName(inst.ID)] {
+		t.Fatal("state claim not deleted")
+	}
+	delete(cluster.pods.pods, avenPodName(inst.ID))
+	if name, err := d.Destroy(ctx, inst.ID); err != nil || name != "" {
+		t.Fatalf("destroy = %q, %v; want done, with no TLS server name", name, err)
+	}
+}
+
+func TestDrainAven_DeletesTheStatefulSetAndAnOlderBarePod(t *testing.T) {
+	cluster := newAvenCluster()
+	d := cluster.driver(LaunchDefaults{})
+	ctx := context.Background()
+	inst, err := d.Create(ctx, "alloc1", avenRequest("karst-invite-v1:x"))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	cluster.runController(inst.ID)
+	cluster.pods.pods[inst.ID] = &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: inst.ID}}
+	if err := d.Drain(ctx, inst.ID); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	if len(cluster.sets.sets) != 0 || len(cluster.pods.pods) != 0 {
+		t.Fatalf("left %d StatefulSets and %d pods", len(cluster.sets.sets), len(cluster.pods.pods))
 	}
 }

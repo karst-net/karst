@@ -202,10 +202,36 @@ the API port (4646 by default).
 
 Set the connection's namespace in its launch defaults. The estavelle image
 isn't needed: an aven's image comes from its allocation. Control creates one
-pod per aven, named `karst-aven-<id>`, in the connection's namespace. The pod
-gets `NET_ADMIN`, the host's `/dev/net/tun`, and a privileged init container
-that turns on forwarding inside the pod. The namespace's admission policy must
-allow both.
+StatefulSet per aven, named `karst-aven-<id>`, in the connection's namespace,
+with one pod, `karst-aven-<id>-0`. The pod gets `NET_ADMIN`, the host's
+`/dev/net/tun`, and a privileged init container that turns on forwarding
+inside the pod. The namespace's admission policy must allow both: the
+`baseline` and `restricted` Pod Security levels refuse it.
+
+karstd keeps its enrollment on a 1Gi PersistentVolumeClaim,
+`state-karst-aven-<id>-0`. If the pod is evicted, or its node is drained or
+upgraded, the StatefulSet starts a new pod with the same volume and the aven
+comes back without being re-keyed. The claim uses the cluster's default
+StorageClass unless the launch defaults name one. A cluster with no default
+StorageClass needs one named there; otherwise the claim, and the aven, stay
+`Pending`.
+
+If a node fails outright rather than being drained, Kubernetes doesn't
+replace a StatefulSet's pod until the node is deleted or tainted
+`node.kubernetes.io/out-of-service`. The volume also has to be attachable
+where the new pod is scheduled: most cloud disks are tied to one zone.
+
+The kubeconfig's user needs these permissions in the namespace:
+
+| API group | Resource | Verbs |
+|---|---|---|
+| `""` (core) | `pods` | `get`, `create`, `delete` |
+| `apps` | `statefulsets` | `get`, `create`, `update`, `delete` |
+| `""` (core) | `persistentvolumeclaims` | `get`, `delete` |
+
+Avens launched before the switch to StatefulSets are bare pods named
+`karst-aven-<id>`. Control still tears them down, and re-keying one replaces
+it with a StatefulSet.
 
 ### Azure
 
@@ -257,7 +283,8 @@ firewall rule must admit UDP 51820 to instances tagged `karst-aven`.
 - **A degraded aven is re-keyed** after 10 more minutes (ADR-0073). Control
   deletes its old peer, mints a fresh single-use key, and restarts the
   instance with it: on AWS by updating the invitation secret and forcing a
-  new ECS deployment, on Kubernetes by recreating the pod, on Nomad by
+  new ECS deployment, on Kubernetes by updating the StatefulSet and replacing
+  its pod, on Nomad by
   dispatching a replacement job, on Azure by using Run Command to install
   the new invitation and restart the container, on GCP by writing the new
   invitation to the instance's metadata and resetting it. The allocation shows `rekeying`, then

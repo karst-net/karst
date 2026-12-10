@@ -1202,6 +1202,10 @@ export type InfrastructureConnection = {
     launch_kubernetes_memory?: string;
     launch_kubernetes_service_account?: string;
     /**
+     * StorageClass of an aven's state volume; absent means the cluster's default StorageClass.
+     */
+    launch_kubernetes_storage_class?: string;
+    /**
      * GitHub issue #527. The Azure VM shape estavelle and aven allocations launch with -- meaningful only for a read-write Azure connection, set via PUT .../azure-launch-defaults.
      */
     launch_azure_resource_group?: string;
@@ -1326,7 +1330,7 @@ export type InfrastructureConnectionNomadLaunchDefaults = {
 };
 
 /**
- * ADR-0067. The Kubernetes analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Kubernetes connection; refused otherwise. Unlike Nomad, there is no pre-registered job: this connection's own driver builds the Pod itself from these fields. cpu/memory use Kubernetes's own resource.Quantity syntax (e.g. "250m", "256Mi") and are used as both the container's request and its limit.
+ * ADR-0067. The Kubernetes analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Kubernetes connection; refused otherwise. Unlike Nomad, there is no pre-registered job: this connection's own driver builds the Pod itself from these fields. cpu/memory use Kubernetes's own resource.Quantity syntax (e.g. "250m", "256Mi") and are used as both the container's request and its limit. An aven runs as a one-replica StatefulSet whose karstd state is on a 1Gi PersistentVolumeClaim, so it survives losing its pod; storage_class picks that claim's StorageClass (empty: the cluster's default).
  */
 export type InfrastructureConnectionKubernetesLaunchDefaults = {
     namespace?: string;
@@ -1334,6 +1338,7 @@ export type InfrastructureConnectionKubernetesLaunchDefaults = {
     cpu?: string;
     memory?: string;
     service_account?: string;
+    storage_class?: string;
 };
 
 /**
@@ -1751,6 +1756,10 @@ export type InfrastructureConnectionWritable = {
     launch_kubernetes_cpu?: string;
     launch_kubernetes_memory?: string;
     launch_kubernetes_service_account?: string;
+    /**
+     * StorageClass of an aven's state volume; absent means the cluster's default StorageClass.
+     */
+    launch_kubernetes_storage_class?: string;
     /**
      * GitHub issue #527. The Azure VM shape estavelle and aven allocations launch with -- meaningful only for a read-write Azure connection, set via PUT .../azure-launch-defaults.
      */

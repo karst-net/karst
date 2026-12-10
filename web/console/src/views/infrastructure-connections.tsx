@@ -54,12 +54,13 @@ function blankNomadLaunchDefaultsDraft(connection: InfrastructureConnection): No
  *  connection's own driver builds the Pod itself from these fields, so
  *  they describe the Pod's shape directly (image, plus a single cpu/
  *  memory figure used as both request and limit). */
-type KubernetesLaunchDefaultsDraft = { namespace: string; image: string; cpu: string; memory: string; serviceAccount: string };
+type KubernetesLaunchDefaultsDraft = { namespace: string; image: string; cpu: string; memory: string; serviceAccount: string; storageClass: string };
 function blankKubernetesLaunchDefaultsDraft(connection: InfrastructureConnection): KubernetesLaunchDefaultsDraft {
   return {
     namespace: connection.launch_kubernetes_namespace ?? "", image: connection.launch_kubernetes_image ?? "",
     cpu: connection.launch_kubernetes_cpu ?? "", memory: connection.launch_kubernetes_memory ?? "",
     serviceAccount: connection.launch_kubernetes_service_account ?? "",
+    storageClass: connection.launch_kubernetes_storage_class ?? "",
   };
 }
 
@@ -247,6 +248,7 @@ export function InfrastructureConnections() {
       namespace: kubernetesLaunchDefaultsDraft.namespace.trim(), image: kubernetesLaunchDefaultsDraft.image.trim(),
       cpu: kubernetesLaunchDefaultsDraft.cpu.trim(), memory: kubernetesLaunchDefaultsDraft.memory.trim(),
       service_account: kubernetesLaunchDefaultsDraft.serviceAccount.trim() || undefined,
+      storage_class: kubernetesLaunchDefaultsDraft.storageClass.trim() || undefined,
     };
     if (await run(() => api.updateInfrastructureConnectionKubernetesLaunchDefaults(kubernetesLaunchDefaultsFor.id, defaults), `Launch defaults for ${kubernetesLaunchDefaultsFor.label || kubernetesLaunchDefaultsFor.type} were saved.`)) {
       setKubernetesLaunchDefaultsFor(undefined);
@@ -443,6 +445,8 @@ export function InfrastructureConnections() {
         <label>Memory<input aria-label="Launch Kubernetes memory" placeholder="256Mi" required value={kubernetesLaunchDefaultsDraft.memory} onChange={(event) => setKubernetesLaunchDefaultsDraft((current) => current && { ...current, memory: event.target.value })} /></label>
         <p className="lede">CPU and memory use Kubernetes's own quantity syntax, and are used as both the Pod's request and its limit.</p>
         <label>Service account (optional)<input aria-label="Launch Kubernetes service account" value={kubernetesLaunchDefaultsDraft.serviceAccount} onChange={(event) => setKubernetesLaunchDefaultsDraft((current) => current && { ...current, serviceAccount: event.target.value })} /></label>
+        <label>Aven storage class (optional)<input aria-label="Launch Kubernetes storage class" placeholder="cluster default" value={kubernetesLaunchDefaultsDraft.storageClass} onChange={(event) => setKubernetesLaunchDefaultsDraft((current) => current && { ...current, storageClass: event.target.value })} /></label>
+        <p className="lede">An aven keeps its enrollment on a small persistent volume, so it survives its pod being evicted or rescheduled. Leave this empty to use the cluster's default StorageClass.</p>
         <div className="actions"><button type="button" onClick={() => setKubernetesLaunchDefaultsFor(undefined)}>Cancel</button><button className="primary" type="submit">Save launch defaults</button></div>
       </form>}
     </Dialog>

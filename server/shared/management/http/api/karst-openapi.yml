@@ -2652,6 +2652,7 @@ components:
         launch_kubernetes_cpu: {type: string}
         launch_kubernetes_memory: {type: string}
         launch_kubernetes_service_account: {type: string}
+        launch_kubernetes_storage_class: {type: string, description: 'StorageClass of an aven''s state volume; absent means the cluster''s default StorageClass.'}
         launch_azure_resource_group: {type: string, description: 'GitHub issue #527. The Azure VM shape estavelle and aven allocations launch with -- meaningful only for a read-write Azure connection, set via PUT .../azure-launch-defaults.'}
         launch_azure_location: {type: string, description: The one Azure region this connection launches in; an allocation against it must request this location.}
         launch_azure_vm_size: {type: string}
@@ -2753,12 +2754,17 @@ components:
         builds the Pod itself from these fields. cpu/memory use
         Kubernetes's own resource.Quantity syntax (e.g. "250m", "256Mi")
         and are used as both the container's request and its limit.
+        An aven runs as a one-replica StatefulSet whose karstd state is on
+        a 1Gi PersistentVolumeClaim, so it survives losing its pod;
+        storage_class picks that claim's StorageClass (empty: the
+        cluster's default).
       properties:
         namespace: {type: string}
         image: {type: string}
         cpu: {type: string}
         memory: {type: string}
         service_account: {type: string}
+        storage_class: {type: string}
     InfrastructureConnectionAzureLaunchDefaults:
       type: object
       additionalProperties: false
