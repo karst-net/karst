@@ -318,6 +318,10 @@ type infraConnectionReadWriter interface {
 	// (GitHub issue #527): the VM shape estavelle and aven allocations
 	// against an Azure connection launch with.
 	UpdateAzureLaunchDefaults(ctx context.Context, id string, req infraconnections.UpdateAzureLaunchDefaultsRequest) (*infraconnections.Account, error)
+	// UpdateGCPLaunchDefaults is UpdateLaunchDefaults's GCP analog (GitHub
+	// issue #528): the Compute Engine instance shape estavelle and aven
+	// allocations against a GCP connection launch with.
+	UpdateGCPLaunchDefaults(ctx context.Context, id string, req infraconnections.UpdateGCPLaunchDefaultsRequest) (*infraconnections.Account, error)
 	// ListPlacements, PutPlacement and DeletePlacement manage an AWS
 	// connection's placements (ADR-0072).
 	ListPlacements(ctx context.Context, connectionID string) ([]infraconnections.Placement, error)
@@ -730,6 +734,7 @@ func RegisterEndpoints(nodes nodeReader, peers peerReader, peerWriter peerWriter
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/nomad-launch-defaults", h.infraConnectionUpdateNomadLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/kubernetes-launch-defaults", h.infraConnectionUpdateKubernetesLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/azure-launch-defaults", h.infraConnectionUpdateAzureLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
+	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/gcp-launch-defaults", h.infraConnectionUpdateGCPLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/placements", h.infraConnectionListPlacements).Methods(http.MethodGet, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/placements", h.infraConnectionPutPlacement).Methods(http.MethodPost)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/placements/{location}", h.infraConnectionDeletePlacement).Methods(http.MethodDelete, http.MethodOptions)
@@ -3770,6 +3775,39 @@ func (h *handler) infraConnectionUpdateAzureLaunchDefaults(w http.ResponseWriter
 		return
 	}
 	connection, err := h.infraConnections.UpdateAzureLaunchDefaults(r.Context(), mux.Vars(r)["connectionId"], req)
+	if errors.Is(err, infraconnections.ErrNotFound) {
+		util.WriteError(r.Context(), status.Errorf(status.NotFound, "infrastructure connection not found"), w)
+		return
+	}
+	if err != nil {
+		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "%s", err), w)
+		return
+	}
+	util.WriteJSONObject(r.Context(), w, connection.ToResponse())
+}
+
+// infraConnectionUpdateGCPLaunchDefaults is
+// infraConnectionUpdateLaunchDefaults's GCP analog (GitHub issue #528) --
+// same gate, same shape, a different provider's launch fields.
+func (h *handler) infraConnectionUpdateGCPLaunchDefaults(w http.ResponseWriter, r *http.Request) {
+	if _, err := nbcontext.GetUserAuthFromContext(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
+	if h.infraConnections == nil {
+		util.WriteError(r.Context(), status.Errorf(status.PreconditionFailed, "infrastructure connections are not configured"), w)
+		return
+	}
+	if err := requireInfraConnectionAdminRole(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
+	var req infraconnections.UpdateGCPLaunchDefaultsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		util.WriteErrorResponse("couldn't parse JSON request", http.StatusBadRequest, w)
+		return
+	}
+	connection, err := h.infraConnections.UpdateGCPLaunchDefaults(r.Context(), mux.Vars(r)["connectionId"], req)
 	if errors.Is(err, infraconnections.ErrNotFound) {
 		util.WriteError(r.Context(), status.Errorf(status.NotFound, "infrastructure connection not found"), w)
 		return

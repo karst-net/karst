@@ -14,6 +14,8 @@ import (
 	"github.com/rs/xid"
 	log "github.com/sirupsen/logrus"
 	"gorm.io/gorm"
+
+	"github.com/netbirdio/netbird/management/internals/karst/infraprovision/gcpdriver"
 )
 
 // Placement is one location an AWS connection launches allocations in
@@ -154,8 +156,11 @@ func placementLocations(placements []Placement) string {
 // anything is persisted (ADR-0072). Only AWS connections have placements;
 // every other type passes.
 func CheckPlacement(tx *gorm.DB, connection Account, location string, aven bool) error {
-	if connection.Type == TypeAzure {
+	switch connection.Type {
+	case TypeAzure:
 		return checkAzureLocation(connection, location)
+	case TypeGCP:
+		return checkGCPLocation(connection, location)
 	}
 	if connection.Type != TypeAWS {
 		return nil
@@ -187,6 +192,19 @@ func checkAzureLocation(connection Account, location string) error {
 	}
 	if location != connection.LaunchAzureLocation {
 		return fmt.Errorf("%w: this Azure connection launches in %s, not %s -- pick %s, or change its launch defaults in Settings", ErrInvalid, connection.LaunchAzureLocation, location, connection.LaunchAzureLocation)
+	}
+	return nil
+}
+
+// checkGCPLocation is CheckPlacement for a GCP connection, which launches
+// in exactly one zone -- its launch defaults' (GitHub issue #528) -- so an
+// allocation in any region but that zone's is refused now.
+func checkGCPLocation(connection Account, location string) error {
+	if !connection.gcpLaunchDefaultsComplete() {
+		return fmt.Errorf("%w: this GCP connection's launch defaults need a zone and machine type -- set them in Settings before allocating against it", ErrInvalid)
+	}
+	if region := gcpdriver.RegionOf(connection.LaunchGCPZone); location != region {
+		return fmt.Errorf("%w: this GCP connection launches in %s (zone %s), not %s -- pick %s, or change its launch defaults in Settings", ErrInvalid, region, connection.LaunchGCPZone, location, region)
 	}
 	return nil
 }

@@ -538,12 +538,83 @@ func TestActuationDriverRequiresAKubernetesNamespace(t *testing.T) {
 func TestActuationDriverRejectsAConnectionTypeWithNoDriver(t *testing.T) {
 	s := newTestStore(t, newTestEncryptor(t))
 	ctx := WithAccount(context.Background(), "acct-a")
-	gcp, err := s.Create(ctx, CreateRequest{Type: TypeGCP, Mode: ModeReadWrite, Secret: json.RawMessage(`{"project_id":"p","service_account_key":{}}`)})
+	lxd, err := s.Create(ctx, CreateRequest{Type: TypeLXD, Mode: ModeReadWrite, Secret: json.RawMessage(`{"address":"https://127.0.0.1:1"}`)})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := s.ActuationDriver(ctx, gcp.ID, "us-east-1"); !errors.Is(err, ErrUnsupportedType) {
-		t.Fatalf("got %v, want ErrUnsupportedType for a GCP connection", err)
+	if _, err := s.ActuationDriver(ctx, lxd.ID, "default"); !errors.Is(err, ErrUnsupportedType) {
+		t.Fatalf("got %v, want ErrUnsupportedType for an LXD connection", err)
+	}
+}
+
+func TestGCPLaunchDefaults(t *testing.T) {
+	s := newTestStore(t, newTestEncryptor(t))
+	ctx := WithAccount(context.Background(), "acct-a")
+	secret := json.RawMessage(`{"project_id":"proj","service_account_key":{"type":"service_account","client_email":"karst@proj.iam.gserviceaccount.com","private_key":"unused","token_uri":"https://127.0.0.1:1/token"}}`)
+	ro, err := s.Create(ctx, CreateRequest{Type: TypeGCP, Mode: ModeReadOnly, Secret: secret})
+	if err != nil {
+		t.Fatalf("create read-only: %v", err)
+	}
+	if _, err := s.UpdateGCPLaunchDefaults(ctx, ro.ID, UpdateGCPLaunchDefaultsRequest{Zone: "us-central1-a"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("read-only connection: got %v, want ErrInvalid", err)
+	}
+
+	rw, err := s.Create(ctx, CreateRequest{Type: TypeGCP, Mode: ModeReadWrite, Secret: secret})
+	if err != nil {
+		t.Fatalf("create read-write: %v", err)
+	}
+	if !rw.ToResponse().SupportsAllocation {
+		t.Fatal("a GCP connection should support allocation")
+	}
+	if rw.ToResponse().AvenCapable {
+		t.Fatal("aven_capable with no launch defaults")
+	}
+	if err := CheckPlacement(s.db, *rw, "us-central1", false); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("no launch defaults: got %v, want ErrInvalid", err)
+	}
+
+	for name, req := range map[string]UpdateGCPLaunchDefaultsRequest{
+		"region as zone":   {Zone: "us-central1"},
+		"bad machine type": {MachineType: "e2 small"},
+		"bad image":        {Image: "ubuntu"},
+		"bad network":      {Network: "projects/p/regions/r/subnetworks/s"},
+		"bad subnetwork":   {Subnetwork: "projects/p/global/networks/n"},
+	} {
+		if _, err := s.UpdateGCPLaunchDefaults(ctx, rw.ID, req); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: got %v, want ErrInvalid", name, err)
+		}
+	}
+
+	full, err := s.UpdateGCPLaunchDefaults(ctx, rw.ID, UpdateGCPLaunchDefaultsRequest{
+		Zone: " US-Central1-A ", MachineType: "e2-small", Subnetwork: "karst",
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if full.LaunchGCPZone != "us-central1-a" {
+		t.Fatalf("zone not normalized: %q", full.LaunchGCPZone)
+	}
+	resp := full.ToResponse()
+	if !resp.AvenCapable || resp.LaunchGCPMachineType != "e2-small" || resp.LaunchGCPSubnetwork != "karst" {
+		t.Fatalf("response = %+v", resp)
+	}
+	for _, aven := range []bool{false, true} {
+		if err := CheckPlacement(s.db, *full, "us-central1", aven); err != nil {
+			t.Fatalf("matching region (aven=%v): %v", aven, err)
+		}
+		if err := CheckPlacement(s.db, *full, "europe-west4", aven); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("other region (aven=%v): got %v, want ErrInvalid", aven, err)
+		}
+	}
+	if driver, err := s.ActuationDriver(ctx, rw.ID, "us-central1"); err != nil || driver == nil {
+		t.Fatalf("actuation driver = %v, %v", driver, err)
+	}
+	stored, err := s.get(ctx, rw.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if stored.LaunchGCPZone != "us-central1-a" || stored.LaunchGCPMachineType != "e2-small" {
+		t.Fatalf("launch defaults not persisted: %+v", stored)
 	}
 }
 

@@ -123,11 +123,11 @@ func (t Type) Valid() bool {
 // infraprovision.Driver implementation at all -- a static, credential-
 // free fact, never an API call, so estavellealloc.Store.Create can check it
 // inside its own transaction without violating ADR-0058's "no provider
-// call inside a transaction" rule (ADR-0067). TypeGCP/TypeLXD have no
-// driver yet; see ActuationDriver and ADR-0067's "v1 driver scope" for why.
-// TypeAzure gained one in GitHub issue #527.
+// call inside a transaction" rule (ADR-0067). TypeLXD has no driver yet;
+// see ActuationDriver and ADR-0067's "v1 driver scope" for why. TypeAzure
+// gained one in GitHub issue #527, TypeGCP in #528.
 func (t Type) SupportsActuation() bool {
-	return t == TypeAWS || t == TypeNomad || t == TypeKubernetes || t == TypeAzure
+	return t == TypeAWS || t == TypeNomad || t == TypeKubernetes || t == TypeAzure || t == TypeGCP
 }
 
 // IsLegacy reports whether t is one of the three types the /cloud-accounts
@@ -233,6 +233,13 @@ func accountFromContext(ctx context.Context) (string, error) {
 // LaunchAzureSubnetID with an optional LaunchAzureNetworkSecurityGroupID on
 // its interface and an optional LaunchAzureSSHPublicKey for its karst user.
 // Meaningful only for Type TypeAzure, Mode ModeReadWrite.
+//
+// LaunchGCP* (GitHub issue #528) are the GCP analog: gcpdriver creates one
+// Compute Engine instance per allocation in LaunchGCPZone, of machine type
+// LaunchGCPMachineType, from image LaunchGCPImage (empty:
+// gcpdriver.DefaultImage), on LaunchGCPSubnetwork, or else LaunchGCPNetwork
+// (empty: the project's default network). The project is the secret's.
+// Meaningful only for Type TypeGCP, Mode ModeReadWrite.
 type Account struct {
 	ID                             string `gorm:"primaryKey"`
 	AccountID                      string `gorm:"index"`
@@ -284,6 +291,11 @@ type Account struct {
 	LaunchAzureSubnetID               string      `gorm:"column:launch_azure_subnet_id"`
 	LaunchAzureNetworkSecurityGroupID string      `gorm:"column:launch_azure_network_security_group_id"`
 	LaunchAzureSSHPublicKey           string      `gorm:"column:launch_azure_ssh_public_key"`
+	LaunchGCPZone                     string      `gorm:"column:launch_gcp_zone"`
+	LaunchGCPMachineType              string      `gorm:"column:launch_gcp_machine_type"`
+	LaunchGCPImage                    string      `gorm:"column:launch_gcp_image"`
+	LaunchGCPNetwork                  string      `gorm:"column:launch_gcp_network"`
+	LaunchGCPSubnetwork               string      `gorm:"column:launch_gcp_subnetwork"`
 }
 
 func (Account) TableName() string { return "karst_cloud_accounts" }
@@ -360,6 +372,11 @@ type Response struct {
 	LaunchAzureSubnetID               string     `json:"launch_azure_subnet_id,omitempty"`
 	LaunchAzureNetworkSecurityGroupID string     `json:"launch_azure_network_security_group_id,omitempty"`
 	LaunchAzureSSHPublicKey           string     `json:"launch_azure_ssh_public_key,omitempty"`
+	LaunchGCPZone                     string     `json:"launch_gcp_zone,omitempty"`
+	LaunchGCPMachineType              string     `json:"launch_gcp_machine_type,omitempty"`
+	LaunchGCPImage                    string     `json:"launch_gcp_image,omitempty"`
+	LaunchGCPNetwork                  string     `json:"launch_gcp_network,omitempty"`
+	LaunchGCPSubnetwork               string     `json:"launch_gcp_subnetwork,omitempty"`
 	// SupportsAllocation mirrors Type.SupportsActuation() -- a derived,
 	// read-only convenience so a console caller never has to duplicate
 	// that type-list itself (ADR-0067).
@@ -367,7 +384,7 @@ type Response struct {
 	// AvenCapable reports whether control can launch an aven here: an AWS
 	// connection needs an EC2 placement (Fargate cannot run an aven), a
 	// Nomad connection an aven job ID, a Kubernetes connection a namespace,
-	// an Azure connection complete launch defaults.
+	// an Azure or GCP connection complete launch defaults.
 	AvenCapable bool `json:"aven_capable"`
 	// Placements are the locations an AWS connection launches in (ADR-0072).
 	Placements []PlacementResponse `json:"placements,omitempty"`
@@ -386,6 +403,8 @@ func (a *Account) avenCapable() bool {
 		return a.LaunchKubernetesNamespace != ""
 	case TypeAzure:
 		return a.azureLaunchDefaultsComplete()
+	case TypeGCP:
+		return a.gcpLaunchDefaultsComplete()
 	case TypeAWS:
 	default:
 		return true
@@ -428,10 +447,13 @@ func (a *Account) ToResponse() Response {
 		LaunchAzureVMSize: a.LaunchAzureVMSize, LaunchAzureImage: a.LaunchAzureImage,
 		LaunchAzureSubnetID: a.LaunchAzureSubnetID, LaunchAzureNetworkSecurityGroupID: a.LaunchAzureNetworkSecurityGroupID,
 		LaunchAzureSSHPublicKey: a.LaunchAzureSSHPublicKey,
-		SupportsAllocation:      a.Type.SupportsActuation(),
-		LaunchLocation:          a.LaunchLocation,
-		AvenCapable:             a.avenCapable(),
-		Placements:              placementResponses(a.Placements),
+		LaunchGCPZone:           a.LaunchGCPZone, LaunchGCPMachineType: a.LaunchGCPMachineType,
+		LaunchGCPImage: a.LaunchGCPImage, LaunchGCPNetwork: a.LaunchGCPNetwork,
+		LaunchGCPSubnetwork: a.LaunchGCPSubnetwork,
+		SupportsAllocation:  a.Type.SupportsActuation(),
+		LaunchLocation:      a.LaunchLocation,
+		AvenCapable:         a.avenCapable(),
+		Placements:          placementResponses(a.Placements),
 	}
 }
 

@@ -74,6 +74,16 @@ function blankAzureLaunchDefaultsDraft(connection: InfrastructureConnection): Az
     sshPublicKey: connection.launch_azure_ssh_public_key ?? "",
   };
 }
+/** Draft for the "Launch defaults" dialog's GCP analog (issue #528): the
+ *  Compute Engine instance shape every estavelle or aven launches with. */
+type GCPLaunchDefaultsDraft = { zone: string; machineType: string; image: string; network: string; subnetwork: string };
+function blankGCPLaunchDefaultsDraft(connection: InfrastructureConnection): GCPLaunchDefaultsDraft {
+  return {
+    zone: connection.launch_gcp_zone ?? "", machineType: connection.launch_gcp_machine_type ?? "",
+    image: connection.launch_gcp_image ?? "", network: connection.launch_gcp_network ?? "",
+    subnetwork: connection.launch_gcp_subnetwork ?? "",
+  };
+}
 
 type ConnectionDraft = {
   type: ConnectionType;
@@ -148,6 +158,8 @@ export function InfrastructureConnections() {
   const [kubernetesLaunchDefaultsDraft, setKubernetesLaunchDefaultsDraft] = useState<KubernetesLaunchDefaultsDraft>();
   const [azureLaunchDefaultsFor, setAzureLaunchDefaultsFor] = useState<InfrastructureConnection>();
   const [azureLaunchDefaultsDraft, setAzureLaunchDefaultsDraft] = useState<AzureLaunchDefaultsDraft>();
+  const [gcpLaunchDefaultsFor, setGCPLaunchDefaultsFor] = useState<InfrastructureConnection>();
+  const [gcpLaunchDefaultsDraft, setGCPLaunchDefaultsDraft] = useState<GCPLaunchDefaultsDraft>();
   // Issue #561/ADR-0077: the images/versions an admin has approved this
   // connection to launch -- the server actually validates an allocation's
   // or replacement's `image` against this list, not a free-form string.
@@ -252,6 +264,17 @@ export function InfrastructureConnections() {
       setAzureLaunchDefaultsFor(undefined);
     }
   };
+  const saveGCPLaunchDefaults = async () => {
+    if (!gcpLaunchDefaultsFor || !gcpLaunchDefaultsDraft) return;
+    const draft = gcpLaunchDefaultsDraft;
+    const defaults = {
+      zone: draft.zone.trim(), machine_type: draft.machineType.trim(), image: draft.image.trim() || undefined,
+      network: draft.network.trim() || undefined, subnetwork: draft.subnetwork.trim() || undefined,
+    };
+    if (await run(() => api.updateInfrastructureConnectionGcpLaunchDefaults(gcpLaunchDefaultsFor.id, defaults), `Launch defaults for ${gcpLaunchDefaultsFor.label || gcpLaunchDefaultsFor.type} were saved.`)) {
+      setGCPLaunchDefaultsFor(undefined);
+    }
+  };
 
   return <section>
     <h2>Infrastructure connections</h2>
@@ -278,6 +301,8 @@ export function InfrastructureConnections() {
                 <button onClick={() => { setKubernetesLaunchDefaultsFor(connection); setKubernetesLaunchDefaultsDraft(blankKubernetesLaunchDefaultsDraft(connection)); }}>Launch defaults</button>}
               {connection.type === "azure" && connection.mode === "read_write" &&
                 <button onClick={() => { setAzureLaunchDefaultsFor(connection); setAzureLaunchDefaultsDraft(blankAzureLaunchDefaultsDraft(connection)); }}>Launch defaults</button>}
+              {connection.type === "gcp" && connection.mode === "read_write" &&
+                <button onClick={() => { setGCPLaunchDefaultsFor(connection); setGCPLaunchDefaultsDraft(blankGCPLaunchDefaultsDraft(connection)); }}>Launch defaults</button>}
               {" "}{connection.supports_allocation && connection.mode === "read_write" &&
                 <button onClick={() => { setNewApprovedImage(""); setNewApprovedImageLabel(""); setApprovedImagesFor(connection); }}>Approved images</button>}
               {" "}<button className="danger" onClick={() => removeConnection(connection)}>Remove</button>
@@ -436,6 +461,19 @@ export function InfrastructureConnections() {
         <label>SSH public key (optional)<input aria-label="Launch Azure SSH public key" value={azureLaunchDefaultsDraft.sshPublicKey} onChange={(event) => setAzureLaunchDefaultsDraft((current) => current && { ...current, sshPublicKey: event.target.value })} /></label>
         <p className="lede">Without a key, nobody can log in to the VMs.</p>
         <div className="actions"><button type="button" onClick={() => setAzureLaunchDefaultsFor(undefined)}>Cancel</button><button className="primary" type="submit">Save launch defaults</button></div>
+      </form>}
+    </Dialog>
+    <Dialog open={Boolean(gcpLaunchDefaultsFor)} title="Launch defaults" onClose={() => setGCPLaunchDefaultsFor(undefined)}>
+      <p>The Compute Engine instance each estavelle or aven allocated against {gcpLaunchDefaultsFor?.label || gcpLaunchDefaultsFor?.type} becomes — set once here, not on the allocation itself. Each one gets an ephemeral external IP, no service account, and runs the release's container under Docker.</p>
+      {gcpLaunchDefaultsDraft && <form onSubmit={(event) => { event.preventDefault(); void saveGCPLaunchDefaults(); }}>
+        <label>Zone<input aria-label="Launch GCP zone" placeholder="us-central1-a" required value={gcpLaunchDefaultsDraft.zone} onChange={(event) => setGCPLaunchDefaultsDraft((current) => current && { ...current, zone: event.target.value })} /></label>
+        <p className="lede">Allocations against this connection must pick the zone's region (us-central1 for us-central1-a).</p>
+        <label>Machine type<input aria-label="Launch GCP machine type" placeholder="e2-small" required value={gcpLaunchDefaultsDraft.machineType} onChange={(event) => setGCPLaunchDefaultsDraft((current) => current && { ...current, machineType: event.target.value })} /></label>
+        <label>Network (optional)<input aria-label="Launch GCP network" placeholder="default" value={gcpLaunchDefaultsDraft.network} onChange={(event) => setGCPLaunchDefaultsDraft((current) => current && { ...current, network: event.target.value })} /></label>
+        <label>Subnetwork (optional)<input aria-label="Launch GCP subnetwork" value={gcpLaunchDefaultsDraft.subnetwork} onChange={(event) => setGCPLaunchDefaultsDraft((current) => current && { ...current, subnetwork: event.target.value })} /></label>
+        <p className="lede">A subnetwork is needed on a custom-mode network. Firewall rules must let in TCP and UDP 443 and UDP 3478 to instances tagged karst-estavelle, and UDP 51820 to instances tagged karst-aven.</p>
+        <label>Image (optional)<input aria-label="Launch GCP image" placeholder="projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64" value={gcpLaunchDefaultsDraft.image} onChange={(event) => setGCPLaunchDefaultsDraft((current) => current && { ...current, image: event.target.value })} /></label>
+        <div className="actions"><button type="button" onClick={() => setGCPLaunchDefaultsFor(undefined)}>Cancel</button><button className="primary" type="submit">Save launch defaults</button></div>
       </form>}
     </Dialog>
 
