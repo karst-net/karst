@@ -1,0 +1,117 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "One-time prerequisites for an Azure infrastructure connection's launch defaults (GitHub issue #527): a dedicated virtual network and subnet, with a network security group admitting estavelle and aven traffic. Deploy into an empty resource group used only by Karst. See deploy/azure/README.md.",
+    "license": "SPDX-License-Identifier: MIT OR Apache-2.0"
+  },
+  "parameters": {
+    "namePrefix": {
+      "type": "string",
+      "defaultValue": "karst",
+      "maxLength": 40,
+      "metadata": { "description": "Prefix for the virtual network and network security group names." }
+    },
+    "addressPrefix": {
+      "type": "string",
+      "defaultValue": "10.42.0.0/16",
+      "metadata": { "description": "The virtual network's address space." }
+    },
+    "subnetPrefix": {
+      "type": "string",
+      "defaultValue": "10.42.0.0/24",
+      "metadata": { "description": "The subnet allocations' VMs join; inside addressPrefix." }
+    },
+    "sshSourcePrefix": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": { "description": "Optional CIDR allowed to reach the VMs on TCP 22, for an operator who sets an SSH key in the launch defaults. Empty admits no SSH." }
+    },
+    "allocatorPrincipalId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": { "description": "Optional object ID of the service principal the Azure connection signs in as. When set, it is given Contributor on this resource group, which is what allocating needs. Empty leaves role assignment to you." }
+    }
+  },
+  "variables": {
+    "vnetName": "[concat(parameters('namePrefix'), '-vnet')]",
+    "subnetName": "allocations",
+    "nsgName": "[concat(parameters('namePrefix'), '-allocations-nsg')]",
+    "contributorRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b24988ac-6180-42a0-ab88-20f7382dd24c')]",
+    "baseRules": [
+      {
+        "name": "estavelle-ponor-tcp",
+        "properties": { "priority": 100, "direction": "Inbound", "access": "Allow", "protocol": "Tcp", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "*", "destinationPortRange": "443", "description": "Estavelle Ponor over TCP." }
+      },
+      {
+        "name": "estavelle-quic-udp",
+        "properties": { "priority": 110, "direction": "Inbound", "access": "Allow", "protocol": "Udp", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "*", "destinationPortRange": "443", "description": "Estavelle QUIC." }
+      },
+      {
+        "name": "estavelle-reflector-udp",
+        "properties": { "priority": 120, "direction": "Inbound", "access": "Allow", "protocol": "Udp", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "*", "destinationPortRange": "3478", "description": "Estavelle Resurgence reflector." }
+      },
+      {
+        "name": "aven-wireguard-udp",
+        "properties": { "priority": 130, "direction": "Inbound", "access": "Allow", "protocol": "Udp", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "*", "destinationPortRange": "51820", "description": "Aven (karstd) WireGuard." }
+      }
+    ],
+    "sshRule": [
+      {
+        "name": "operator-ssh",
+        "properties": { "priority": 200, "direction": "Inbound", "access": "Allow", "protocol": "Tcp", "sourceAddressPrefix": "[if(empty(parameters('sshSourcePrefix')), '127.0.0.1/32', parameters('sshSourcePrefix'))]", "sourcePortRange": "*", "destinationAddressPrefix": "*", "destinationPortRange": "22", "description": "Operator SSH, only from sshSourcePrefix." }
+      }
+    ]
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2023-09-01",
+      "name": "[variables('nsgName')]",
+      "location": "[resourceGroup().location]",
+      "tags": { "karst-purpose": "allocation-launch-defaults" },
+      "properties": {
+        "securityRules": "[if(empty(parameters('sshSourcePrefix')), variables('baseRules'), concat(variables('baseRules'), variables('sshRule')))]"
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2023-09-01",
+      "name": "[variables('vnetName')]",
+      "location": "[resourceGroup().location]",
+      "tags": { "karst-purpose": "allocation-launch-defaults" },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]"
+      ],
+      "properties": {
+        "addressSpace": { "addressPrefixes": [ "[parameters('addressPrefix')]" ] },
+        "subnets": [
+          {
+            "name": "[variables('subnetName')]",
+            "properties": {
+              "addressPrefix": "[parameters('subnetPrefix')]",
+              "networkSecurityGroup": { "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]" }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "condition": "[not(empty(parameters('allocatorPrincipalId')))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id, parameters('allocatorPrincipalId'), variables('contributorRoleId'))]",
+      "properties": {
+        "roleDefinitionId": "[variables('contributorRoleId')]",
+        "principalId": "[parameters('allocatorPrincipalId')]",
+        "principalType": "ServicePrincipal"
+      }
+    }
+  ],
+  "outputs": {
+    "resourceGroup": { "type": "string", "value": "[resourceGroup().name]" },
+    "location": { "type": "string", "value": "[resourceGroup().location]" },
+    "subnetId": { "type": "string", "value": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vnetName'), variables('subnetName'))]" },
+    "networkSecurityGroupId": { "type": "string", "value": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]" }
+  }
+}

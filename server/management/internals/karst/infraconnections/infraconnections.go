@@ -123,11 +123,11 @@ func (t Type) Valid() bool {
 // infraprovision.Driver implementation at all -- a static, credential-
 // free fact, never an API call, so estavellealloc.Store.Create can check it
 // inside its own transaction without violating ADR-0058's "no provider
-// call inside a transaction" rule (ADR-0067). TypeAzure/TypeGCP/TypeLXD
-// have no driver yet; see ActuationDriver and ADR-0067's "v1 driver scope"
-// for why.
+// call inside a transaction" rule (ADR-0067). TypeGCP/TypeLXD have no
+// driver yet; see ActuationDriver and ADR-0067's "v1 driver scope" for why.
+// TypeAzure gained one in GitHub issue #527.
 func (t Type) SupportsActuation() bool {
-	return t == TypeAWS || t == TypeNomad || t == TypeKubernetes
+	return t == TypeAWS || t == TypeNomad || t == TypeKubernetes || t == TypeAzure
 }
 
 // IsLegacy reports whether t is one of the three types the /cloud-accounts
@@ -225,6 +225,14 @@ func accountFromContext(ctx context.Context) (string, error) {
 // a single CPU/memory figure used as both request and limit, an optional
 // service account) is launch-defaults data the same way AMI/instance-type
 // is for AWS. Meaningful only for Type TypeKubernetes, Mode ModeReadWrite.
+//
+// LaunchAzure* (GitHub issue #527) are the Azure analog: azuredriver creates
+// one Linux VM per allocation, estavelle or aven, in LaunchAzureResourceGroup
+// and LaunchAzureLocation, of size LaunchAzureVMSize, from image
+// LaunchAzureImage (empty: azuredriver.DefaultImage), joined to
+// LaunchAzureSubnetID with an optional LaunchAzureNetworkSecurityGroupID on
+// its interface and an optional LaunchAzureSSHPublicKey for its karst user.
+// Meaningful only for Type TypeAzure, Mode ModeReadWrite.
 type Account struct {
 	ID                             string `gorm:"primaryKey"`
 	AccountID                      string `gorm:"index"`
@@ -260,15 +268,22 @@ type Account struct {
 	LaunchLocation string `gorm:"column:launch_location"`
 	// Placements are this connection's AWS placements (ADR-0072), filled by
 	// List and get; not a column.
-	Placements                     []Placement `gorm:"-"`
-	LaunchNomadJobID               string      `gorm:"column:launch_nomad_job_id"`
-	LaunchNomadDatacenter          string      `gorm:"column:launch_nomad_datacenter"`
-	LaunchNomadAvenJobID           string      `gorm:"column:launch_nomad_aven_job_id"`
-	LaunchKubernetesNamespace      string      `gorm:"column:launch_kubernetes_namespace"`
-	LaunchKubernetesImage          string      `gorm:"column:launch_kubernetes_image"`
-	LaunchKubernetesCPU            string      `gorm:"column:launch_kubernetes_cpu"`
-	LaunchKubernetesMemory         string      `gorm:"column:launch_kubernetes_memory"`
-	LaunchKubernetesServiceAccount string      `gorm:"column:launch_kubernetes_service_account"`
+	Placements                        []Placement `gorm:"-"`
+	LaunchNomadJobID                  string      `gorm:"column:launch_nomad_job_id"`
+	LaunchNomadDatacenter             string      `gorm:"column:launch_nomad_datacenter"`
+	LaunchNomadAvenJobID              string      `gorm:"column:launch_nomad_aven_job_id"`
+	LaunchKubernetesNamespace         string      `gorm:"column:launch_kubernetes_namespace"`
+	LaunchKubernetesImage             string      `gorm:"column:launch_kubernetes_image"`
+	LaunchKubernetesCPU               string      `gorm:"column:launch_kubernetes_cpu"`
+	LaunchKubernetesMemory            string      `gorm:"column:launch_kubernetes_memory"`
+	LaunchKubernetesServiceAccount    string      `gorm:"column:launch_kubernetes_service_account"`
+	LaunchAzureResourceGroup          string      `gorm:"column:launch_azure_resource_group"`
+	LaunchAzureLocation               string      `gorm:"column:launch_azure_location"`
+	LaunchAzureVMSize                 string      `gorm:"column:launch_azure_vm_size"`
+	LaunchAzureImage                  string      `gorm:"column:launch_azure_image"`
+	LaunchAzureSubnetID               string      `gorm:"column:launch_azure_subnet_id"`
+	LaunchAzureNetworkSecurityGroupID string      `gorm:"column:launch_azure_network_security_group_id"`
+	LaunchAzureSSHPublicKey           string      `gorm:"column:launch_azure_ssh_public_key"`
 }
 
 func (Account) TableName() string { return "karst_cloud_accounts" }
@@ -307,44 +322,52 @@ func (a *Account) ToLegacyResponse() LegacyResponse {
 
 // Response is the generalized /infrastructure-connections wire shape.
 type Response struct {
-	ID                             string     `json:"id"`
-	Type                           Type       `json:"type"`
-	Mode                           Mode       `json:"mode"`
-	Label                          string     `json:"label,omitempty"`
-	CreatedAt                      time.Time  `json:"created_at"`
-	Lat                            *float64   `json:"lat,omitempty"`
-	Lon                            *float64   `json:"lon,omitempty"`
-	LocationLabel                  string     `json:"location_label,omitempty"`
-	Status                         Status     `json:"status,omitempty"`
-	LastValidatedAt                *time.Time `json:"last_validated_at,omitempty"`
-	LastError                      string     `json:"last_error,omitempty"`
-	LaunchRegion                   string     `json:"launch_region,omitempty"`
-	LaunchClusterARN               string     `json:"launch_cluster_arn,omitempty"`
-	LaunchExecutionRoleARN         string     `json:"launch_execution_role_arn,omitempty"`
-	LaunchCPU                      string     `json:"launch_cpu,omitempty"`
-	LaunchMemory                   string     `json:"launch_memory,omitempty"`
-	LaunchLogGroup                 string     `json:"launch_log_group,omitempty"`
-	LaunchSubnetID                 string     `json:"launch_subnet_id,omitempty"`
-	LaunchSecurityGroupIDs         []string   `json:"launch_security_group_ids,omitempty"`
-	LaunchPullCredentialsSecretARN string     `json:"launch_pull_credentials_secret_arn,omitempty"`
-	LaunchComputeType              string     `json:"launch_compute_type,omitempty"`
-	LaunchEc2CapacityProvider      string     `json:"launch_ec2_capacity_provider,omitempty"`
-	LaunchLocation                 string     `json:"launch_location,omitempty"`
-	LaunchNomadJobID               string     `json:"launch_nomad_job_id,omitempty"`
-	LaunchNomadDatacenter          string     `json:"launch_nomad_datacenter,omitempty"`
-	LaunchNomadAvenJobID           string     `json:"launch_nomad_aven_job_id,omitempty"`
-	LaunchKubernetesNamespace      string     `json:"launch_kubernetes_namespace,omitempty"`
-	LaunchKubernetesImage          string     `json:"launch_kubernetes_image,omitempty"`
-	LaunchKubernetesCPU            string     `json:"launch_kubernetes_cpu,omitempty"`
-	LaunchKubernetesMemory         string     `json:"launch_kubernetes_memory,omitempty"`
-	LaunchKubernetesServiceAccount string     `json:"launch_kubernetes_service_account,omitempty"`
+	ID                                string     `json:"id"`
+	Type                              Type       `json:"type"`
+	Mode                              Mode       `json:"mode"`
+	Label                             string     `json:"label,omitempty"`
+	CreatedAt                         time.Time  `json:"created_at"`
+	Lat                               *float64   `json:"lat,omitempty"`
+	Lon                               *float64   `json:"lon,omitempty"`
+	LocationLabel                     string     `json:"location_label,omitempty"`
+	Status                            Status     `json:"status,omitempty"`
+	LastValidatedAt                   *time.Time `json:"last_validated_at,omitempty"`
+	LastError                         string     `json:"last_error,omitempty"`
+	LaunchRegion                      string     `json:"launch_region,omitempty"`
+	LaunchClusterARN                  string     `json:"launch_cluster_arn,omitempty"`
+	LaunchExecutionRoleARN            string     `json:"launch_execution_role_arn,omitempty"`
+	LaunchCPU                         string     `json:"launch_cpu,omitempty"`
+	LaunchMemory                      string     `json:"launch_memory,omitempty"`
+	LaunchLogGroup                    string     `json:"launch_log_group,omitempty"`
+	LaunchSubnetID                    string     `json:"launch_subnet_id,omitempty"`
+	LaunchSecurityGroupIDs            []string   `json:"launch_security_group_ids,omitempty"`
+	LaunchPullCredentialsSecretARN    string     `json:"launch_pull_credentials_secret_arn,omitempty"`
+	LaunchComputeType                 string     `json:"launch_compute_type,omitempty"`
+	LaunchEc2CapacityProvider         string     `json:"launch_ec2_capacity_provider,omitempty"`
+	LaunchLocation                    string     `json:"launch_location,omitempty"`
+	LaunchNomadJobID                  string     `json:"launch_nomad_job_id,omitempty"`
+	LaunchNomadDatacenter             string     `json:"launch_nomad_datacenter,omitempty"`
+	LaunchNomadAvenJobID              string     `json:"launch_nomad_aven_job_id,omitempty"`
+	LaunchKubernetesNamespace         string     `json:"launch_kubernetes_namespace,omitempty"`
+	LaunchKubernetesImage             string     `json:"launch_kubernetes_image,omitempty"`
+	LaunchKubernetesCPU               string     `json:"launch_kubernetes_cpu,omitempty"`
+	LaunchKubernetesMemory            string     `json:"launch_kubernetes_memory,omitempty"`
+	LaunchKubernetesServiceAccount    string     `json:"launch_kubernetes_service_account,omitempty"`
+	LaunchAzureResourceGroup          string     `json:"launch_azure_resource_group,omitempty"`
+	LaunchAzureLocation               string     `json:"launch_azure_location,omitempty"`
+	LaunchAzureVMSize                 string     `json:"launch_azure_vm_size,omitempty"`
+	LaunchAzureImage                  string     `json:"launch_azure_image,omitempty"`
+	LaunchAzureSubnetID               string     `json:"launch_azure_subnet_id,omitempty"`
+	LaunchAzureNetworkSecurityGroupID string     `json:"launch_azure_network_security_group_id,omitempty"`
+	LaunchAzureSSHPublicKey           string     `json:"launch_azure_ssh_public_key,omitempty"`
 	// SupportsAllocation mirrors Type.SupportsActuation() -- a derived,
 	// read-only convenience so a console caller never has to duplicate
 	// that type-list itself (ADR-0067).
 	SupportsAllocation bool `json:"supports_allocation"`
 	// AvenCapable reports whether control can launch an aven here: an AWS
 	// connection needs an EC2 placement (Fargate cannot run an aven), a
-	// Nomad connection an aven job ID, a Kubernetes connection a namespace.
+	// Nomad connection an aven job ID, a Kubernetes connection a namespace,
+	// an Azure connection complete launch defaults.
 	AvenCapable bool `json:"aven_capable"`
 	// Placements are the locations an AWS connection launches in (ADR-0072).
 	Placements []PlacementResponse `json:"placements,omitempty"`
@@ -361,6 +384,8 @@ func (a *Account) avenCapable() bool {
 		return a.LaunchNomadAvenJobID != ""
 	case TypeKubernetes:
 		return a.LaunchKubernetesNamespace != ""
+	case TypeAzure:
+		return a.azureLaunchDefaultsComplete()
 	case TypeAWS:
 	default:
 		return true
@@ -399,10 +424,14 @@ func (a *Account) ToResponse() Response {
 		LaunchKubernetesNamespace: a.LaunchKubernetesNamespace, LaunchKubernetesImage: a.LaunchKubernetesImage,
 		LaunchKubernetesCPU: a.LaunchKubernetesCPU, LaunchKubernetesMemory: a.LaunchKubernetesMemory,
 		LaunchKubernetesServiceAccount: a.LaunchKubernetesServiceAccount,
-		SupportsAllocation:             a.Type.SupportsActuation(),
-		LaunchLocation:                 a.LaunchLocation,
-		AvenCapable:                    a.avenCapable(),
-		Placements:                     placementResponses(a.Placements),
+		LaunchAzureResourceGroup:       a.LaunchAzureResourceGroup, LaunchAzureLocation: a.LaunchAzureLocation,
+		LaunchAzureVMSize: a.LaunchAzureVMSize, LaunchAzureImage: a.LaunchAzureImage,
+		LaunchAzureSubnetID: a.LaunchAzureSubnetID, LaunchAzureNetworkSecurityGroupID: a.LaunchAzureNetworkSecurityGroupID,
+		LaunchAzureSSHPublicKey: a.LaunchAzureSSHPublicKey,
+		SupportsAllocation:      a.Type.SupportsActuation(),
+		LaunchLocation:          a.LaunchLocation,
+		AvenCapable:             a.avenCapable(),
+		Placements:              placementResponses(a.Placements),
 	}
 }
 

@@ -1639,6 +1639,22 @@ paths:
         '200': {description: Updated connection, content: {application/json: {schema: {$ref: '#/components/schemas/InfrastructureConnection'}}}}
         '422': {$ref: '#/components/responses/ValidationError'}
         default: {$ref: '#/components/responses/Error'}
+  /infrastructure-connections/{connectionId}/azure-launch-defaults:
+    parameters: [{name: connectionId, in: path, required: true, schema: {type: string}}]
+    put:
+      operationId: updateInfrastructureConnectionAzureLaunchDefaults
+      tags: [settings]
+      description: >-
+        GitHub issue #527. Requires the admin or owner role. Sets the Azure
+        VM shape (resource group, location, VM size, image, subnet, network
+        security group, SSH key) estavelle and aven allocations against
+        this connection launch with -- refused for any connection that is
+        not currently a read-write Azure connection.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/InfrastructureConnectionAzureLaunchDefaults'}}}}
+      responses:
+        '200': {description: Updated connection, content: {application/json: {schema: {$ref: '#/components/schemas/InfrastructureConnection'}}}}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
   /bedrock:
     get:
       operationId: getBedrock
@@ -2620,8 +2636,15 @@ components:
         launch_kubernetes_cpu: {type: string}
         launch_kubernetes_memory: {type: string}
         launch_kubernetes_service_account: {type: string}
-        supports_allocation: {type: boolean, description: 'True if this connection''s type has a registered relay-allocation driver (ADR-0067) -- aws, nomad and kubernetes today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.'}
-        aven_capable: {type: boolean, description: 'Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set.'}
+        launch_azure_resource_group: {type: string, description: 'GitHub issue #527. The Azure VM shape estavelle and aven allocations launch with -- meaningful only for a read-write Azure connection, set via PUT .../azure-launch-defaults.'}
+        launch_azure_location: {type: string, description: The one Azure region this connection launches in; an allocation against it must request this location.}
+        launch_azure_vm_size: {type: string}
+        launch_azure_image: {type: string}
+        launch_azure_subnet_id: {type: string}
+        launch_azure_network_security_group_id: {type: string}
+        launch_azure_ssh_public_key: {type: string}
+        supports_allocation: {type: boolean, description: 'True if this connection''s type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes and azure today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.'}
+        aven_capable: {type: boolean, description: 'Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set.'}
         placements: {type: array, items: {$ref: '#/components/schemas/InfrastructureConnectionPlacement'}, description: 'ADR-0072. The locations an AWS connection launches in.'}
     InfrastructureConnectionPlacement:
       type: object
@@ -2715,6 +2738,26 @@ components:
         cpu: {type: string}
         memory: {type: string}
         service_account: {type: string}
+    InfrastructureConnectionAzureLaunchDefaults:
+      type: object
+      additionalProperties: false
+      description: >-
+        GitHub issue #527. The Azure analog of
+        InfrastructureConnectionLaunchDefaults -- every field replaces the
+        stored value, including to empty. Only meaningful for a read-write
+        Azure connection; refused otherwise. Each allocation becomes one
+        Linux VM (with its own static Standard public IP and network
+        interface) in resource_group and location, running the release's
+        container image under Docker via cloud-init. resource_group,
+        location, vm_size and subnet_id are required before allocating.
+      properties:
+        resource_group: {type: string}
+        location: {type: string, description: 'Azure region name, e.g. eastus -- the subnet''s own region.'}
+        vm_size: {type: string, description: e.g. Standard_B1s.}
+        image: {type: string, description: 'Marketplace URN (publisher:offer:sku:version) or image resource ID. Empty means Canonical:ubuntu-24_04-lts:server:latest. Must run cloud-init and offer Docker as the docker.io package.'}
+        subnet_id: {type: string, description: Full resource ID of the subnet VMs join.}
+        network_security_group_id: {type: string, description: 'Optional, attached to each VM''s interface. A Standard public IP admits nothing inbound unless a network security group on the interface or subnet allows it: TCP/UDP 443 and UDP 3478 for an estavelle, UDP 51820 for an aven.'}
+        ssh_public_key: {type: string, description: Optional authorized_keys line for each VM's karst user. Empty means a throwaway key, so nobody can log in.}
     # One resource (region/local zone/zone/namespace/datacenter/cluster_member)
     # as discovered live from a connection, enriched with cloudcatalog's
     # static coordinates where available -- lat/lon are absent, not zero,

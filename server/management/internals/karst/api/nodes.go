@@ -314,6 +314,10 @@ type infraConnectionReadWriter interface {
 	// analog (ADR-0067): the Pod shape (image/cpu/memory/service account)
 	// a named relay allocation against a Kubernetes connection actuates.
 	UpdateKubernetesLaunchDefaults(ctx context.Context, id string, req infraconnections.UpdateKubernetesLaunchDefaultsRequest) (*infraconnections.Account, error)
+	// UpdateAzureLaunchDefaults is UpdateLaunchDefaults's Azure analog
+	// (GitHub issue #527): the VM shape estavelle and aven allocations
+	// against an Azure connection launch with.
+	UpdateAzureLaunchDefaults(ctx context.Context, id string, req infraconnections.UpdateAzureLaunchDefaultsRequest) (*infraconnections.Account, error)
 	// ListPlacements, PutPlacement and DeletePlacement manage an AWS
 	// connection's placements (ADR-0072).
 	ListPlacements(ctx context.Context, connectionID string) ([]infraconnections.Placement, error)
@@ -725,6 +729,7 @@ func RegisterEndpoints(nodes nodeReader, peers peerReader, peerWriter peerWriter
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/launch-defaults", h.infraConnectionUpdateLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/nomad-launch-defaults", h.infraConnectionUpdateNomadLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/kubernetes-launch-defaults", h.infraConnectionUpdateKubernetesLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
+	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/azure-launch-defaults", h.infraConnectionUpdateAzureLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/placements", h.infraConnectionListPlacements).Methods(http.MethodGet, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/placements", h.infraConnectionPutPlacement).Methods(http.MethodPost)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/placements/{location}", h.infraConnectionDeletePlacement).Methods(http.MethodDelete, http.MethodOptions)
@@ -3732,6 +3737,39 @@ func (h *handler) infraConnectionUpdateKubernetesLaunchDefaults(w http.ResponseW
 		return
 	}
 	connection, err := h.infraConnections.UpdateKubernetesLaunchDefaults(r.Context(), mux.Vars(r)["connectionId"], req)
+	if errors.Is(err, infraconnections.ErrNotFound) {
+		util.WriteError(r.Context(), status.Errorf(status.NotFound, "infrastructure connection not found"), w)
+		return
+	}
+	if err != nil {
+		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "%s", err), w)
+		return
+	}
+	util.WriteJSONObject(r.Context(), w, connection.ToResponse())
+}
+
+// infraConnectionUpdateAzureLaunchDefaults is
+// infraConnectionUpdateLaunchDefaults's Azure analog (GitHub issue #527) --
+// same gate, same shape, a different provider's launch fields.
+func (h *handler) infraConnectionUpdateAzureLaunchDefaults(w http.ResponseWriter, r *http.Request) {
+	if _, err := nbcontext.GetUserAuthFromContext(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
+	if h.infraConnections == nil {
+		util.WriteError(r.Context(), status.Errorf(status.PreconditionFailed, "infrastructure connections are not configured"), w)
+		return
+	}
+	if err := requireInfraConnectionAdminRole(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
+	var req infraconnections.UpdateAzureLaunchDefaultsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		util.WriteErrorResponse("couldn't parse JSON request", http.StatusBadRequest, w)
+		return
+	}
+	connection, err := h.infraConnections.UpdateAzureLaunchDefaults(r.Context(), mux.Vars(r)["connectionId"], req)
 	if errors.Is(err, infraconnections.ErrNotFound) {
 		util.WriteError(r.Context(), status.Errorf(status.NotFound, "infrastructure connection not found"), w)
 		return

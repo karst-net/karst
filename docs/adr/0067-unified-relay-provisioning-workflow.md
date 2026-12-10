@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # ADR-0067: One provisioning workflow, with the cloud mechanism hidden behind a driver
 
-- **Status:** Accepted and implemented — the `infraprovision.Driver` abstraction (AWS, Nomad; #550), the collapsed console "Add relay" workflow (#551), and the Kubernetes driver added in a follow-up are all shipped
+- **Status:** Accepted and implemented — the `infraprovision.Driver` abstraction (AWS, Nomad; #550), the collapsed console "Add relay" workflow (#551), the Kubernetes driver added in a follow-up, and the Azure driver (#527, estavelles and avens) are all shipped
 - **Date:** 2026-11-07
 - **Deciders:** Project owner
 - **Related:** ADR-0045, ADR-0058, ADR-0059, ADR-0062, ADR-0063, ADR-0065, ADR-0066
@@ -212,6 +212,50 @@ dispatch-a-pre-registered-job shape. A Kubernetes Pod's name is
 caller-chosen, so unlike AWS/Nomad it needs no tag/meta lookup to survive
 a crash between create and record: the driver just recomputes the
 deterministic name (`karst-relay-<allocation ID>`) and `Get`s it.
+
+### Addendum (2026-12-09): the Azure driver (GitHub issue #527)
+
+`infraprovision/azuredriver` is the fourth driver, and the first written
+after avens (ADR-0071), so it launches both workloads. Each allocation
+becomes one Linux VM. Azure Container Instances were rejected for the same
+reason Fargate is for avens: no `NET_ADMIN`, no `/dev/net/tun`.
+
+- **Resources.** A static Standard public IP (`<vm>-ip`), a network
+  interface in the launch defaults' subnet (`<vm>-nic`, IP forwarding on
+  for an aven), and the VM (`karst-estavelle-<id>` or `karst-aven-<id>`),
+  all tagged `karst-pool=<allocation id>`. As in `kubernetesdriver`, the
+  names are deterministic, so `Create`'s crash-safe look-before-create is
+  a `Get` by name. The VM's OS disk and interface are deleted with it;
+  `Destroy` then deletes the public IP, and reports
+  `infraprovision.ErrStillDeleting` if Azure hasn't finished within its
+  bounded wait.
+- **Launch defaults.** Resource group, location, VM size and subnet are
+  required; image (default: an Ubuntu LTS marketplace URN), network
+  security group and SSH public key are optional. An Azure connection
+  launches in exactly one location, so `CheckPlacement` refuses any other
+  location at request time. `ActuationDriver` itself needs only the
+  resource group, so changing the rest never strands a teardown.
+- **Enrollment convention.** The VM's custom data is a cloud-init document
+  that installs Docker (`docker.io`) and runs the allocation's image on the
+  host network under a systemd unit, reading a root-only env file:
+  - *Estavelle:* the three `KARST_*` variables `kubernetesdriver` defined,
+    plus a new, optional `KARST_ADDRESS` (`<public IP>:443`). Azure's
+    instance metadata does not report a Standard public IP, so
+    karst-estavelle cannot learn its address the way it does on EC2; the
+    driver creates the public IP first and passes the address in. The unit
+    never restarts: the enroll token is single-use.
+  - *Aven:* `KARST_INVITATION` and `KARST_STATE_DIR`, with karstd's state on
+    a host directory so it survives restarts, `NET_ADMIN`, the host's
+    `/dev/net/tun`, and forwarding switched on by sysctl. `Rekey`
+    (ADR-0073) uses Run Command to rewrite the env file and launch script
+    and restart the unit; karstd re-enrolls when it sees a new invitation.
+- **Setup.** `deploy/azure/launch-defaults.json` is an ARM template for the
+  one-time prerequisites (network, security group, optional role
+  assignment), the Azure counterpart of AWS's
+  `estavelle-launch-defaults.yaml`. Terraform was considered and rejected
+  for both this and per-allocation actuation: per-allocation state holding
+  enroll secrets, a binary and provider plugins on the control host, and a
+  licence question, all for no less per-provider code.
 
 ### Alternatives rejected
 

@@ -1202,11 +1202,24 @@ export type InfrastructureConnection = {
     launch_kubernetes_memory?: string;
     launch_kubernetes_service_account?: string;
     /**
-     * True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad and kubernetes today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
+     * GitHub issue #527. The Azure VM shape estavelle and aven allocations launch with -- meaningful only for a read-write Azure connection, set via PUT .../azure-launch-defaults.
+     */
+    launch_azure_resource_group?: string;
+    /**
+     * The one Azure region this connection launches in; an allocation against it must request this location.
+     */
+    launch_azure_location?: string;
+    launch_azure_vm_size?: string;
+    launch_azure_image?: string;
+    launch_azure_subnet_id?: string;
+    launch_azure_network_security_group_id?: string;
+    launch_azure_ssh_public_key?: string;
+    /**
+     * True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes and azure today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
      */
     supports_allocation: boolean;
     /**
-     * Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set.
+     * Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set.
      */
     aven_capable?: boolean;
     /**
@@ -1313,6 +1326,37 @@ export type InfrastructureConnectionKubernetesLaunchDefaults = {
     cpu?: string;
     memory?: string;
     service_account?: string;
+};
+
+/**
+ * GitHub issue #527. The Azure analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Azure connection; refused otherwise. Each allocation becomes one Linux VM (with its own static Standard public IP and network interface) in resource_group and location, running the release's container image under Docker via cloud-init. resource_group, location, vm_size and subnet_id are required before allocating.
+ */
+export type InfrastructureConnectionAzureLaunchDefaults = {
+    resource_group?: string;
+    /**
+     * Azure region name, e.g. eastus -- the subnet's own region.
+     */
+    location?: string;
+    /**
+     * e.g. Standard_B1s.
+     */
+    vm_size?: string;
+    /**
+     * Marketplace URN (publisher:offer:sku:version) or image resource ID. Empty means Canonical:ubuntu-24_04-lts:server:latest. Must run cloud-init and offer Docker as the docker.io package.
+     */
+    image?: string;
+    /**
+     * Full resource ID of the subnet VMs join.
+     */
+    subnet_id?: string;
+    /**
+     * Optional, attached to each VM's interface. A Standard public IP admits nothing inbound unless a network security group on the interface or subnet allows it: TCP/UDP 443 and UDP 3478 for an estavelle, UDP 51820 for an aven.
+     */
+    network_security_group_id?: string;
+    /**
+     * Optional authorized_keys line for each VM's karst user. Empty means a throwaway key
+     */
+    ssh_public_key?: string;
 };
 
 export type DiscoveredResource = {
@@ -1674,11 +1718,24 @@ export type InfrastructureConnectionWritable = {
     launch_kubernetes_memory?: string;
     launch_kubernetes_service_account?: string;
     /**
-     * True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad and kubernetes today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
+     * GitHub issue #527. The Azure VM shape estavelle and aven allocations launch with -- meaningful only for a read-write Azure connection, set via PUT .../azure-launch-defaults.
+     */
+    launch_azure_resource_group?: string;
+    /**
+     * The one Azure region this connection launches in; an allocation against it must request this location.
+     */
+    launch_azure_location?: string;
+    launch_azure_vm_size?: string;
+    launch_azure_image?: string;
+    launch_azure_subnet_id?: string;
+    launch_azure_network_security_group_id?: string;
+    launch_azure_ssh_public_key?: string;
+    /**
+     * True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes and azure today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
      */
     supports_allocation: boolean;
     /**
-     * Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set.
+     * Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set.
      */
     aven_capable?: boolean;
     /**
@@ -5492,6 +5549,37 @@ export type UpdateInfrastructureConnectionKubernetesLaunchDefaultsResponses = {
 };
 
 export type UpdateInfrastructureConnectionKubernetesLaunchDefaultsResponse = UpdateInfrastructureConnectionKubernetesLaunchDefaultsResponses[keyof UpdateInfrastructureConnectionKubernetesLaunchDefaultsResponses];
+
+export type UpdateInfrastructureConnectionAzureLaunchDefaultsData = {
+    body: InfrastructureConnectionAzureLaunchDefaults;
+    path: {
+        connectionId: string;
+    };
+    query?: never;
+    url: '/infrastructure-connections/{connectionId}/azure-launch-defaults';
+};
+
+export type UpdateInfrastructureConnectionAzureLaunchDefaultsErrors = {
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type UpdateInfrastructureConnectionAzureLaunchDefaultsError = UpdateInfrastructureConnectionAzureLaunchDefaultsErrors[keyof UpdateInfrastructureConnectionAzureLaunchDefaultsErrors];
+
+export type UpdateInfrastructureConnectionAzureLaunchDefaultsResponses = {
+    /**
+     * Updated connection
+     */
+    200: InfrastructureConnection;
+};
+
+export type UpdateInfrastructureConnectionAzureLaunchDefaultsResponse = UpdateInfrastructureConnectionAzureLaunchDefaultsResponses[keyof UpdateInfrastructureConnectionAzureLaunchDefaultsResponses];
 
 export type GetBedrockData = {
     body?: never;

@@ -154,6 +154,9 @@ func placementLocations(placements []Placement) string {
 // anything is persisted (ADR-0072). Only AWS connections have placements;
 // every other type passes.
 func CheckPlacement(tx *gorm.DB, connection Account, location string, aven bool) error {
+	if connection.Type == TypeAzure {
+		return checkAzureLocation(connection, location)
+	}
 	if connection.Type != TypeAWS {
 		return nil
 	}
@@ -170,6 +173,20 @@ func CheckPlacement(tx *gorm.DB, connection Account, location string, aven bool)
 	}
 	if aven && !placement.AvenCapable() {
 		return fmt.Errorf("%w: an aven needs EC2 capacity, and this connection's placement in %s uses Fargate -- add an ec2 placement there", ErrInvalid, location)
+	}
+	return nil
+}
+
+// checkAzureLocation is CheckPlacement for an Azure connection, which
+// launches in exactly one location -- its launch defaults' (GitHub issue
+// #527) -- so an allocation elsewhere is refused now rather than quietly
+// created in that one.
+func checkAzureLocation(connection Account, location string) error {
+	if !connection.azureLaunchDefaultsComplete() {
+		return fmt.Errorf("%w: this Azure connection's launch defaults need a resource group, location, VM size and subnet -- set them in Settings before allocating against it", ErrInvalid)
+	}
+	if location != connection.LaunchAzureLocation {
+		return fmt.Errorf("%w: this Azure connection launches in %s, not %s -- pick %s, or change its launch defaults in Settings", ErrInvalid, connection.LaunchAzureLocation, location, connection.LaunchAzureLocation)
 	}
 	return nil
 }

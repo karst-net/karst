@@ -199,6 +199,18 @@ gets `NET_ADMIN`, the host's `/dev/net/tun`, and a privileged init container
 that turns on forwarding inside the pod. The namespace's admission policy must
 allow both.
 
+### Azure
+
+Set the connection's launch defaults: resource group, location, VM size and
+subnet ([`deploy/azure`](../../deploy/azure/README.md) has a template that
+creates the network and its security group). The server refuses an aven
+request until all four are set, or for any location but the launch defaults'
+own. Control creates one VM per aven, named `karst-aven-<id>`, with its own
+static public IP and an interface that forwards traffic. Its cloud-init turns
+on forwarding and runs karstd under Docker on the host network with
+`NET_ADMIN` and `/dev/net/tun`, keeping its state in `/var/lib/karst-aven`.
+The subnet's or interface's network security group must admit UDP 51820.
+
 ## After it is ready
 
 - **Exits are offered, not applied.** Each client opts in with
@@ -224,7 +236,8 @@ allow both.
   deletes its old peer, mints a fresh single-use key, and restarts the
   instance with it: on AWS by updating the invitation secret and forcing a
   new ECS deployment, on Kubernetes by recreating the pod, on Nomad by
-  dispatching a replacement job. The allocation shows `rekeying`, then
+  dispatching a replacement job, on Azure by using Run Command to install
+  the new invitation and restart the container. The allocation shows `rekeying`, then
   `ready` once the node enrolls again, usually about 25 minutes after it
   went offline. Its routes and route IDs don't change, so clients keep
   their exit. Its peer ID does change.

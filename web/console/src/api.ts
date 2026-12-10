@@ -3,7 +3,7 @@
 
 import type { EnrollmentMetadata, EnrollmentGrant } from "@karst-net/ui";
 
-import type { AllowedRegion, ApprovedImage, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionPlacement, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
+import type { AllowedRegion, ApprovedImage, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionPlacement, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, InfrastructureConnectionAzureLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
 import { authenticatedFetch } from "./auth";
 
 const base = "/api/karst/v1";
@@ -467,6 +467,11 @@ export const api = {
   // job: this connection's own driver builds the Pod itself.
   updateInfrastructureConnectionKubernetesLaunchDefaults: (id: string, defaults: InfrastructureConnectionKubernetesLaunchDefaults) =>
     request<InfrastructureConnection>(`/infrastructure-connections/${encodeURIComponent(id)}/kubernetes-launch-defaults`, { method: "PUT", body: body(defaults) }),
+  // Issue #527: the Azure analog -- the VM shape (resource group, location,
+  // size, image, subnet, network security group, SSH key) every estavelle
+  // or aven allocated against the connection launches with.
+  updateInfrastructureConnectionAzureLaunchDefaults: (id: string, defaults: InfrastructureConnectionAzureLaunchDefaults) =>
+    request<InfrastructureConnection>(`/infrastructure-connections/${encodeURIComponent(id)}/azure-launch-defaults`, { method: "PUT", body: body(defaults) }),
   // ADR-0045 §6's second addendum: the one mutating call this API makes --
   // opts an AWS Local Zone's group into use. A one-way door on AWS's side
   // (no opt-out API), so the caller must have already confirmed this with

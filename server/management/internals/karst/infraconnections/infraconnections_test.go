@@ -569,3 +569,88 @@ contexts:
     cluster: test-cluster
     user: test-user
 `
+
+// GitHub issue #527: an Azure connection gets launch defaults, a driver once
+// it has a resource group, and offers avens once the defaults are complete.
+func TestAzureLaunchDefaults(t *testing.T) {
+	s := newTestStore(t, newTestEncryptor(t))
+	ctx := WithAccount(context.Background(), "acct-a")
+	secret := json.RawMessage(`{"tenant_id":"t","client_id":"c","client_secret":"s","subscription_id":"00000000-0000-0000-0000-000000000000"}`)
+	ro, err := s.Create(ctx, CreateRequest{Type: TypeAzure, Mode: ModeReadOnly, Secret: secret})
+	if err != nil {
+		t.Fatalf("create read-only: %v", err)
+	}
+	if _, err := s.UpdateAzureLaunchDefaults(ctx, ro.ID, UpdateAzureLaunchDefaultsRequest{ResourceGroup: "karst"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("read-only connection: got %v, want ErrInvalid", err)
+	}
+
+	rw, err := s.Create(ctx, CreateRequest{Type: TypeAzure, Mode: ModeReadWrite, Secret: secret})
+	if err != nil {
+		t.Fatalf("create read-write: %v", err)
+	}
+	if !rw.ToResponse().SupportsAllocation {
+		t.Fatal("an Azure connection should support allocation")
+	}
+	if rw.ToResponse().AvenCapable {
+		t.Fatal("aven_capable with no launch defaults")
+	}
+	if _, err := s.ActuationDriver(ctx, rw.ID, "eastus"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("got %v, want ErrInvalid before a resource group is configured", err)
+	}
+
+	for name, req := range map[string]UpdateAzureLaunchDefaultsRequest{
+		"display-name location": {Location: "East US"},
+		"subnet not an ID":      {SubnetID: "default"},
+		"bad image":             {Image: "ubuntu"},
+		"multi-line ssh key":    {SSHPublicKey: "ssh-rsa AAA\nssh-rsa BBB"},
+	} {
+		if _, err := s.UpdateAzureLaunchDefaults(ctx, rw.ID, req); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: got %v, want ErrInvalid", name, err)
+		}
+	}
+
+	partial, err := s.UpdateAzureLaunchDefaults(ctx, rw.ID, UpdateAzureLaunchDefaultsRequest{ResourceGroup: "karst"})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if driver, err := s.ActuationDriver(ctx, rw.ID, "eastus"); err != nil || driver == nil {
+		t.Fatalf("a resource group alone must be enough to tear down: %v, %v", driver, err)
+	}
+	if partial.ToResponse().AvenCapable {
+		t.Fatal("aven_capable with incomplete launch defaults")
+	}
+	if err := CheckPlacement(s.db, *partial, "eastus", false); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("incomplete launch defaults: got %v, want ErrInvalid", err)
+	}
+
+	full, err := s.UpdateAzureLaunchDefaults(ctx, rw.ID, UpdateAzureLaunchDefaultsRequest{
+		ResourceGroup: " karst ", Location: "EastUS", VMSize: "Standard_B1s",
+		SubnetID: "/subscriptions/s/resourceGroups/karst/providers/Microsoft.Network/virtualNetworks/v/subnets/default",
+		Image:    "Canonical:ubuntu-24_04-lts:server:latest",
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if full.LaunchAzureResourceGroup != "karst" || full.LaunchAzureLocation != "eastus" {
+		t.Fatalf("not normalized: %q %q", full.LaunchAzureResourceGroup, full.LaunchAzureLocation)
+	}
+	resp := full.ToResponse()
+	if !resp.AvenCapable || resp.LaunchAzureVMSize != "Standard_B1s" {
+		t.Fatalf("response = %+v", resp)
+	}
+	for _, aven := range []bool{false, true} {
+		if err := CheckPlacement(s.db, *full, "eastus", aven); err != nil {
+			t.Fatalf("matching location (aven=%v): %v", aven, err)
+		}
+		if err := CheckPlacement(s.db, *full, "westeurope", aven); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("other location (aven=%v): got %v, want ErrInvalid", aven, err)
+		}
+	}
+	stored, err := s.get(ctx, rw.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if stored.LaunchAzureSubnetID != full.LaunchAzureSubnetID {
+		t.Fatalf("subnet not persisted")
+	}
+}

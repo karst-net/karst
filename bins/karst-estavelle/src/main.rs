@@ -48,6 +48,9 @@ roster) -- the same thing an AMI's cloud-init step or a Nomad job template
 would otherwise have provisioned. KARST_CONTROL_API_CA_PEM is optional
 alongside those three: PEM text for an additional trust anchor, for a
 control_api_base not already covered by the OS's own certificate store.
+KARST_ADDRESS is optional too: the `host:port` to register, for a platform
+whose instance metadata cannot report this relay's public address (an Azure
+VM behind a Standard public IP); without it, cloud metadata is asked.
 ";
 
 fn main() -> ExitCode {
@@ -360,6 +363,11 @@ const ENV_TLS_SERVER_NAME: &str = "KARST_TLS_SERVER_NAME";
 /// publicly-issued certificate, e.g. a demo console's own internal CA --
 /// `rustls-native-certs`' OS trust store alone cannot validate that.
 const ENV_CONTROL_API_CA_PEM: &str = "KARST_CONTROL_API_CA_PEM";
+/// Optional `host:port` to register instead of asking cloud metadata -- set
+/// by a driver that already knows the public address it gave the instance
+/// (the Azure driver: Azure's metadata service does not report a Standard
+/// SKU public IP). Not one of the three that must be set together.
+const ENV_ADDRESS: &str = "KARST_ADDRESS";
 
 /// `None` when none of the three env vars are set at all -- an
 /// already-enrolled relay (the EC2/AMI path's `enroll --bundle` already ran
@@ -369,9 +377,8 @@ const ENV_CONTROL_API_CA_PEM: &str = "KARST_CONTROL_API_CA_PEM";
 /// all three are set, since that is almost certainly a missing env var, not
 /// "don't enroll" -- the same "an unknown flag is an error, not something
 /// to skip" posture `config_path` already takes for exactly this reason.
-/// The resulting bundle never carries an address: a container's own address
-/// is exactly the case `enroll_bundle` already resolves via cloud instance
-/// metadata.
+/// The resulting bundle carries an address only when `ENV_ADDRESS` is set;
+/// otherwise `enroll_bundle` resolves it via cloud instance metadata.
 fn env_enroll_bundle() -> Option<Result<EnrollBundle, String>> {
     env_enroll_bundle_from(|key| std::env::var(key).ok())
 }
@@ -393,7 +400,7 @@ fn env_enroll_bundle_from(
         (Some(control_api_base), Some(token), Some(tls_server_name)) => Ok(EnrollBundle {
             control_api_base,
             token,
-            address: None,
+            address: get(ENV_ADDRESS).filter(|address| !address.is_empty()),
             tls_server_name,
         }),
         _ => Err(format!(
@@ -924,6 +931,25 @@ mod tests {
         // A container's own address is exactly what `enroll_bundle` resolves
         // via cloud instance metadata -- never carried in this bundle.
         assert!(bundle.address.is_none());
+    }
+
+    #[test]
+    fn env_enroll_bundle_carries_an_explicit_address() {
+        let bundle = env_enroll_bundle_from(lookup(&[
+            (ENV_CONTROL_API_BASE, "https://control.example.test/api"),
+            (ENV_ENROLL_TOKEN, "tok"),
+            (ENV_TLS_SERVER_NAME, "relay.example.test"),
+            (ENV_ADDRESS, "203.0.113.5:443"),
+        ]))
+        .expect("some")
+        .expect("ok");
+        assert_eq!(bundle.address.as_deref(), Some("203.0.113.5:443"));
+    }
+
+    #[test]
+    fn env_enroll_bundle_ignores_an_address_alone() {
+        // KARST_ADDRESS by itself does not ask for enrollment.
+        assert!(env_enroll_bundle_from(lookup(&[(ENV_ADDRESS, "203.0.113.5:443")])).is_none());
     }
 
     #[test]
