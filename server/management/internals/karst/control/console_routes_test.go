@@ -505,6 +505,13 @@ func consoleMutations() []consoleCase {
 			want: []int{http.StatusNotFound}, template: "/karst/v1/infrastructure-connections/{connectionId}/azure-launch-defaults",
 		},
 		{
+			// GitHub issue #528's GCP analog.
+			name: "update an infrastructure connection's GCP launch defaults", method: http.MethodPut,
+			path: "/karst/v1/infrastructure-connections/unknown-connection-id/gcp-launch-defaults",
+			body: `{"zone":"us-central1-a","machine_type":"e2-small"}`,
+			want: []int{http.StatusNotFound}, template: "/karst/v1/infrastructure-connections/{connectionId}/gcp-launch-defaults",
+		},
+		{
 			// ADR-0072: an AWS connection's placements -- same "unknown-*"
 			// 404 shape; placement rules are covered in infraconnections'
 			// placement_test.go.

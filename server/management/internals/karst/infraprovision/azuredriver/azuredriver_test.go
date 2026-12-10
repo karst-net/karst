@@ -18,6 +18,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/network/armnetwork/v7"
 
 	"github.com/netbirdio/netbird/management/internals/karst/infraprovision"
+	"github.com/netbirdio/netbird/management/internals/karst/infraprovision/vmboot"
 )
 
 // fakeAzure is an in-memory resource group. A VM is created "Creating" and
@@ -41,7 +42,7 @@ func newFake() *fakeAzure {
 		vms:       map[string]*armcompute.VirtualMachine{},
 		ips:       map[string]*armnetwork.PublicIPAddress{},
 		nics:      map[string]*armnetwork.Interface{},
-		scriptOut: "[stdout]\n" + rekeyDone + "\n",
+		scriptOut: "[stdout]\n" + vmboot.RekeyDone + "\n",
 	}
 }
 

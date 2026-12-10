@@ -1655,6 +1655,22 @@ paths:
         '200': {description: Updated connection, content: {application/json: {schema: {$ref: '#/components/schemas/InfrastructureConnection'}}}}
         '422': {$ref: '#/components/responses/ValidationError'}
         default: {$ref: '#/components/responses/Error'}
+  /infrastructure-connections/{connectionId}/gcp-launch-defaults:
+    parameters: [{name: connectionId, in: path, required: true, schema: {type: string}}]
+    put:
+      operationId: updateInfrastructureConnectionGCPLaunchDefaults
+      tags: [settings]
+      description: >-
+        GitHub issue #528. Requires the admin or owner role. Sets the
+        Compute Engine instance shape (zone, machine type, image, network,
+        subnetwork) estavelle and aven allocations against this connection
+        launch with -- refused for any connection that is not currently a
+        read-write GCP connection.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/InfrastructureConnectionGCPLaunchDefaults'}}}}
+      responses:
+        '200': {description: Updated connection, content: {application/json: {schema: {$ref: '#/components/schemas/InfrastructureConnection'}}}}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
   /bedrock:
     get:
       operationId: getBedrock
@@ -2643,8 +2659,13 @@ components:
         launch_azure_subnet_id: {type: string}
         launch_azure_network_security_group_id: {type: string}
         launch_azure_ssh_public_key: {type: string}
-        supports_allocation: {type: boolean, description: 'True if this connection''s type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes and azure today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.'}
-        aven_capable: {type: boolean, description: 'Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set.'}
+        launch_gcp_zone: {type: string, description: 'GitHub issue #528. The Compute Engine instance shape estavelle and aven allocations launch with -- meaningful only for a read-write GCP connection, set via PUT .../gcp-launch-defaults. The zone''s region is the one location an allocation against this connection may request.'}
+        launch_gcp_machine_type: {type: string}
+        launch_gcp_image: {type: string}
+        launch_gcp_network: {type: string}
+        launch_gcp_subnetwork: {type: string}
+        supports_allocation: {type: boolean, description: 'True if this connection''s type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes, azure and gcp today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.'}
+        aven_capable: {type: boolean, description: 'Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set. GCP: false until the zone and machine type are set.'}
         placements: {type: array, items: {$ref: '#/components/schemas/InfrastructureConnectionPlacement'}, description: 'ADR-0072. The locations an AWS connection launches in.'}
     InfrastructureConnectionPlacement:
       type: object
@@ -2758,6 +2779,24 @@ components:
         subnet_id: {type: string, description: Full resource ID of the subnet VMs join.}
         network_security_group_id: {type: string, description: 'Optional, attached to each VM''s interface. A Standard public IP admits nothing inbound unless a network security group on the interface or subnet allows it: TCP/UDP 443 and UDP 3478 for an estavelle, UDP 51820 for an aven.'}
         ssh_public_key: {type: string, description: Optional authorized_keys line for each VM's karst user. Empty means a throwaway key, so nobody can log in.}
+    InfrastructureConnectionGCPLaunchDefaults:
+      type: object
+      additionalProperties: false
+      description: >-
+        GitHub issue #528. The GCP analog of
+        InfrastructureConnectionLaunchDefaults -- every field replaces the
+        stored value, including to empty. Only meaningful for a read-write
+        GCP connection; refused otherwise. Each allocation becomes one
+        Compute Engine instance in zone, with an ephemeral external IP and
+        no service account, running the release's container image under
+        Docker via cloud-init. zone and machine_type are required before
+        allocating.
+      properties:
+        zone: {type: string, description: 'GCE zone, e.g. us-central1-a. Its region (us-central1) is where allocations against this connection must be.'}
+        machine_type: {type: string, description: e.g. e2-small.}
+        image: {type: string, description: 'Boot image or image family path. Empty means projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64. Must run cloud-init from user-data and offer Docker as the docker.io package.'}
+        network: {type: string, description: 'VPC network name or path. Empty means the project''s default network. Ignored when subnetwork is set. Firewall rules must admit TCP/UDP 443 and UDP 3478 to instances tagged karst-estavelle, and UDP 51820 to instances tagged karst-aven.'}
+        subnetwork: {type: string, description: 'Subnetwork name (in the zone''s region) or path; required on a custom-mode network.'}
     # One resource (region/local zone/zone/namespace/datacenter/cluster_member)
     # as discovered live from a connection, enriched with cloudcatalog's
     # static coordinates where available -- lat/lon are absent, not zero,
