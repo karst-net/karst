@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v7"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/network/armnetwork/v7"
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
@@ -141,19 +140,19 @@ func (s *Store) azureActuationDriver(record *Account) (infraprovision.Driver, er
 	if err := json.Unmarshal([]byte(record.Secret), &secret); err != nil {
 		return nil, fmt.Errorf("azure secret: %w", err)
 	}
-	cred, err := azidentity.NewClientSecretCredential(secret.TenantID, secret.ClientID, secret.ClientSecret, nil)
+	cred, opts, err := azureClient(secret)
 	if err != nil {
-		return nil, fmt.Errorf("azure: build credential: %w", err)
+		return nil, err
 	}
-	vms, err := armcompute.NewVirtualMachinesClient(secret.SubscriptionID, cred, nil)
+	vms, err := armcompute.NewVirtualMachinesClient(secret.SubscriptionID, cred, opts)
 	if err != nil {
 		return nil, fmt.Errorf("azure: build compute client: %w", err)
 	}
-	ips, err := armnetwork.NewPublicIPAddressesClient(secret.SubscriptionID, cred, nil)
+	ips, err := armnetwork.NewPublicIPAddressesClient(secret.SubscriptionID, cred, opts)
 	if err != nil {
 		return nil, fmt.Errorf("azure: build network client: %w", err)
 	}
-	nics, err := armnetwork.NewInterfacesClient(secret.SubscriptionID, cred, nil)
+	nics, err := armnetwork.NewInterfacesClient(secret.SubscriptionID, cred, opts)
 	if err != nil {
 		return nil, fmt.Errorf("azure: build network client: %w", err)
 	}

@@ -19,6 +19,13 @@ var azure = []Region{
 	{Provider: "azure", Code: "westus", Name: "West US (California)", Lat: 37.7833, Lon: -122.4167, Kind: KindRegion},
 	{Provider: "azure", Code: "westus2", Name: "West US 2 (Washington)", Lat: 47.2330, Lon: -119.8520, Kind: KindRegion},
 	{Provider: "azure", Code: "westus3", Name: "West US 3 (Arizona)", Lat: 33.4484, Lon: -112.0740, Kind: KindRegion},
+	// Azure Government (the usgovernment cloud): reachable only with an
+	// Azure Government tenant. The DoD regions need a DoD subscription.
+	{Provider: "azure", Code: "usgovvirginia", Name: "US Gov Virginia", Lat: 36.6681, Lon: -78.3889, Kind: KindRegion},
+	{Provider: "azure", Code: "usgovtexas", Name: "US Gov Texas (San Antonio)", Lat: 29.4241, Lon: -98.4936, Kind: KindRegion},
+	{Provider: "azure", Code: "usgovarizona", Name: "US Gov Arizona (Phoenix)", Lat: 33.4484, Lon: -112.0740, Kind: KindRegion},
+	{Provider: "azure", Code: "usdodeast", Name: "US DoD East (Virginia)", Lat: 36.6681, Lon: -78.3889, Kind: KindRegion},
+	{Provider: "azure", Code: "usdodcentral", Name: "US DoD Central (Iowa)", Lat: 41.5908, Lon: -93.6208, Kind: KindRegion},
 	{Provider: "azure", Code: "canadacentral", Name: "Canada Central (Toronto)", Lat: 43.6532, Lon: -79.3832, Kind: KindRegion},
 	{Provider: "azure", Code: "canadaeast", Name: "Canada East (Quebec)", Lat: 46.8139, Lon: -71.2080, Kind: KindRegion},
 	{Provider: "azure", Code: "brazilsouth", Name: "Brazil South (Sao Paulo)", Lat: -23.5505, Lon: -46.6333, Kind: KindRegion},

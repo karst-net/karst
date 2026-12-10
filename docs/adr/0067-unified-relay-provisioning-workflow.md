@@ -257,6 +257,19 @@ reason Fargate is for avens: no `NET_ADMIN`, no `/dev/net/tun`.
   enroll secrets, a binary and provider plugins on the control host, and a
   licence question, all for no less per-provider code.
 
+### Addendum (2026-12-09): government clouds
+
+AWS GovCloud (US) and Azure Government are separate partitions: their
+credentials sign in, and their resources are managed, only at their own
+endpoints. Each connection's secret names its partition or cloud, optional
+and defaulting to the commercial one: `partition` (`aws` or `aws-us-gov`) for
+AWS, `cloud` (`public` or `usgovernment`) for Azure. Discovery starts in that
+partition, and the Azure clients are built for that cloud. The AWS SDK already
+resolves each region's endpoint in its own partition, and the CloudFormation
+templates name ARNs with `${AWS::Partition}`, so actuation needs nothing else.
+The government regions are in `cloudcatalog`. GCP has no separate government
+partition.
+
 ### Alternatives rejected
 
 - **Reuse the Rust `Driver` trait from Go directly.** Rejected: no

@@ -13,6 +13,11 @@ var aws = []Region{
 	{Provider: "aws", Code: "us-east-2", Name: "US East (Ohio)", Lat: 40.4173, Lon: -82.9071, Kind: KindRegion},
 	{Provider: "aws", Code: "us-west-1", Name: "US West (N. California)", Lat: 37.3541, Lon: -121.9552, Kind: KindRegion},
 	{Provider: "aws", Code: "us-west-2", Name: "US West (Oregon)", Lat: 45.8696, Lon: -119.6880, Kind: KindRegion},
+	// AWS GovCloud (US), the aws-us-gov partition: reachable only with a
+	// GovCloud account's credentials. AWS does not name the sites; these
+	// are the states it is usually reported in.
+	{Provider: "aws", Code: "us-gov-west-1", Name: "AWS GovCloud (US-West)", Lat: 45.5000, Lon: -122.0000, Kind: KindRegion},
+	{Provider: "aws", Code: "us-gov-east-1", Name: "AWS GovCloud (US-East)", Lat: 40.0000, Lon: -82.5000, Kind: KindRegion},
 	{Provider: "aws", Code: "ca-central-1", Name: "Canada (Central)", Lat: 45.5017, Lon: -73.5673, Kind: KindRegion},
 	{Provider: "aws", Code: "ca-west-1", Name: "Canada West (Calgary)", Lat: 51.0447, Lon: -114.0719, Kind: KindRegion},
 	{Provider: "aws", Code: "sa-east-1", Name: "South America (Sao Paulo)", Lat: -23.5505, Lon: -46.6333, Kind: KindRegion},

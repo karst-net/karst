@@ -37,10 +37,38 @@ func isCredentialRejection(err error) bool {
 
 // awsSecret is the admin-entered credential shape for Type "aws".
 // SessionToken is optional, for a temporary/STS-issued credential.
+// Partition is optional: "aws" (the default) or "aws-us-gov" for an AWS
+// GovCloud (US) account, whose credentials only authenticate against
+// GovCloud's own endpoints.
 type awsSecret struct {
 	AccessKeyID     string `json:"access_key_id"`
 	SecretAccessKey string `json:"secret_access_key"`
 	SessionToken    string `json:"session_token,omitempty"`
+	Partition       string `json:"partition,omitempty"`
+}
+
+// awsPartitions maps each supported partition to the region its first
+// DescribeRegions call goes to: any region of the partition would do.
+var awsPartitions = map[string]string{
+	"aws":        "us-east-1",
+	"aws-us-gov": "us-gov-west-1",
+}
+
+// awsBootstrapRegionFor is the region discovery starts from for rawSecret's
+// partition.
+func awsBootstrapRegionFor(rawSecret string) (string, error) {
+	var s awsSecret
+	if err := json.Unmarshal([]byte(rawSecret), &s); err != nil {
+		return "", fmt.Errorf("aws secret: %w", err)
+	}
+	if s.Partition == "" {
+		return awsPartitions["aws"], nil
+	}
+	region, ok := awsPartitions[s.Partition]
+	if !ok {
+		return "", fmt.Errorf("aws secret: partition must be \"aws\" or \"aws-us-gov\"")
+	}
+	return region, nil
 }
 
 func validateAWSSecret(raw []byte) error {
@@ -51,14 +79,18 @@ func validateAWSSecret(raw []byte) error {
 	if s.AccessKeyID == "" || s.SecretAccessKey == "" {
 		return fmt.Errorf("aws secret: access_key_id and secret_access_key are required")
 	}
+	if _, err := awsBootstrapRegionFor(string(raw)); err != nil {
+		return err
+	}
 	return nil
 }
 
-// bootstrapRegion is only used to resolve the EC2 endpoint for the first
-// DescribeRegions call -- it does not scope which regions are returned
-// (DescribeRegions with no filter reports every region enabled for the
-// account, by AWS's own default).
-const awsBootstrapRegion = "us-east-1"
+// The bootstrap region (awsPartitions) is only used to resolve the EC2
+// endpoint for the first DescribeRegions call -- it does not scope which
+// regions are returned (DescribeRegions with no filter reports every region
+// enabled for the account, by AWS's own default), only which partition's
+// endpoints are asked. Every later call names its own region, whose
+// endpoint the SDK resolves in that region's partition.
 
 func awsConfig(ctx context.Context, rawSecret, region string) (aws.Config, error) {
 	var s awsSecret
@@ -110,7 +142,11 @@ func launchLocationFromZone(zone string) string {
 }
 
 func discoverAWS(ctx context.Context, rawSecret string, mode Mode) ([]DiscoveredRegion, error) {
-	cfg, err := awsConfig(ctx, rawSecret, awsBootstrapRegion)
+	bootstrap, err := awsBootstrapRegionFor(rawSecret)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := awsConfig(ctx, rawSecret, bootstrap)
 	if err != nil {
 		return nil, fmt.Errorf("aws: configure client: %w", err)
 	}

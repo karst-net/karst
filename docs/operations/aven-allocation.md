@@ -47,6 +47,14 @@ The server refuses an aven request against an AWS connection whose launch
 defaults use Fargate, and the console marks such connections "Fargate: no
 avens".
 
+#### AWS GovCloud (US)
+
+A GovCloud account works the same way. Set the connection's partition to "AWS
+GovCloud (US)" when adding it, since GovCloud credentials only sign in against
+GovCloud's own endpoints. Then deploy the same stacks in `us-gov-west-1` or
+`us-gov-east-1`. The templates name every ARN by partition, so they deploy
+unchanged. GovCloud has no Local Zones.
+
 #### Placements: one connection, many locations
 
 An AWS connection launches allocations in its *placements* (ADR-0072), one

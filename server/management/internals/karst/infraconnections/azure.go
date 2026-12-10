@@ -11,6 +11,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armsubscriptions"
 	"gorm.io/gorm"
@@ -21,11 +24,35 @@ import (
 
 // azureSecret is the admin-entered credential shape for Type "azure" --
 // an app registration (service principal) scoped to one subscription.
+// Cloud is optional: "public" (the default) or "usgovernment" for Azure
+// Government, whose sign-in and management endpoints are its own.
 type azureSecret struct {
 	TenantID       string `json:"tenant_id"`
 	ClientID       string `json:"client_id"`
 	ClientSecret   string `json:"client_secret"`
 	SubscriptionID string `json:"subscription_id"`
+	Cloud          string `json:"cloud,omitempty"`
+}
+
+var azureClouds = map[string]cloud.Configuration{
+	"":             cloud.AzurePublic,
+	"public":       cloud.AzurePublic,
+	"usgovernment": cloud.AzureGovernment,
+}
+
+// azureClient is s's credential and the client options every ARM client
+// built from it takes, both pointed at s's cloud.
+func azureClient(s azureSecret) (azcore.TokenCredential, *arm.ClientOptions, error) {
+	cfg, ok := azureClouds[s.Cloud]
+	if !ok {
+		return nil, nil, fmt.Errorf("azure secret: cloud must be \"public\" or \"usgovernment\"")
+	}
+	cred, err := azidentity.NewClientSecretCredential(s.TenantID, s.ClientID, s.ClientSecret,
+		&azidentity.ClientSecretCredentialOptions{ClientOptions: azcore.ClientOptions{Cloud: cfg}})
+	if err != nil {
+		return nil, nil, fmt.Errorf("azure: build credential: %w", err)
+	}
+	return cred, &arm.ClientOptions{ClientOptions: azcore.ClientOptions{Cloud: cfg}}, nil
 }
 
 func validateAzureSecret(raw []byte) error {
@@ -36,6 +63,9 @@ func validateAzureSecret(raw []byte) error {
 	if s.TenantID == "" || s.ClientID == "" || s.ClientSecret == "" || s.SubscriptionID == "" {
 		return fmt.Errorf("azure secret: tenant_id, client_id, client_secret, and subscription_id are all required")
 	}
+	if _, ok := azureClouds[s.Cloud]; !ok {
+		return fmt.Errorf("azure secret: cloud must be \"public\" or \"usgovernment\"")
+	}
 	return nil
 }
 
@@ -44,11 +74,11 @@ func discoverAzure(ctx context.Context, rawSecret string) ([]DiscoveredRegion, e
 	if err := json.Unmarshal([]byte(rawSecret), &s); err != nil {
 		return nil, fmt.Errorf("azure secret: %w", err)
 	}
-	cred, err := azidentity.NewClientSecretCredential(s.TenantID, s.ClientID, s.ClientSecret, nil)
+	cred, opts, err := azureClient(s)
 	if err != nil {
-		return nil, fmt.Errorf("azure: build credential: %w", err)
+		return nil, err
 	}
-	client, err := armsubscriptions.NewClient(cred, nil)
+	client, err := armsubscriptions.NewClient(cred, opts)
 	if err != nil {
 		return nil, fmt.Errorf("azure: build client: %w", err)
 	}

@@ -79,8 +79,8 @@ type ConnectionDraft = {
   type: ConnectionType;
   mode: ConnectionMode;
   label: string;
-  awsAccessKeyId: string; awsSecretAccessKey: string; awsSessionToken: string;
-  azureTenantId: string; azureClientId: string; azureClientSecret: string; azureSubscriptionId: string;
+  awsAccessKeyId: string; awsSecretAccessKey: string; awsSessionToken: string; awsPartition: "aws" | "aws-us-gov";
+  azureTenantId: string; azureClientId: string; azureClientSecret: string; azureSubscriptionId: string; azureCloud: "public" | "usgovernment";
   gcpProjectId: string; gcpServiceAccountKey: string;
   kubeconfig: string;
   nomadAddress: string; nomadRegion: string; nomadNamespace: string; nomadToken: string;
@@ -91,8 +91,8 @@ type ConnectionDraft = {
 };
 const blankConnectionDraft: ConnectionDraft = {
   type: "aws", mode: "read_only", label: "",
-  awsAccessKeyId: "", awsSecretAccessKey: "", awsSessionToken: "",
-  azureTenantId: "", azureClientId: "", azureClientSecret: "", azureSubscriptionId: "",
+  awsAccessKeyId: "", awsSecretAccessKey: "", awsSessionToken: "", awsPartition: "aws",
+  azureTenantId: "", azureClientId: "", azureClientSecret: "", azureSubscriptionId: "", azureCloud: "public",
   gcpProjectId: "", gcpServiceAccountKey: "",
   kubeconfig: "",
   nomadAddress: "", nomadRegion: "", nomadNamespace: "", nomadToken: "",
@@ -111,9 +111,9 @@ const blankConnectionDraft: ConnectionDraft = {
 function connectionSecretFor(draft: ConnectionDraft): Record<string, unknown> {
   switch (draft.type) {
     case "aws":
-      return { access_key_id: draft.awsAccessKeyId.trim(), secret_access_key: draft.awsSecretAccessKey.trim(), session_token: draft.awsSessionToken.trim() || undefined };
+      return { access_key_id: draft.awsAccessKeyId.trim(), secret_access_key: draft.awsSecretAccessKey.trim(), session_token: draft.awsSessionToken.trim() || undefined, partition: draft.awsPartition === "aws" ? undefined : draft.awsPartition };
     case "azure":
-      return { tenant_id: draft.azureTenantId.trim(), client_id: draft.azureClientId.trim(), client_secret: draft.azureClientSecret.trim(), subscription_id: draft.azureSubscriptionId.trim() };
+      return { tenant_id: draft.azureTenantId.trim(), client_id: draft.azureClientId.trim(), client_secret: draft.azureClientSecret.trim(), subscription_id: draft.azureSubscriptionId.trim(), cloud: draft.azureCloud === "public" ? undefined : draft.azureCloud };
     case "gcp":
       try { return { project_id: draft.gcpProjectId.trim(), service_account_key: JSON.parse(draft.gcpServiceAccountKey) }; }
       catch { throw new Error("The service account key must be the exact JSON contents of the downloaded key file."); }
@@ -305,12 +305,20 @@ export function InfrastructureConnections() {
           <label>Access key ID<input aria-label="AWS access key ID" value={connectionDraft.awsAccessKeyId} onChange={(event) => setConnectionDraft((current) => current && { ...current, awsAccessKeyId: event.target.value })} /></label>
           <label>Secret access key<input aria-label="AWS secret access key" type="password" value={connectionDraft.awsSecretAccessKey} onChange={(event) => setConnectionDraft((current) => current && { ...current, awsSecretAccessKey: event.target.value })} /></label>
           <label>Session token (optional)<input aria-label="AWS session token" type="password" value={connectionDraft.awsSessionToken} onChange={(event) => setConnectionDraft((current) => current && { ...current, awsSessionToken: event.target.value })} /></label>
+          <label>Partition<select aria-label="AWS partition" value={connectionDraft.awsPartition} onChange={(event) => setConnectionDraft((current) => current && { ...current, awsPartition: event.target.value as ConnectionDraft["awsPartition"] })}>
+            <option value="aws">AWS (commercial)</option>
+            <option value="aws-us-gov">AWS GovCloud (US)</option>
+          </select></label>
         </>}
         {connectionDraft?.type === "azure" && <>
           <label>Tenant ID<input aria-label="Azure tenant ID" value={connectionDraft.azureTenantId} onChange={(event) => setConnectionDraft((current) => current && { ...current, azureTenantId: event.target.value })} /></label>
           <label>Client ID<input aria-label="Azure client ID" value={connectionDraft.azureClientId} onChange={(event) => setConnectionDraft((current) => current && { ...current, azureClientId: event.target.value })} /></label>
           <label>Client secret<input aria-label="Azure client secret" type="password" value={connectionDraft.azureClientSecret} onChange={(event) => setConnectionDraft((current) => current && { ...current, azureClientSecret: event.target.value })} /></label>
           <label>Subscription ID<input aria-label="Azure subscription ID" value={connectionDraft.azureSubscriptionId} onChange={(event) => setConnectionDraft((current) => current && { ...current, azureSubscriptionId: event.target.value })} /></label>
+          <label>Cloud<select aria-label="Azure cloud" value={connectionDraft.azureCloud} onChange={(event) => setConnectionDraft((current) => current && { ...current, azureCloud: event.target.value as ConnectionDraft["azureCloud"] })}>
+            <option value="public">Azure (public)</option>
+            <option value="usgovernment">Azure Government</option>
+          </select></label>
         </>}
         {connectionDraft?.type === "gcp" && <>
           <label>Project ID<input aria-label="GCP project ID" value={connectionDraft.gcpProjectId} onChange={(event) => setConnectionDraft((current) => current && { ...current, gcpProjectId: event.target.value })} /></label>
