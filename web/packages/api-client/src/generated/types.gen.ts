@@ -1333,6 +1333,24 @@ export type InfrastructureConnectionNomadLaunchDefaults = {
     aven_job_id?: string;
 };
 
+export type KubernetesClusterNetworks = {
+    networks: Array<{
+        /**
+         * A masked prefix, e.g. 10.244.0.0/16.
+         */
+        cidr: string;
+        kind: 'pod' | 'service';
+        /**
+         * Where it was read: ServiceCIDR, kubeadm ClusterConfiguration, kube-proxy clusterCIDR, or node pod ranges.
+         */
+        source: string;
+    }>;
+    /**
+     * One for each kind that could not be found, or was found only approximately.
+     */
+    notes?: Array<string>;
+};
+
 /**
  * ADR-0067. The Kubernetes analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Kubernetes connection; refused otherwise. Unlike Nomad, there is no pre-registered job: this connection's own driver builds the Pod itself from these fields. cpu/memory use Kubernetes's own resource.Quantity syntax (e.g. "250m", "256Mi") and are used as both the container's request and its limit. An aven runs as a one-replica StatefulSet whose karstd state is on a 1Gi PersistentVolumeClaim, so it survives losing its pod; storage_class picks that claim's StorageClass (empty: the cluster's default). By default an aven's pod has no privileged container and no hostPath volume: karstd gets CAP_NET_ADMIN and CAP_MKNOD, creates its own TUN device and enables IPv4 forwarding itself, and cannot forward IPv6. privileged_aven adds a privileged init container that enables IPv4 and IPv6 forwarding and mounts the node's /dev/net/tun, for IPv6 forwarding or a container runtime that refuses the container's own TUN device. It applies to avens launched or re-keyed after it changes.
  */
@@ -5325,6 +5343,33 @@ export type ListInfrastructureConnectionResourcesResponses = {
 };
 
 export type ListInfrastructureConnectionResourcesResponse = ListInfrastructureConnectionResourcesResponses[keyof ListInfrastructureConnectionResourcesResponses];
+
+export type GetInfrastructureConnectionKubernetesNetworksData = {
+    body?: never;
+    path: {
+        connectionId: string;
+    };
+    query?: never;
+    url: '/infrastructure-connections/{connectionId}/kubernetes-networks';
+};
+
+export type GetInfrastructureConnectionKubernetesNetworksErrors = {
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type GetInfrastructureConnectionKubernetesNetworksError = GetInfrastructureConnectionKubernetesNetworksErrors[keyof GetInfrastructureConnectionKubernetesNetworksErrors];
+
+export type GetInfrastructureConnectionKubernetesNetworksResponses = {
+    /**
+     * Detected ranges
+     */
+    200: KubernetesClusterNetworks;
+};
+
+export type GetInfrastructureConnectionKubernetesNetworksResponse = GetInfrastructureConnectionKubernetesNetworksResponses[keyof GetInfrastructureConnectionKubernetesNetworksResponses];
 
 export type UpdateInfrastructureConnectionLaunchDefaultsData = {
     body: InfrastructureConnectionLaunchDefaults;

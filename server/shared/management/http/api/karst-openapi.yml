@@ -1510,6 +1510,23 @@ paths:
       responses:
         '200': {description: Discovered resources, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/DiscoveredResource'}}}}}
         default: {$ref: '#/components/responses/Error'}
+  /infrastructure-connections/{connectionId}/kubernetes-networks:
+    parameters: [{name: connectionId, in: path, required: true, schema: {type: string}}]
+    get:
+      operationId: getInfrastructureConnectionKubernetesNetworks
+      tags: [settings]
+      description: >-
+        ADR-0071. Reads a Kubernetes connection's pod and Service address
+        ranges, to prefill an aven's subnets. Service ranges come from
+        ServiceCIDR objects (Kubernetes 1.33+), else kubeadm's
+        ClusterConfiguration; pod ranges from kubeadm's ClusterConfiguration,
+        else kube-proxy's clusterCIDR, else the nodes' own pod ranges,
+        merged exactly. A source the credential can't read is skipped and
+        explained in notes. A suggestion to review, never applied by itself.
+        Refused for any other connection type.
+      responses:
+        '200': {description: Detected ranges, content: {application/json: {schema: {$ref: '#/components/schemas/KubernetesClusterNetworks'}}}}
+        default: {$ref: '#/components/responses/Error'}
   /infrastructure-connections/{connectionId}/launch-defaults:
     parameters: [{name: connectionId, in: path, required: true, schema: {type: string}}]
     put:
@@ -2743,6 +2760,20 @@ components:
         job_id: {type: string}
         datacenter: {type: string}
         aven_job_id: {type: string, description: 'ADR-0071. A second parameterized job aven allocations dispatch -- ghcr.io/karst-net/karstd with NET_ADMIN and /dev/net/tun, reading NOMAD_META_invitation and NOMAD_META_image. Empty means this connection launches no avens.'}
+    KubernetesClusterNetworks:
+      type: object
+      required: [networks]
+      properties:
+        networks:
+          type: array
+          items:
+            type: object
+            required: [cidr, kind, source]
+            properties:
+              cidr: {type: string, description: 'A masked prefix, e.g. 10.244.0.0/16.'}
+              kind: {type: string, enum: [pod, service]}
+              source: {type: string, description: 'Where it was read: ServiceCIDR, kubeadm ClusterConfiguration, kube-proxy clusterCIDR, or node pod ranges.'}
+        notes: {type: array, items: {type: string}, description: 'One for each kind that could not be found, or was found only approximately.'}
     InfrastructureConnectionKubernetesLaunchDefaults:
       type: object
       additionalProperties: false
