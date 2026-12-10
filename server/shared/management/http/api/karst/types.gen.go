@@ -2905,7 +2905,10 @@ type InfrastructureConnection struct {
 	LaunchKubernetesMemory *string `json:"launch_kubernetes_memory,omitempty"`
 
 	// LaunchKubernetesNamespace ADR-0067. The Kubernetes launch shape an ADR-0063 relay allocation actuates against -- meaningful only for a read-write Kubernetes connection, set via PUT .../kubernetes-launch-defaults.
-	LaunchKubernetesNamespace      *string `json:"launch_kubernetes_namespace,omitempty"`
+	LaunchKubernetesNamespace *string `json:"launch_kubernetes_namespace,omitempty"`
+
+	// LaunchKubernetesPrivilegedAven True if avens on this connection run with a privileged init container that enables IPv4 and IPv6 forwarding, and the node's /dev/net/tun mounted in. Absent or false: no privileged container and no hostPath volume.
+	LaunchKubernetesPrivilegedAven *bool   `json:"launch_kubernetes_privileged_aven,omitempty"`
 	LaunchKubernetesServiceAccount *string `json:"launch_kubernetes_service_account,omitempty"`
 
 	// LaunchKubernetesStorageClass StorageClass of an aven's state volume; absent means the cluster's default StorageClass.
@@ -3016,12 +3019,13 @@ type InfrastructureConnectionGCPLaunchDefaults struct {
 	Zone *string `json:"zone,omitempty"`
 }
 
-// InfrastructureConnectionKubernetesLaunchDefaults ADR-0067. The Kubernetes analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Kubernetes connection; refused otherwise. Unlike Nomad, there is no pre-registered job: this connection's own driver builds the Pod itself from these fields. cpu/memory use Kubernetes's own resource.Quantity syntax (e.g. "250m", "256Mi") and are used as both the container's request and its limit. An aven runs as a one-replica StatefulSet whose karstd state is on a 1Gi PersistentVolumeClaim, so it survives losing its pod; storage_class picks that claim's StorageClass (empty: the cluster's default).
+// InfrastructureConnectionKubernetesLaunchDefaults ADR-0067. The Kubernetes analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Kubernetes connection; refused otherwise. Unlike Nomad, there is no pre-registered job: this connection's own driver builds the Pod itself from these fields. cpu/memory use Kubernetes's own resource.Quantity syntax (e.g. "250m", "256Mi") and are used as both the container's request and its limit. An aven runs as a one-replica StatefulSet whose karstd state is on a 1Gi PersistentVolumeClaim, so it survives losing its pod; storage_class picks that claim's StorageClass (empty: the cluster's default). By default an aven's pod has no privileged container and no hostPath volume: karstd gets CAP_NET_ADMIN and CAP_MKNOD, creates its own TUN device and enables IPv4 forwarding itself, and cannot forward IPv6. privileged_aven adds a privileged init container that enables IPv4 and IPv6 forwarding and mounts the node's /dev/net/tun, for IPv6 forwarding or a container runtime that refuses the container's own TUN device. It applies to avens launched or re-keyed after it changes.
 type InfrastructureConnectionKubernetesLaunchDefaults struct {
 	Cpu            *string `json:"cpu,omitempty"`
 	Image          *string `json:"image,omitempty"`
 	Memory         *string `json:"memory,omitempty"`
 	Namespace      *string `json:"namespace,omitempty"`
+	PrivilegedAven *bool   `json:"privileged_aven,omitempty"`
 	ServiceAccount *string `json:"service_account,omitempty"`
 	StorageClass   *string `json:"storage_class,omitempty"`
 }

@@ -54,13 +54,14 @@ function blankNomadLaunchDefaultsDraft(connection: InfrastructureConnection): No
  *  connection's own driver builds the Pod itself from these fields, so
  *  they describe the Pod's shape directly (image, plus a single cpu/
  *  memory figure used as both request and limit). */
-type KubernetesLaunchDefaultsDraft = { namespace: string; image: string; cpu: string; memory: string; serviceAccount: string; storageClass: string };
+type KubernetesLaunchDefaultsDraft = { namespace: string; image: string; cpu: string; memory: string; serviceAccount: string; storageClass: string; privilegedAven: boolean };
 function blankKubernetesLaunchDefaultsDraft(connection: InfrastructureConnection): KubernetesLaunchDefaultsDraft {
   return {
     namespace: connection.launch_kubernetes_namespace ?? "", image: connection.launch_kubernetes_image ?? "",
     cpu: connection.launch_kubernetes_cpu ?? "", memory: connection.launch_kubernetes_memory ?? "",
     serviceAccount: connection.launch_kubernetes_service_account ?? "",
     storageClass: connection.launch_kubernetes_storage_class ?? "",
+    privilegedAven: connection.launch_kubernetes_privileged_aven ?? false,
   };
 }
 
@@ -249,6 +250,7 @@ export function InfrastructureConnections() {
       cpu: kubernetesLaunchDefaultsDraft.cpu.trim(), memory: kubernetesLaunchDefaultsDraft.memory.trim(),
       service_account: kubernetesLaunchDefaultsDraft.serviceAccount.trim() || undefined,
       storage_class: kubernetesLaunchDefaultsDraft.storageClass.trim() || undefined,
+      privileged_aven: kubernetesLaunchDefaultsDraft.privilegedAven || undefined,
     };
     if (await run(() => api.updateInfrastructureConnectionKubernetesLaunchDefaults(kubernetesLaunchDefaultsFor.id, defaults), `Launch defaults for ${kubernetesLaunchDefaultsFor.label || kubernetesLaunchDefaultsFor.type} were saved.`)) {
       setKubernetesLaunchDefaultsFor(undefined);
@@ -447,6 +449,8 @@ export function InfrastructureConnections() {
         <label>Service account (optional)<input aria-label="Launch Kubernetes service account" value={kubernetesLaunchDefaultsDraft.serviceAccount} onChange={(event) => setKubernetesLaunchDefaultsDraft((current) => current && { ...current, serviceAccount: event.target.value })} /></label>
         <label>Aven storage class (optional)<input aria-label="Launch Kubernetes storage class" placeholder="cluster default" value={kubernetesLaunchDefaultsDraft.storageClass} onChange={(event) => setKubernetesLaunchDefaultsDraft((current) => current && { ...current, storageClass: event.target.value })} /></label>
         <p className="lede">An aven keeps its enrollment on a small persistent volume, so it survives its pod being evicted or rescheduled. Leave this empty to use the cluster's default StorageClass.</p>
+        <label><input type="checkbox" aria-label="Privileged aven setup" checked={kubernetesLaunchDefaultsDraft.privilegedAven} onChange={(event) => setKubernetesLaunchDefaultsDraft((current) => current && { ...current, privilegedAven: event.target.checked })} />Privileged aven setup</label>
+        <p className="lede">Off, an aven's pod has no privileged container and no host volume: it needs only the NET_ADMIN and MKNOD capabilities, and forwards IPv4 but not IPv6. On, a privileged init container enables IPv4 and IPv6 forwarding and the node's /dev/net/tun is mounted in. Turn it on for IPv6 forwarding, or if avens can't create their TUN device. It applies to avens launched or re-keyed afterwards.</p>
         <div className="actions"><button type="button" onClick={() => setKubernetesLaunchDefaultsFor(undefined)}>Cancel</button><button className="primary" type="submit">Save launch defaults</button></div>
       </form>}
     </Dialog>

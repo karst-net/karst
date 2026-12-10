@@ -229,6 +229,19 @@ fn nft_string(value: &str) -> String {
 
 const IPV4_FORWARD: &str = "/proc/sys/net/ipv4/ip_forward";
 const IPV6_FORWARD: &str = "/proc/sys/net/ipv6/conf/all/forwarding";
+/// Per-interface IPv4 configuration, one directory per interface plus `all`
+/// and `default`. Readable even where `/proc/sys` is mounted read-only.
+const IPV4_CONF_DIR: &str = "/proc/sys/net/ipv4/conf";
+
+/// Whether a `/proc/sys` write failed because this process may not write
+/// there at all -- a container's read-only `/proc/sys`, or no privilege --
+/// rather than for a reason another route could not get past either.
+fn cannot_write_sysctl(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ReadOnlyFilesystem | std::io::ErrorKind::PermissionDenied
+    )
+}
 
 trait Backend {
     fn read(&mut self, path: &str) -> std::io::Result<String>;
@@ -238,6 +251,11 @@ trait Backend {
     /// point of the call — `nft`'s own discards it (`Stdio::null()`), since
     /// every other caller is a write applied for its side effect.
     fn nft_output(&mut self, args: &[&str]) -> std::io::Result<String>;
+    /// The interfaces with IPv4 configuration, from [`IPV4_CONF_DIR`].
+    fn interfaces(&mut self) -> std::io::Result<Vec<String>>;
+    /// Turn one interface's IPv4 forwarding on or off through rtnetlink,
+    /// which needs only `CAP_NET_ADMIN`, not a writable `/proc/sys`.
+    fn set_interface_forwarding(&mut self, interface: &str, enabled: bool) -> std::io::Result<()>;
 }
 
 #[derive(Debug, Default)]
@@ -315,6 +333,36 @@ impl Backend for Host {
             ))
         }
     }
+
+    fn interfaces(&mut self) -> std::io::Result<Vec<String>> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(IPV4_CONF_DIR)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if name != "all" && name != "default" {
+                out.push(name);
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_interface_forwarding(&mut self, interface: &str, enabled: bool) -> std::io::Result<()> {
+        karst_tun::set_ipv4_forwarding(interface, enabled)
+            .map_err(|error| std::io::Error::other(error.to_string()))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn set_interface_forwarding(
+        &mut self,
+        _interface: &str,
+        _enabled: bool,
+    ) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "per-interface forwarding is Linux-only",
+        ))
+    }
 }
 
 #[derive(Debug)]
@@ -323,6 +371,14 @@ struct State<B> {
     table: bool,
     changed_v4: bool,
     changed_v6: bool,
+    /// Interfaces whose IPv4 forwarding this process turned on through
+    /// rtnetlink because it could not write [`IPV4_FORWARD`] -- an aven in an
+    /// unprivileged container. Restored like `changed_v4`.
+    changed_v4_interfaces: Vec<String>,
+    /// Why IPv6 forwarding is off although a grant needs it. Not an error:
+    /// IPv4 grants still apply, and the kernel simply does not forward IPv6,
+    /// which fails closed.
+    warning: Option<String>,
 }
 
 impl<B: Backend> State<B> {
@@ -341,11 +397,20 @@ impl<B: Backend> State<B> {
             }
         }
 
+        self.warning = None;
         if rules.ipv4 {
-            self.enable(IPV4_FORWARD, true)?;
+            self.enable_ipv4()?;
         }
         if rules.ipv6 {
-            self.enable(IPV6_FORWARD, false)?;
+            // The kernel offers no way around a read-only `/proc/sys` for
+            // IPv6, so a container without a privileged helper cannot
+            // forward it. That must not take IPv4 down with it.
+            if let Err(error) = self.enable(IPV6_FORWARD, false) {
+                tracing::warn!(%error, "IPv6 forwarding could not be enabled; IPv6 routes are not forwarded");
+                self.warning = Some(format!(
+                    "IPv6 forwarding could not be enabled, so IPv6 routes are not forwarded: {error}"
+                ));
+            }
         }
 
         if let Err(error) = self
@@ -382,7 +447,57 @@ impl<B: Backend> State<B> {
         Ok(())
     }
 
+    /// [`State::enable`] for IPv4, falling back to enabling every interface
+    /// through rtnetlink when `/proc/sys` cannot be written.
+    fn enable_ipv4(&mut self) -> std::io::Result<()> {
+        match self.enable(IPV4_FORWARD, true) {
+            Err(error) if cannot_write_sysctl(&error) => {
+                self.enable_ipv4_per_interface().map_err(|fallback| {
+                    std::io::Error::new(
+                        fallback.kind(),
+                        format!(
+                            "cannot write {IPV4_FORWARD} ({error}), and enabling IPv4 forwarding per interface failed too: {fallback}"
+                        ),
+                    )
+                })
+            }
+            result => result,
+        }
+    }
+
+    /// Turn on IPv4 forwarding for every interface that does not have it.
+    /// Repeated on every reconcile, so an interface that appeared since is
+    /// covered too.
+    fn enable_ipv4_per_interface(&mut self) -> std::io::Result<()> {
+        for interface in self.backend.interfaces()? {
+            let path = format!("{IPV4_CONF_DIR}/{interface}/forwarding");
+            match self.backend.read(&path) {
+                Ok(value) if value.trim() == "1" => continue,
+                Ok(_) => {}
+                // Gone since it was listed.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            }
+            self.backend.set_interface_forwarding(&interface, true)?;
+            if !self.changed_v4_interfaces.contains(&interface) {
+                self.changed_v4_interfaces.push(interface);
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_interfaces(&mut self) {
+        for interface in std::mem::take(&mut self.changed_v4_interfaces) {
+            if let Err(error) = self.backend.set_interface_forwarding(&interface, false) {
+                tracing::warn!(interface, %error, "could not restore gateway forwarding on an interface");
+            }
+        }
+    }
+
     fn restore_one(&mut self, path: &str, ipv4: bool) {
+        if ipv4 {
+            self.restore_interfaces();
+        }
         let changed = if ipv4 {
             &mut self.changed_v4
         } else {
@@ -412,6 +527,7 @@ impl<B: Backend> State<B> {
     }
 
     fn clear(&mut self) -> std::io::Result<()> {
+        self.warning = None;
         if self.table {
             self.remove_owned_table()?;
         }
@@ -438,6 +554,8 @@ impl Default for Manager {
                 table: false,
                 changed_v4: false,
                 changed_v6: false,
+                changed_v4_interfaces: Vec::new(),
+                warning: None,
             },
             input_guard_required: false,
             ready: false,
@@ -482,6 +600,13 @@ impl Manager {
         }
         self.ready = true;
         Ok(rules)
+    }
+
+    /// A problem that leaves forwarding running but incomplete: IPv6
+    /// forwarding that could not be enabled. `None` when there is none.
+    #[must_use]
+    pub fn warning(&self) -> Option<&str> {
+        self.state.warning.as_deref()
     }
 
     #[must_use]
@@ -1166,6 +1291,7 @@ print('IPv4/IPv6 local aliases denied; explicit machine ports preserved')
     }
 
     #[derive(Default)]
+    #[allow(clippy::struct_excessive_bools)] // independent fault switches
     struct Mock {
         v4: bool,
         v6: bool,
@@ -1173,10 +1299,25 @@ print('IPv4/IPv6 local aliases denied; explicit machine ports preserved')
         nft: Vec<(Vec<String>, Option<String>)>,
         fail_batch: bool,
         nft_output: String,
+        /// `/proc/sys` writes fail as in an unprivileged container.
+        read_only: bool,
+        /// Per-interface IPv4 forwarding.
+        interfaces: std::collections::BTreeMap<String, bool>,
+        interface_writes: Vec<(String, bool)>,
+        /// rtnetlink refuses the change, as without `CAP_NET_ADMIN`.
+        refuse_interface_forwarding: bool,
     }
 
     impl Backend for Mock {
         fn read(&mut self, path: &str) -> std::io::Result<String> {
+            if let Some(rest) = path.strip_prefix(&format!("{IPV4_CONF_DIR}/")) {
+                let name = rest.trim_end_matches("/forwarding");
+                let enabled = *self
+                    .interfaces
+                    .get(name)
+                    .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+                return Ok(if enabled { "1\n" } else { "0\n" }.to_owned());
+            }
             let enabled = if path == IPV4_FORWARD {
                 self.v4
             } else {
@@ -1186,6 +1327,9 @@ print('IPv4/IPv6 local aliases denied; explicit machine ports preserved')
         }
 
         fn write(&mut self, path: &str, value: &str) -> std::io::Result<()> {
+            if self.read_only {
+                return Err(std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem));
+            }
             if path == IPV4_FORWARD {
                 self.v4 = value.trim() == "1";
             } else {
@@ -1210,6 +1354,23 @@ print('IPv4/IPv6 local aliases denied; explicit machine ports preserved')
         fn nft_output(&mut self, _args: &[&str]) -> std::io::Result<String> {
             Ok(self.nft_output.clone())
         }
+
+        fn interfaces(&mut self) -> std::io::Result<Vec<String>> {
+            Ok(self.interfaces.keys().cloned().collect())
+        }
+
+        fn set_interface_forwarding(
+            &mut self,
+            interface: &str,
+            enabled: bool,
+        ) -> std::io::Result<()> {
+            if self.refuse_interface_forwarding {
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
+            self.interfaces.insert(interface.to_owned(), enabled);
+            self.interface_writes.push((interface.to_owned(), enabled));
+            Ok(())
+        }
     }
 
     fn state(backend: Mock) -> State<Mock> {
@@ -1218,7 +1379,104 @@ print('IPv4/IPv6 local aliases denied; explicit machine ports preserved')
             table: false,
             changed_v4: false,
             changed_v6: false,
+            changed_v4_interfaces: Vec::new(),
+            warning: None,
         }
+    }
+
+    fn unprivileged_container() -> Mock {
+        Mock {
+            read_only: true,
+            interfaces: [("eth0", false), ("karst0", false), ("lo", true)]
+                .into_iter()
+                .map(|(name, on)| (name.to_owned(), on))
+                .collect(),
+            ..Mock::default()
+        }
+    }
+
+    #[test]
+    fn a_read_only_proc_sys_enables_ipv4_per_interface_and_restores_it() {
+        let mut config = config();
+        config.route_offers = vec![offer("lan", "10.96.0.0/12", pb::KarstRouteRole::Aven, true)];
+        let rules = Ruleset::from_config(&config);
+        let mut runtime = state(unprivileged_container());
+
+        runtime.reconcile(&rules, "karst0").unwrap();
+        assert_eq!(
+            runtime.backend.interface_writes,
+            vec![("eth0".to_owned(), true), ("karst0".to_owned(), true)],
+            "every interface without forwarding, and only those"
+        );
+        assert!(runtime.warning.is_none());
+        assert!(
+            runtime.backend.nft.iter().any(|(_, input)| input.is_some()),
+            "grants applied"
+        );
+
+        runtime.reconcile(&rules, "karst0").unwrap();
+        assert_eq!(
+            runtime.backend.interface_writes.len(),
+            2,
+            "a second reconcile changes nothing"
+        );
+
+        runtime.clear().unwrap();
+        assert_eq!(
+            runtime
+                .backend
+                .interfaces
+                .values()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![false, false, true],
+            "only what this process turned on is turned off"
+        );
+    }
+
+    #[test]
+    fn ipv4_forwarding_that_cannot_be_enabled_either_way_is_an_error() {
+        let mut config = config();
+        config.route_offers = vec![offer("lan", "10.96.0.0/12", pb::KarstRouteRole::Aven, true)];
+        let rules = Ruleset::from_config(&config);
+        let mut runtime = state(Mock {
+            refuse_interface_forwarding: true,
+            ..unprivileged_container()
+        });
+
+        let error = runtime.reconcile(&rules, "karst0").unwrap_err().to_string();
+        assert!(
+            error.contains(IPV4_FORWARD) && error.contains("per interface"),
+            "both failures are named: {error}"
+        );
+        assert!(
+            runtime.backend.nft.iter().all(|(_, input)| input.is_none()),
+            "no grant is applied without forwarding"
+        );
+    }
+
+    #[test]
+    fn ipv6_forwarding_that_cannot_be_enabled_leaves_ipv4_running_with_a_warning() {
+        let mut config = config();
+        config.route_offers = vec![
+            offer("exit4", "0.0.0.0/0", pb::KarstRouteRole::Aven, true),
+            offer("exit6", "::/0", pb::KarstRouteRole::Aven, true),
+        ];
+        let rules = Ruleset::from_config(&config);
+        assert!(rules.ipv4 && rules.ipv6);
+        let mut runtime = state(unprivileged_container());
+
+        runtime.reconcile(&rules, "karst0").unwrap();
+        let warning = runtime.warning.clone().expect("a warning about IPv6");
+        assert!(warning.contains("IPv6"), "{warning}");
+        assert!(runtime.backend.interfaces["eth0"], "IPv4 forwarding is on");
+        assert!(
+            runtime.backend.nft.iter().any(|(_, input)| input.is_some()),
+            "grants applied"
+        );
+
+        runtime.clear().unwrap();
+        assert!(runtime.warning.is_none());
     }
 
     #[test]

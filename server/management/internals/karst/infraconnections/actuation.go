@@ -116,7 +116,7 @@ func (s *Store) kubernetesActuationDriver(record *Account) (infraprovision.Drive
 	defaults := kubernetesdriver.LaunchDefaults{
 		Image: record.LaunchKubernetesImage, CPU: record.LaunchKubernetesCPU,
 		Memory: record.LaunchKubernetesMemory, ServiceAccount: record.LaunchKubernetesServiceAccount,
-		StorageClass: record.LaunchKubernetesStorageClass,
+		StorageClass: record.LaunchKubernetesStorageClass, PrivilegedAven: record.LaunchKubernetesPrivilegedAven,
 	}
 	// Only the namespace is needed by every workload. The estavelle image is
 	// checked when an estavelle is built; an aven's image always comes from

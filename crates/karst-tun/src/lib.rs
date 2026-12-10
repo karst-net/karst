@@ -316,6 +316,44 @@ pub fn decode_name(raw: &[u8; 16]) -> String {
     String::from_utf8_lossy(raw.get(..end).unwrap_or_default()).into_owned()
 }
 
+/// Turn IPv4 forwarding on or off for one interface, through rtnetlink rather
+/// than `/proc/sys`.
+///
+/// **Not a tunnel operation, and here anyway**, for the same reason as
+/// [`local_addresses`]: it needs `AF_NETLINK`, and ADR-0003 keeps every such
+/// call in this crate. It exists for a gateway in a container, where
+/// `/proc/sys` is mounted read-only but the process holds `CAP_NET_ADMIN`.
+/// IPv4 decides whether to forward a packet by the interface it arrived on,
+/// so enabling every interface forwards as `net.ipv4.ip_forward = 1` would.
+///
+/// # Errors
+/// [`TunError::InvalidName`] for a name the kernel cannot hold,
+/// [`TunError::Ioctl`] if the interface does not exist, and
+/// [`TunError::Netlink`] if the kernel refuses the change -- `EPERM` without
+/// `CAP_NET_ADMIN`.
+#[cfg(target_os = "linux")]
+pub fn set_ipv4_forwarding(interface: &str, enabled: bool) -> Result<(), TunError> {
+    use std::os::fd::AsFd as _;
+
+    let name = encode_name(interface)?;
+    let ctl = sys::control_socket().map_err(|source| TunError::Ioctl {
+        op: "socket(AF_INET)",
+        source,
+    })?;
+    let index = sys::interface_index(ctl.as_fd(), name).map_err(|source| TunError::Ioctl {
+        op: "SIOCGIFINDEX",
+        source,
+    })?;
+    let sock = sys::netlink_socket().map_err(|source| TunError::Netlink {
+        op: "socket(AF_NETLINK)",
+        source,
+    })?;
+    sys::set_ipv4_forwarding(sock.as_fd(), 1, index, enabled).map_err(|source| TunError::Netlink {
+        op: "RTM_SETLINK",
+        source,
+    })
+}
+
 /// Every global-scope unicast address this host currently holds.
 ///
 /// **Not a tunnel operation, and here anyway.** Resurgence needs the addresses a
