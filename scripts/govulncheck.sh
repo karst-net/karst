@@ -30,12 +30,22 @@ dir="${1:-server}"
 
 # Vulnerability IDs we accept, each with the reason it cannot be fixed here.
 #
-# (none right now — GO-2026-4887/GO-2026-4883, Moby AuthZ-plugin flaws
-# reached only through testcontainers-go's management/server/testutil use,
+# GO-2026-7067 (added 2026-12-10): Moby lets unprivileged local users inject
+# frames into encrypted Swarm overlay networks. It is a flaw in the Docker
+# daemon's Swarm networking, and github.com/docker/docker has no fixed
+# version. We link only Docker's *client* packages, through testcontainers-go
+# in management/server/testutil, which starts Postgres and MySQL containers
+# for tests; no Swarm overlay network is created or joined. govulncheck
+# reports it as called because the advisory covers the whole module, so every
+# client symbol (and a few shared helpers such as errdefs) matches. Remove
+# this entry when a fixed Moby release exists and testcontainers-go can use
+# it.
+#
+# (GO-2026-4887/GO-2026-4883, Moby AuthZ-plugin flaws reached the same way,
 # stopped being reported as called and were removed 2026-11-27 per this
 # script's own "a stale exception is itself a failure" rule above; if
 # govulncheck flags them again, re-add with the reasoning this replaced.)
-ALLOWED=""
+ALLOWED="GO-2026-7067"
 
 report="$(mktemp)"
 trap 'rm -f "$report"' EXIT
