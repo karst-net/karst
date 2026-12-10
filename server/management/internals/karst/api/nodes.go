@@ -299,6 +299,9 @@ type infraConnectionReadWriter interface {
 	Delete(ctx context.Context, id string) error
 	Discover(ctx context.Context, id string) ([]infraconnections.DiscoveredResource, error)
 	DiscoverLegacy(ctx context.Context, id string) ([]infraconnections.DiscoveredRegion, error)
+	// KubernetesNetworks reads a Kubernetes connection's pod and Service
+	// address ranges, to prefill an aven's subnets (ADR-0071).
+	KubernetesNetworks(ctx context.Context, id string) (*infraconnections.ClusterNetworks, error)
 	EnableLocalZone(ctx context.Context, id, code, parentRegion string) (infraconnections.DiscoveredRegion, error)
 	// UpdateLaunchDefaults is ADR-0045's 2026-11-04 addendum: the AWS
 	// launch shape (AMI/instance type/subnet/security groups) a named
@@ -730,6 +733,7 @@ func RegisterEndpoints(nodes nodeReader, peers peerReader, peerWriter peerWriter
 	karstRouter.HandleFunc("/infrastructure-connections", h.infraConnectionsCreate).Methods(http.MethodPost, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}", h.infraConnectionsDelete).Methods(http.MethodDelete, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/resources", h.infraConnectionResources).Methods(http.MethodGet, http.MethodOptions)
+	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/kubernetes-networks", h.infraConnectionKubernetesNetworks).Methods(http.MethodGet, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/launch-defaults", h.infraConnectionUpdateLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/nomad-launch-defaults", h.infraConnectionUpdateNomadLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
 	karstRouter.HandleFunc("/infrastructure-connections/{connectionId}/kubernetes-launch-defaults", h.infraConnectionUpdateKubernetesLaunchDefaults).Methods(http.MethodPut, http.MethodOptions)
@@ -3494,6 +3498,31 @@ func (h *handler) infraConnectionResources(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	util.WriteJSONObject(r.Context(), w, resources)
+}
+
+// infraConnectionKubernetesNetworks reports a Kubernetes connection's pod
+// and Service address ranges, for prefilling an aven's subnets. Read-only,
+// so gated like resource discovery, not like launch defaults.
+func (h *handler) infraConnectionKubernetesNetworks(w http.ResponseWriter, r *http.Request) {
+	if _, err := nbcontext.GetUserAuthFromContext(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
+	if h.infraConnections == nil {
+		util.WriteError(r.Context(), status.Errorf(status.PreconditionFailed, "infrastructure connections are not configured"), w)
+		return
+	}
+	networks, err := h.infraConnections.KubernetesNetworks(r.Context(), mux.Vars(r)["connectionId"])
+	switch {
+	case errors.Is(err, infraconnections.ErrNotFound):
+		util.WriteError(r.Context(), status.Errorf(status.NotFound, "infrastructure connection not found"), w)
+	case errors.Is(err, infraconnections.ErrInvalid):
+		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "%s", err), w)
+	case err != nil:
+		util.WriteError(r.Context(), status.Errorf(status.PreconditionFailed, "%s", err), w)
+	default:
+		util.WriteJSONObject(r.Context(), w, networks)
+	}
 }
 
 // infraConnectionUpdateLaunchDefaults sets the AWS launch shape ADR-0063's

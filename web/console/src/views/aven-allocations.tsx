@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { Dialog, EmptyState, Status } from "@karst-net/ui";
-import type { AvenAllocation, DiscoveredResource } from "@karst-net/api-client";
+import type { AvenAllocation, DiscoveredResource, KubernetesClusterNetworks } from "@karst-net/api-client";
 import { api } from "../api";
 import { Failure, Notice, Rows, useMutation, usePolledResource, useResource } from "../common";
 import { avenAllocationStatus, avenCapabilities, parseSubnets } from "../aven-allocation-status";
@@ -77,9 +77,20 @@ function ProvisionAven({ onClose, onProvisioned }: { onClose: () => void; onProv
   const [exitV4, setExitV4] = useState(true);
   const [exitV6, setExitV6] = useState(false);
   const [subnetText, setSubnetText] = useState("");
+  // Typed subnets are never replaced by detected ones.
+  const [subnetsEdited, setSubnetsEdited] = useState(false);
+  const isKubernetes = connections.find(c => c.id === connectionId)?.type === "kubernetes";
+  const clusterNetworks = useResource(() => isKubernetes ? api.infrastructureConnectionKubernetesNetworks(connectionId) : Promise.resolve(undefined as KubernetesClusterNetworks | undefined), [connectionId, isKubernetes]);
   const [permittedGroups, setPermittedGroups] = useState<string[]>([]);
   const [version, setVersion] = useState("");
   useEffect(() => { if (!version && releases.value?.length) setVersion(releases.value[0]); }, [releases.value]);
+  // An aven in a cluster is a way in, not an internet exit: fill in the
+  // cluster's ranges and default the exits off, for the admin to review.
+  useEffect(() => {
+    if (!isKubernetes || subnetsEdited || !clusterNetworks.value) return;
+    setSubnetText(clusterNetworks.value.networks.map(n => n.cidr).join("\n"));
+    if (clusterNetworks.value.networks.length > 0) { setExitV4(false); setExitV6(false); }
+  }, [clusterNetworks.value, isKubernetes]);
   const [review, setReview] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -114,7 +125,7 @@ function ProvisionAven({ onClose, onProvisioned }: { onClose: () => void; onProv
     {!review ? <form onSubmit={event => { event.preventDefault(); setReview(true); setAcknowledged(false); }}>
       <label>Name<input required maxLength={64} placeholder="denver" value={name} onChange={event => setName(event.target.value)} /></label>
       <p className="lede">Clients see it as the route <code>aven-{(name.trim() || "name").toLowerCase().replaceAll(" ", "-")}</code> when choosing an exit.</p>
-      <label>Infrastructure connection<select aria-label="Infrastructure connection" required value={connectionId} onChange={event => { setConnectionId(event.target.value); setLocation(""); }}>
+      <label>Infrastructure connection<select aria-label="Infrastructure connection" required value={connectionId} onChange={event => { setConnectionId(event.target.value); setLocation(""); if (!subnetsEdited) setSubnetText(""); }}>
         <option value="">Choose one…</option>
         {connections.map(c => <option key={c.id} value={c.id}>{c.label || c.type} ({c.type.toUpperCase()}{placementSummary(c, true)})</option>)}
       </select></label>
@@ -134,7 +145,15 @@ function ProvisionAven({ onClose, onProvisioned }: { onClose: () => void; onProv
       <fieldset><legend>Offers</legend>
         <label><input type="checkbox" checked={exitV4} onChange={event => setExitV4(event.target.checked)} />IPv4 internet exit (0.0.0.0/0)</label>
         <label><input type="checkbox" checked={exitV6} onChange={event => setExitV6(event.target.checked)} />IPv6 internet exit (::/0)</label>
-        <label>Subnets (optional)<textarea aria-label="Subnets" rows={2} placeholder="10.20.0.0/16" value={subnetText} onChange={event => setSubnetText(event.target.value)} /></label>
+        <label>Subnets (optional)<textarea aria-label="Subnets" rows={2} placeholder="10.20.0.0/16" value={subnetText} onChange={event => { setSubnetText(event.target.value); setSubnetsEdited(true); }} /></label>
+        {isKubernetes && (clusterNetworks.loading
+          ? <p className="lede">Reading the cluster's pod and Service ranges…</p>
+          : clusterNetworks.error
+            ? <p role="status">Couldn't read the cluster's pod and Service ranges ({clusterNetworks.error}). Enter them by hand.</p>
+            : clusterNetworks.value && <>
+              {clusterNetworks.value.networks.length > 0 && <p className="lede">Detected in the cluster{subnetsEdited ? "" : ", and filled in above"}: {clusterNetworks.value.networks.map(n => `${n.kind} ${n.cidr} (${n.source})`).join("; ")}. Everything listed is reachable by the groups you choose below.</p>}
+              {clusterNetworks.value.notes?.map(note => <p key={note} role="status">{note}</p>)}
+            </>)}
         <p className="lede">An exit is only offered: each client opts in with <code>karst aven exit use</code>, and the account policy must allow the destinations (for an exit, <code>0.0.0.0/0</code>). Subnet routes apply as soon as they are offered.</p>
       </fieldset>
       {releases.error

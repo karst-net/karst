@@ -273,3 +273,22 @@ privileged container is root on the node, and many clusters forbid both.
 - Not yet verified on a live cluster: the rtnetlink request and the device
   node are covered by unit tests of their encoding and of the fallback
   logic, not by a kernel.
+
+## Addendum (2026-12-10): cluster ranges as an aven's default subnets
+
+An aven on a Kubernetes connection is mostly a gateway into the cluster, so
+its useful subnets are the cluster's pod and Service ranges. Kubernetes has
+no single API for either. `GET /infrastructure-connections/{id}/kubernetes-networks`
+reads them from the most authoritative source the credential can see:
+ServiceCIDR objects, then kubeadm's ClusterConfiguration, for Services;
+kubeadm's ClusterConfiguration, then kube-proxy's `clusterCIDR`, then the
+nodes' `podCIDRs`, for pods. Node ranges are merged only where they are
+exact siblings, never into a covering prefix, because every offered range
+is reachable by the aven's permitted groups and a widened one could expose
+networks that aren't the cluster's. Unreadable sources are reported as
+notes, not errors.
+
+The console fills these in as the aven's subnets and turns the exits off;
+the administrator reviews them on the confirmation step as before. Nothing
+is applied server-side: the allocation request still names its subnets.
+

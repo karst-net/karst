@@ -248,6 +248,28 @@ The kubeconfig's user needs these permissions in the namespace:
 | `apps` | `statefulsets` | `get`, `create`, `update`, `delete` |
 | `""` (core) | `persistentvolumeclaims` | `get`, `delete` |
 
+When you pick a Kubernetes connection in **Provision an aven**, the console
+reads the cluster's pod and Service address ranges and fills them in as the
+aven's subnets, with the internet exits turned off: an aven in a cluster is
+usually a way into it. Review them before you provision, since every range
+listed is reachable by the groups you choose. Subnets you type yourself are
+never replaced. The console tries these sources in order and says which one
+each range came from:
+
+| Ranges | Sources, in order |
+|---|---|
+| Service | ServiceCIDR objects (Kubernetes 1.33+); kubeadm's `kube-system/kubeadm-config` |
+| Pod | `kube-system/kubeadm-config`; kube-proxy's `clusterCIDR` in `kube-system/kube-proxy`; the nodes' own pod ranges, merged without widening |
+
+Reading them needs permissions beyond the namespace's, all optional: `list`
+on `servicecidrs` (`networking.k8s.io`) and `nodes`, and `get` on
+`configmaps` in `kube-system`. A source the credential can't read is
+skipped, and the console says what it couldn't find. Managed clusters often
+expose none of them, and a network plugin that gives pods addresses from the
+node network (the AWS VPC CNI, for example) has no separate pod range: offer
+that network instead. Traffic from clients reaches pods from the aven pod's
+own address (routes are masqueraded), so no return route is needed.
+
 Avens launched before the switch to StatefulSets are bare pods named
 `karst-aven-<id>`. Control still tears them down, and re-keying one replaces
 it with a StatefulSet.

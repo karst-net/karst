@@ -3,7 +3,7 @@
 
 import type { EnrollmentMetadata, EnrollmentGrant } from "@karst-net/ui";
 
-import type { AllowedRegion, ApprovedImage, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionPlacement, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, InfrastructureConnectionAzureLaunchDefaults, InfrastructureConnectionGcpLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
+import type { AllowedRegion, ApprovedImage, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionPlacement, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, KubernetesClusterNetworks, InfrastructureConnectionAzureLaunchDefaults, InfrastructureConnectionGcpLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
 import { authenticatedFetch } from "./auth";
 
 const base = "/api/karst/v1";
@@ -438,6 +438,9 @@ export const api = {
   createInfrastructureConnection: (entry: InfrastructureConnectionCreate) => request<InfrastructureConnection>("/infrastructure-connections", { method: "POST", body: body(entry) }),
   deleteInfrastructureConnection: (id: string) => request<void>(`/infrastructure-connections/${encodeURIComponent(id)}`, { method: "DELETE" }),
   infrastructureConnectionResources: (id: string) => request<DiscoveredResource[]>(`/infrastructure-connections/${encodeURIComponent(id)}/resources`),
+  // ADR-0071: a Kubernetes connection's pod and Service ranges, to prefill
+  // an aven's subnets.
+  infrastructureConnectionKubernetesNetworks: (id: string) => request<KubernetesClusterNetworks>(`/infrastructure-connections/${encodeURIComponent(id)}/kubernetes-networks`),
   // ADR-0045's 2026-11-04 addendum: the AWS launch shape (AMI/instance
   // type/subnet/security groups) a relay allocation (ADR-0063) actuates
   // against, set once here rather than on the allocation request itself.
