@@ -94,9 +94,10 @@ export function AllocateEstavelle({ onClose, onAllocated }: { onClose: () => voi
       <label>Name<input required maxLength={63} value={name} onChange={event => setName(event.target.value)} /></label>
       <label>Infrastructure connection<select aria-label="Infrastructure connection" required value={connectionId} onChange={event => { setConnectionId(event.target.value); setResourceCode(""); setImage(""); }}>
         <option value="">Choose one…</option>
-        {(infraConnections.value ?? []).map(c => <option key={c.id} value={c.id}>{c.label || c.type} ({c.type.toUpperCase()}{placementSummary(c, false)})</option>)}
+        {(infraConnections.value ?? []).map(c => <option key={c.id} value={c.id}>{c.label || c.type} ({c.type.toUpperCase()}{placementSummary(c, false)}){c.type === "kubernetes" ? " — advanced" : ""}</option>)}
       </select></label>
-      {!infraConnections.loading && (infraConnections.value ?? []).length === 0 && <p className="lede">{(infraConnectionsResource.value ?? []).length === 0 ? "Add an infrastructure connection in Settings first." : "None of your infrastructure connections can provision an estavelle yet — only AWS and Nomad connections can. Add one in Settings, or install/register an estavelle instead."}</p>}
+      {infraConnections.value?.find(c => c.id === connectionId)?.type === "kubernetes" && <p role="status">An estavelle on Kubernetes is an advanced setup: Karst creates only its pod, and you must expose it to the internet yourself on TCP and UDP 443 and UDP 3478, at a stable address that preserves clients' source addresses (<code>hostNetwork</code>, or a LoadBalancer Service with <code>externalTrafficPolicy: Local</code>). Without that, it never becomes reachable. A cloud VM connection needs none of this.</p>}
+      {!infraConnections.loading && (infraConnections.value ?? []).length === 0 && <p className="lede">{(infraConnectionsResource.value ?? []).length === 0 ? "Add an infrastructure connection in Settings first." : "None of your infrastructure connections can provision an estavelle yet — AWS, Azure, GCP, Nomad and Kubernetes connections can. Add one in Settings, or install/register an estavelle instead."}</p>}
       {connectionId && (resources.loading || authorizedLocations.loading
         ? <p>Loading regions/zones/namespaces…</p>
         : resources.error
