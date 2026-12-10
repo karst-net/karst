@@ -5,13 +5,18 @@ package infraconnections
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v7"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/network/armnetwork/v7"
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 
 	"github.com/netbirdio/netbird/management/internals/karst/infraprovision"
+	"github.com/netbirdio/netbird/management/internals/karst/infraprovision/azuredriver"
 	"github.com/netbirdio/netbird/management/internals/karst/infraprovision/cloudformationdriver"
 	"github.com/netbirdio/netbird/management/internals/karst/infraprovision/kubernetesdriver"
 	"github.com/netbirdio/netbird/management/internals/karst/infraprovision/nomaddriver"
@@ -25,10 +30,12 @@ import (
 // actuating caller in this package.
 //
 // Returns ErrUnsupportedType for any connection whose Type has no driver
-// registered (see Type.SupportsActuation) -- Azure, GCP, and LXD today.
+// registered (see Type.SupportsActuation) -- GCP and LXD today.
 //
-// location picks an AWS connection's placement (ADR-0072); the Nomad and
-// Kubernetes drivers ignore it.
+// location picks an AWS connection's placement (ADR-0072); the Nomad,
+// Kubernetes and Azure drivers ignore it (an Azure connection launches in
+// its one launch-defaults location, which CheckPlacement holds an
+// allocation's location to).
 func (s *Store) ActuationDriver(ctx context.Context, id, location string) (infraprovision.Driver, error) {
 	record, err := s.get(ctx, id)
 	if err != nil {
@@ -47,6 +54,8 @@ func (s *Store) ActuationDriver(ctx context.Context, id, location string) (infra
 		return s.nomadActuationDriver(record)
 	case TypeKubernetes:
 		return s.kubernetesActuationDriver(record)
+	case TypeAzure:
+		return s.azureActuationDriver(record)
 	default:
 		// Unreachable: SupportsActuation's case list and this switch's
 		// case list must stay in lockstep -- a mismatch here is a bug in
@@ -118,4 +127,43 @@ func (s *Store) kubernetesActuationDriver(record *Account) (infraprovision.Drive
 		return nil, fmt.Errorf("kubernetes: configure client: %w", err)
 	}
 	return kubernetesdriver.New(clientset, record.LaunchKubernetesNamespace, defaults), nil
+}
+
+// azureActuationDriver needs only the resource group, which every
+// operation -- teardown included -- is scoped to: the rest of the launch
+// shape is checked by the driver when it creates a VM, so changing launch
+// defaults never strands an existing allocation's teardown.
+func (s *Store) azureActuationDriver(record *Account) (infraprovision.Driver, error) {
+	if record.LaunchAzureResourceGroup == "" {
+		return nil, fmt.Errorf("%w: configure launch defaults for this connection before allocating against it: a resource group, location, VM size and subnet", ErrInvalid)
+	}
+	var secret azureSecret
+	if err := json.Unmarshal([]byte(record.Secret), &secret); err != nil {
+		return nil, fmt.Errorf("azure secret: %w", err)
+	}
+	cred, err := azidentity.NewClientSecretCredential(secret.TenantID, secret.ClientID, secret.ClientSecret, nil)
+	if err != nil {
+		return nil, fmt.Errorf("azure: build credential: %w", err)
+	}
+	vms, err := armcompute.NewVirtualMachinesClient(secret.SubscriptionID, cred, nil)
+	if err != nil {
+		return nil, fmt.Errorf("azure: build compute client: %w", err)
+	}
+	ips, err := armnetwork.NewPublicIPAddressesClient(secret.SubscriptionID, cred, nil)
+	if err != nil {
+		return nil, fmt.Errorf("azure: build network client: %w", err)
+	}
+	nics, err := armnetwork.NewInterfacesClient(secret.SubscriptionID, cred, nil)
+	if err != nil {
+		return nil, fmt.Errorf("azure: build network client: %w", err)
+	}
+	return azuredriver.New(vms, ips, nics, azuredriver.LaunchDefaults{
+		ResourceGroup:          record.LaunchAzureResourceGroup,
+		Location:               record.LaunchAzureLocation,
+		VMSize:                 record.LaunchAzureVMSize,
+		Image:                  record.LaunchAzureImage,
+		SubnetID:               record.LaunchAzureSubnetID,
+		NetworkSecurityGroupID: record.LaunchAzureNetworkSecurityGroupID,
+		SSHPublicKey:           record.LaunchAzureSSHPublicKey,
+	}), nil
 }

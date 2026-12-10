@@ -63,6 +63,18 @@ function blankKubernetesLaunchDefaultsDraft(connection: InfrastructureConnection
   };
 }
 
+/** Draft for the "Launch defaults" dialog's Azure analog (issue #527): the
+ *  VM every estavelle or aven allocated against the connection becomes. */
+type AzureLaunchDefaultsDraft = { resourceGroup: string; location: string; vmSize: string; image: string; subnetId: string; networkSecurityGroupId: string; sshPublicKey: string };
+function blankAzureLaunchDefaultsDraft(connection: InfrastructureConnection): AzureLaunchDefaultsDraft {
+  return {
+    resourceGroup: connection.launch_azure_resource_group ?? "", location: connection.launch_azure_location ?? "",
+    vmSize: connection.launch_azure_vm_size ?? "", image: connection.launch_azure_image ?? "",
+    subnetId: connection.launch_azure_subnet_id ?? "", networkSecurityGroupId: connection.launch_azure_network_security_group_id ?? "",
+    sshPublicKey: connection.launch_azure_ssh_public_key ?? "",
+  };
+}
+
 type ConnectionDraft = {
   type: ConnectionType;
   mode: ConnectionMode;
@@ -134,6 +146,8 @@ export function InfrastructureConnections() {
   const [nomadLaunchDefaultsDraft, setNomadLaunchDefaultsDraft] = useState<NomadLaunchDefaultsDraft>();
   const [kubernetesLaunchDefaultsFor, setKubernetesLaunchDefaultsFor] = useState<InfrastructureConnection>();
   const [kubernetesLaunchDefaultsDraft, setKubernetesLaunchDefaultsDraft] = useState<KubernetesLaunchDefaultsDraft>();
+  const [azureLaunchDefaultsFor, setAzureLaunchDefaultsFor] = useState<InfrastructureConnection>();
+  const [azureLaunchDefaultsDraft, setAzureLaunchDefaultsDraft] = useState<AzureLaunchDefaultsDraft>();
   // Issue #561/ADR-0077: the images/versions an admin has approved this
   // connection to launch -- the server actually validates an allocation's
   // or replacement's `image` against this list, not a free-form string.
@@ -226,6 +240,18 @@ export function InfrastructureConnections() {
       setKubernetesLaunchDefaultsFor(undefined);
     }
   };
+  const saveAzureLaunchDefaults = async () => {
+    if (!azureLaunchDefaultsFor || !azureLaunchDefaultsDraft) return;
+    const draft = azureLaunchDefaultsDraft;
+    const defaults = {
+      resource_group: draft.resourceGroup.trim(), location: draft.location.trim(), vm_size: draft.vmSize.trim(),
+      image: draft.image.trim() || undefined, subnet_id: draft.subnetId.trim(),
+      network_security_group_id: draft.networkSecurityGroupId.trim() || undefined, ssh_public_key: draft.sshPublicKey.trim() || undefined,
+    };
+    if (await run(() => api.updateInfrastructureConnectionAzureLaunchDefaults(azureLaunchDefaultsFor.id, defaults), `Launch defaults for ${azureLaunchDefaultsFor.label || azureLaunchDefaultsFor.type} were saved.`)) {
+      setAzureLaunchDefaultsFor(undefined);
+    }
+  };
 
   return <section>
     <h2>Infrastructure connections</h2>
@@ -250,6 +276,8 @@ export function InfrastructureConnections() {
                 <button onClick={() => { setNomadLaunchDefaultsFor(connection); setNomadLaunchDefaultsDraft(blankNomadLaunchDefaultsDraft(connection)); }}>Launch defaults</button>}
               {connection.type === "kubernetes" && connection.mode === "read_write" &&
                 <button onClick={() => { setKubernetesLaunchDefaultsFor(connection); setKubernetesLaunchDefaultsDraft(blankKubernetesLaunchDefaultsDraft(connection)); }}>Launch defaults</button>}
+              {connection.type === "azure" && connection.mode === "read_write" &&
+                <button onClick={() => { setAzureLaunchDefaultsFor(connection); setAzureLaunchDefaultsDraft(blankAzureLaunchDefaultsDraft(connection)); }}>Launch defaults</button>}
               {" "}{connection.supports_allocation && connection.mode === "read_write" &&
                 <button onClick={() => { setNewApprovedImage(""); setNewApprovedImageLabel(""); setApprovedImagesFor(connection); }}>Approved images</button>}
               {" "}<button className="danger" onClick={() => removeConnection(connection)}>Remove</button>
@@ -383,6 +411,23 @@ export function InfrastructureConnections() {
         <p className="lede">CPU and memory use Kubernetes's own quantity syntax, and are used as both the Pod's request and its limit.</p>
         <label>Service account (optional)<input aria-label="Launch Kubernetes service account" value={kubernetesLaunchDefaultsDraft.serviceAccount} onChange={(event) => setKubernetesLaunchDefaultsDraft((current) => current && { ...current, serviceAccount: event.target.value })} /></label>
         <div className="actions"><button type="button" onClick={() => setKubernetesLaunchDefaultsFor(undefined)}>Cancel</button><button className="primary" type="submit">Save launch defaults</button></div>
+      </form>}
+    </Dialog>
+
+    <Dialog open={Boolean(azureLaunchDefaultsFor)} title="Launch defaults" onClose={() => setAzureLaunchDefaultsFor(undefined)}>
+      <p>The virtual machine each estavelle or aven allocated against {azureLaunchDefaultsFor?.label || azureLaunchDefaultsFor?.type} becomes — set once here, not on the allocation itself. Each one gets its own static public IP and runs the release's container under Docker.</p>
+      {azureLaunchDefaultsDraft && <form onSubmit={(event) => { event.preventDefault(); void saveAzureLaunchDefaults(); }}>
+        <label>Resource group<input aria-label="Launch Azure resource group" placeholder="karst" required value={azureLaunchDefaultsDraft.resourceGroup} onChange={(event) => setAzureLaunchDefaultsDraft((current) => current && { ...current, resourceGroup: event.target.value })} /></label>
+        <label>Location<input aria-label="Launch Azure location" placeholder="eastus" required value={azureLaunchDefaultsDraft.location} onChange={(event) => setAzureLaunchDefaultsDraft((current) => current && { ...current, location: event.target.value })} /></label>
+        <p className="lede">The subnet's own region. Allocations against this connection must pick this location.</p>
+        <label>VM size<input aria-label="Launch Azure VM size" placeholder="Standard_B1s" required value={azureLaunchDefaultsDraft.vmSize} onChange={(event) => setAzureLaunchDefaultsDraft((current) => current && { ...current, vmSize: event.target.value })} /></label>
+        <label>Subnet ID<input aria-label="Launch Azure subnet ID" placeholder="/subscriptions/…/resourceGroups/karst/providers/Microsoft.Network/virtualNetworks/karst/subnets/default" required value={azureLaunchDefaultsDraft.subnetId} onChange={(event) => setAzureLaunchDefaultsDraft((current) => current && { ...current, subnetId: event.target.value })} /></label>
+        <label>Network security group ID (optional)<input aria-label="Launch Azure network security group ID" value={azureLaunchDefaultsDraft.networkSecurityGroupId} onChange={(event) => setAzureLaunchDefaultsDraft((current) => current && { ...current, networkSecurityGroupId: event.target.value })} /></label>
+        <p className="lede">A Standard public IP lets nothing in unless a network security group on the interface or the subnet allows it: TCP and UDP 443 and UDP 3478 for estavelles, UDP 51820 for avens.</p>
+        <label>Image (optional)<input aria-label="Launch Azure image" placeholder="Canonical:ubuntu-24_04-lts:server:latest" value={azureLaunchDefaultsDraft.image} onChange={(event) => setAzureLaunchDefaultsDraft((current) => current && { ...current, image: event.target.value })} /></label>
+        <label>SSH public key (optional)<input aria-label="Launch Azure SSH public key" value={azureLaunchDefaultsDraft.sshPublicKey} onChange={(event) => setAzureLaunchDefaultsDraft((current) => current && { ...current, sshPublicKey: event.target.value })} /></label>
+        <p className="lede">Without a key, nobody can log in to the VMs.</p>
+        <div className="actions"><button type="button" onClick={() => setAzureLaunchDefaultsFor(undefined)}>Cancel</button><button className="primary" type="submit">Save launch defaults</button></div>
       </form>}
     </Dialog>
 

@@ -498,6 +498,13 @@ func consoleMutations() []consoleCase {
 			want: []int{http.StatusNotFound}, template: "/karst/v1/infrastructure-connections/{connectionId}/kubernetes-launch-defaults",
 		},
 		{
+			// GitHub issue #527's Azure analog of the cases above.
+			name: "update an infrastructure connection's Azure launch defaults", method: http.MethodPut,
+			path: "/karst/v1/infrastructure-connections/unknown-connection-id/azure-launch-defaults",
+			body: `{"resource_group":"karst","location":"eastus","vm_size":"Standard_B1s","subnet_id":"/subscriptions/s/resourceGroups/karst/providers/Microsoft.Network/virtualNetworks/v/subnets/default"}`,
+			want: []int{http.StatusNotFound}, template: "/karst/v1/infrastructure-connections/{connectionId}/azure-launch-defaults",
+		},
+		{
 			// ADR-0072: an AWS connection's placements -- same "unknown-*"
 			// 404 shape; placement rules are covered in infraconnections'
 			// placement_test.go.

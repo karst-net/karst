@@ -121,6 +121,7 @@ function ProvisionAven({ onClose, onProvisioned }: { onClose: () => void; onProv
       {connection?.type === "aws" && connection.aven_capable === false && <p role="status">This AWS connection has no EC2 placement, and Fargate cannot run an aven (no NET_ADMIN or TUN device). Deploy a launch-defaults stack with ComputeType=ec2 and add it under Placements in Settings first.</p>}
       {connection?.type === "nomad" && !connection.launch_nomad_aven_job_id && <p role="status">This Nomad connection has no aven job. Register a parameterized karstd job and set it as the aven job ID in Settings first.</p>}
       {connection?.type === "kubernetes" && !connection.launch_kubernetes_namespace && <p role="status">This Kubernetes connection has no namespace. Set one in its launch defaults in Settings first.</p>}
+      {connection?.type === "azure" && connection.aven_capable === false && <p role="status">This Azure connection's launch defaults are incomplete. Set its resource group, location, VM size and subnet in Settings first.</p>}
       {connectionId && (resources.loading || authorizedLocations.loading
         ? <p>Loading locations…</p>
         : resources.error ? <Failure message={resources.error} retry={resources.reload} />

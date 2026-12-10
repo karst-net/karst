@@ -2865,7 +2865,7 @@ type GroupLocation struct {
 
 // InfrastructureConnection defines model for InfrastructureConnection.
 type InfrastructureConnection struct {
-	// AvenCapable Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set.
+	// AvenCapable Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set.
 	AvenCapable      *bool      `json:"aven_capable,omitempty"`
 	CreatedAt        *time.Time `json:"created_at,omitempty"`
 	Id               *string    `json:"id,omitempty"`
@@ -2873,7 +2873,18 @@ type InfrastructureConnection struct {
 	LastError        *string    `json:"last_error,omitempty"`
 	LastValidatedAt  *time.Time `json:"last_validated_at,omitempty"`
 	Lat              *float32   `json:"lat,omitempty"`
-	LaunchClusterArn *string    `json:"launch_cluster_arn,omitempty"`
+	LaunchAzureImage *string    `json:"launch_azure_image,omitempty"`
+
+	// LaunchAzureLocation The one Azure region this connection launches in; an allocation against it must request this location.
+	LaunchAzureLocation               *string `json:"launch_azure_location,omitempty"`
+	LaunchAzureNetworkSecurityGroupId *string `json:"launch_azure_network_security_group_id,omitempty"`
+
+	// LaunchAzureResourceGroup GitHub issue #527. The Azure VM shape estavelle and aven allocations launch with -- meaningful only for a read-write Azure connection, set via PUT .../azure-launch-defaults.
+	LaunchAzureResourceGroup *string `json:"launch_azure_resource_group,omitempty"`
+	LaunchAzureSshPublicKey  *string `json:"launch_azure_ssh_public_key,omitempty"`
+	LaunchAzureSubnetId      *string `json:"launch_azure_subnet_id,omitempty"`
+	LaunchAzureVmSize        *string `json:"launch_azure_vm_size,omitempty"`
+	LaunchClusterArn         *string `json:"launch_cluster_arn,omitempty"`
 
 	// LaunchComputeType fargate (the default, including empty) for a normal AZ/region. ec2 for a Local Zone target -- AWS Fargate is not supported there at all -- actuating instead against the EC2 capacity provider launch_ec2_capacity_provider names.
 	LaunchComputeType *InfrastructureConnectionLaunchComputeType `json:"launch_compute_type,omitempty"`
@@ -2919,7 +2930,7 @@ type InfrastructureConnection struct {
 	// Status Empty until the first resources (Discover) call completes.
 	Status *InfrastructureConnectionStatus `json:"status,omitempty"`
 
-	// SupportsAllocation True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad and kubernetes today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
+	// SupportsAllocation True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes and azure today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
 	SupportsAllocation bool                         `json:"supports_allocation"`
 	Type               InfrastructureConnectionType `json:"type"`
 }
@@ -2935,6 +2946,28 @@ type InfrastructureConnectionStatus string
 
 // InfrastructureConnectionType defines model for InfrastructureConnection.Type.
 type InfrastructureConnectionType string
+
+// InfrastructureConnectionAzureLaunchDefaults GitHub issue #527. The Azure analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Azure connection; refused otherwise. Each allocation becomes one Linux VM (with its own static Standard public IP and network interface) in resource_group and location, running the release's container image under Docker via cloud-init. resource_group, location, vm_size and subnet_id are required before allocating.
+type InfrastructureConnectionAzureLaunchDefaults struct {
+	// Image Marketplace URN (publisher:offer:sku:version) or image resource ID. Empty means Canonical:ubuntu-24_04-lts:server:latest. Must run cloud-init and offer Docker as the docker.io package.
+	Image *string `json:"image,omitempty"`
+
+	// Location Azure region name, e.g. eastus -- the subnet's own region.
+	Location *string `json:"location,omitempty"`
+
+	// NetworkSecurityGroupId Optional, attached to each VM's interface. A Standard public IP admits nothing inbound unless a network security group on the interface or subnet allows it: TCP/UDP 443 and UDP 3478 for an estavelle, UDP 51820 for an aven.
+	NetworkSecurityGroupId *string `json:"network_security_group_id,omitempty"`
+	ResourceGroup          *string `json:"resource_group,omitempty"`
+
+	// SshPublicKey Optional authorized_keys line for each VM's karst user. Empty means a throwaway key
+	SshPublicKey *string `json:"ssh_public_key,omitempty"`
+
+	// SubnetId Full resource ID of the subnet VMs join.
+	SubnetId *string `json:"subnet_id,omitempty"`
+
+	// VmSize e.g. Standard_B1s.
+	VmSize *string `json:"vm_size,omitempty"`
+}
 
 // InfrastructureConnectionCreate defines model for InfrastructureConnectionCreate.
 type InfrastructureConnectionCreate struct {
@@ -4008,6 +4041,9 @@ type CreateInfrastructureConnectionJSONRequestBody = InfrastructureConnectionCre
 
 // ApproveInfrastructureConnectionImageJSONRequestBody defines body for ApproveInfrastructureConnectionImage for application/json ContentType.
 type ApproveInfrastructureConnectionImageJSONRequestBody = ApprovedImageCreate
+
+// UpdateInfrastructureConnectionAzureLaunchDefaultsJSONRequestBody defines body for UpdateInfrastructureConnectionAzureLaunchDefaults for application/json ContentType.
+type UpdateInfrastructureConnectionAzureLaunchDefaultsJSONRequestBody = InfrastructureConnectionAzureLaunchDefaults
 
 // UpdateInfrastructureConnectionKubernetesLaunchDefaultsJSONRequestBody defines body for UpdateInfrastructureConnectionKubernetesLaunchDefaults for application/json ContentType.
 type UpdateInfrastructureConnectionKubernetesLaunchDefaultsJSONRequestBody = InfrastructureConnectionKubernetesLaunchDefaults

@@ -126,7 +126,8 @@ relay hop only, alongside the system roots.
 - **Version replacement** (#560's zero-downtime pattern) for avens: bring up
   the new aven, move the routes, drain the old one.
 - **Co-location** of an estavelle and an aven on one instance.
-- **Azure and GCP** drivers (#527/#528); avens follow them.
+- **Azure and GCP** drivers (#527/#528); avens follow them. Azure's
+  shipped with avens from the start (#527); GCP's is still open.
 
 ## Alternatives rejected
 
