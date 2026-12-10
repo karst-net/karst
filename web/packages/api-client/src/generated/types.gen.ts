@@ -1215,11 +1215,19 @@ export type InfrastructureConnection = {
     launch_azure_network_security_group_id?: string;
     launch_azure_ssh_public_key?: string;
     /**
-     * True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes and azure today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
+     * GitHub issue #528. The Compute Engine instance shape estavelle and aven allocations launch with -- meaningful only for a read-write GCP connection, set via PUT .../gcp-launch-defaults. The zone's region is the one location an allocation against this connection may request.
+     */
+    launch_gcp_zone?: string;
+    launch_gcp_machine_type?: string;
+    launch_gcp_image?: string;
+    launch_gcp_network?: string;
+    launch_gcp_subnetwork?: string;
+    /**
+     * True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes, azure and gcp today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
      */
     supports_allocation: boolean;
     /**
-     * Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set.
+     * Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set. GCP: false until the zone and machine type are set.
      */
     aven_capable?: boolean;
     /**
@@ -1357,6 +1365,32 @@ export type InfrastructureConnectionAzureLaunchDefaults = {
      * Optional authorized_keys line for each VM's karst user. Empty means a throwaway key
      */
     ssh_public_key?: string;
+};
+
+/**
+ * GitHub issue #528. The GCP analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write GCP connection; refused otherwise. Each allocation becomes one Compute Engine instance in zone, with an ephemeral external IP and no service account, running the release's container image under Docker via cloud-init. zone and machine_type are required before allocating.
+ */
+export type InfrastructureConnectionGcpLaunchDefaults = {
+    /**
+     * GCE zone, e.g. us-central1-a. Its region (us-central1) is where allocations against this connection must be.
+     */
+    zone?: string;
+    /**
+     * e.g. e2-small.
+     */
+    machine_type?: string;
+    /**
+     * Boot image or image family path. Empty means projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64. Must run cloud-init from user-data and offer Docker as the docker.io package.
+     */
+    image?: string;
+    /**
+     * VPC network name or path. Empty means the project's default network. Ignored when subnetwork is set. Firewall rules must admit TCP/UDP 443 and UDP 3478 to instances tagged karst-estavelle, and UDP 51820 to instances tagged karst-aven.
+     */
+    network?: string;
+    /**
+     * Subnetwork name (in the zone's region) or path; required on a custom-mode network.
+     */
+    subnetwork?: string;
 };
 
 export type DiscoveredResource = {
@@ -1731,11 +1765,19 @@ export type InfrastructureConnectionWritable = {
     launch_azure_network_security_group_id?: string;
     launch_azure_ssh_public_key?: string;
     /**
-     * True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes and azure today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
+     * GitHub issue #528. The Compute Engine instance shape estavelle and aven allocations launch with -- meaningful only for a read-write GCP connection, set via PUT .../gcp-launch-defaults. The zone's region is the one location an allocation against this connection may request.
+     */
+    launch_gcp_zone?: string;
+    launch_gcp_machine_type?: string;
+    launch_gcp_image?: string;
+    launch_gcp_network?: string;
+    launch_gcp_subnetwork?: string;
+    /**
+     * True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes, azure and gcp today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
      */
     supports_allocation: boolean;
     /**
-     * Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set.
+     * Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set. GCP: false until the zone and machine type are set.
      */
     aven_capable?: boolean;
     /**
@@ -5580,6 +5622,37 @@ export type UpdateInfrastructureConnectionAzureLaunchDefaultsResponses = {
 };
 
 export type UpdateInfrastructureConnectionAzureLaunchDefaultsResponse = UpdateInfrastructureConnectionAzureLaunchDefaultsResponses[keyof UpdateInfrastructureConnectionAzureLaunchDefaultsResponses];
+
+export type UpdateInfrastructureConnectionGcpLaunchDefaultsData = {
+    body: InfrastructureConnectionGcpLaunchDefaults;
+    path: {
+        connectionId: string;
+    };
+    query?: never;
+    url: '/infrastructure-connections/{connectionId}/gcp-launch-defaults';
+};
+
+export type UpdateInfrastructureConnectionGcpLaunchDefaultsErrors = {
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type UpdateInfrastructureConnectionGcpLaunchDefaultsError = UpdateInfrastructureConnectionGcpLaunchDefaultsErrors[keyof UpdateInfrastructureConnectionGcpLaunchDefaultsErrors];
+
+export type UpdateInfrastructureConnectionGcpLaunchDefaultsResponses = {
+    /**
+     * Updated connection
+     */
+    200: InfrastructureConnection;
+};
+
+export type UpdateInfrastructureConnectionGcpLaunchDefaultsResponse = UpdateInfrastructureConnectionGcpLaunchDefaultsResponses[keyof UpdateInfrastructureConnectionGcpLaunchDefaultsResponses];
 
 export type GetBedrockData = {
     body?: never;

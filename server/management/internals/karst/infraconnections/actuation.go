@@ -30,12 +30,12 @@ import (
 // actuating caller in this package.
 //
 // Returns ErrUnsupportedType for any connection whose Type has no driver
-// registered (see Type.SupportsActuation) -- GCP and LXD today.
+// registered (see Type.SupportsActuation) -- LXD today.
 //
 // location picks an AWS connection's placement (ADR-0072); the Nomad,
-// Kubernetes and Azure drivers ignore it (an Azure connection launches in
-// its one launch-defaults location, which CheckPlacement holds an
-// allocation's location to).
+// Kubernetes, Azure and GCP drivers ignore it (an Azure or GCP connection
+// launches in its one launch-defaults location or zone, which
+// CheckPlacement holds an allocation's location to).
 func (s *Store) ActuationDriver(ctx context.Context, id, location string) (infraprovision.Driver, error) {
 	record, err := s.get(ctx, id)
 	if err != nil {
@@ -56,6 +56,8 @@ func (s *Store) ActuationDriver(ctx context.Context, id, location string) (infra
 		return s.kubernetesActuationDriver(record)
 	case TypeAzure:
 		return s.azureActuationDriver(record)
+	case TypeGCP:
+		return s.gcpActuationDriver(ctx, record)
 	default:
 		// Unreachable: SupportsActuation's case list and this switch's
 		// case list must stay in lockstep -- a mismatch here is a bug in

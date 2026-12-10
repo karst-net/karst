@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # ADR-0067: One provisioning workflow, with the cloud mechanism hidden behind a driver
 
-- **Status:** Accepted and implemented — the `infraprovision.Driver` abstraction (AWS, Nomad; #550), the collapsed console "Add relay" workflow (#551), the Kubernetes driver added in a follow-up, and the Azure driver (#527, estavelles and avens) are all shipped
+- **Status:** Accepted and implemented — the `infraprovision.Driver` abstraction (AWS, Nomad; #550), the collapsed console "Add relay" workflow (#551), the Kubernetes driver added in a follow-up, the Azure driver (#527) and the GCP driver (#528), both for estavelles and avens, are all shipped
 - **Date:** 2026-11-07
 - **Deciders:** Project owner
 - **Related:** ADR-0045, ADR-0058, ADR-0059, ADR-0062, ADR-0063, ADR-0065, ADR-0066
@@ -159,7 +159,8 @@ func (s *Store) ActuationDriver(ctx context.Context, id string) (infraprovision.
 
 It looks up the connection, checks a small registry keyed by
 `Account.Type`, and returns a typed `ErrUnsupportedType` for any type with
-no registered driver — today that is `azure`, `gcp`, `lxd`.
+no registered driver — today that is `lxd` (`azure` and `gcp` gained drivers
+in #527 and #528; see the addenda below).
 `relayalloc/awsdrive_loop.go` is generalized to call through this interface
 instead of the EC2 SDK by name; its control flow (provision → grant → ready,
 revoke → deprovision, crash-safe retry by re-describing before creating)
@@ -257,6 +258,43 @@ reason Fargate is for avens: no `NET_ADMIN`, no `/dev/net/tun`.
   enroll secrets, a binary and provider plugins on the control host, and a
   licence question, all for no less per-provider code.
 
+### Addendum (2026-12-09): the GCP driver (GitHub issue #528)
+
+`infraprovision/gcpdriver` is the fifth driver, and Azure's twin: both
+workloads, one Linux VM each, booted from the same cloud-init document,
+which now lives in `infraprovision/vmboot` so the VM-side layout (env
+file, launch script, systemd unit) is identical on both clouds.
+
+- **Resources.** One Compute Engine instance per allocation, named
+  `karst-estavelle-<id>` or `karst-aven-<id>`, labelled
+  `karst-pool=<allocation id>`, network-tagged with its workload for
+  firewall rules, with an ephemeral external IP, an auto-deleted boot disk
+  and no service account. The instance ID is `<zone>/<name>`, so teardown
+  survives a change to the launch zone; `ActuationDriver` needs no launch
+  defaults at all. `Create` waits (bounded) for the insert operation, so
+  a quota or configuration error fails the allocation at once rather than
+  leaving no instance to find. `Destroy` reports
+  `infraprovision.ErrStillDeleting` while GCE is still deleting.
+- **Launch defaults.** Zone and machine type are required; image (default:
+  the Ubuntu LTS image family), network and subnetwork are optional. The
+  connection launches in one zone, so `CheckPlacement` refuses an
+  allocation in any region but that zone's.
+- **Enrollment convention.** The instance's `user-data` metadata is the
+  `vmboot` cloud-init document. GCE differs from Azure in two ways:
+  - *Estavelle:* the GCE metadata server does report the external IP, so
+    nothing is reserved ahead of time; the launch script reads the
+    address from the metadata server and passes it as `KARST_ADDRESS`.
+    The TLS server name is a metadata item, since label values cannot hold
+    dots.
+  - *Aven:* the invitation and image are metadata items
+    (`karst-invitation`, `karst-image`), read by the launch script on every
+    start rather than written to the env file. GCE has no Run Command, so
+    `Rekey` updates the two items and resets the instance; a reset keeps
+    the disk (and karstd's state) and the external IP.
+- **Setup.** No template: two firewall rules and
+  `roles/compute.instanceAdmin.v1` for the connection's service account
+  (`deploy/gcp/README.md`).
+
 ### Alternatives rejected
 
 - **Reuse the Rust `Driver` trait from Go directly.** Rejected: no
@@ -289,9 +327,9 @@ reason Fargate is for avens: no `NET_ADMIN`, no `/dev/net/tun`.
   once requested, specifically *because* `bins/karst-scaler-k8s`'s
   `K8sDriver` gave it a concrete reference to build the third driver's own
   enrollment convention against, the same way AWS's own port had one — see
-  "v1 driver scope" above. Azure, GCP, and LXD still have neither a
-  requester nor a reference implementation to build from, so they remain
-  out of scope.
+  "v1 driver scope" above. Azure and GCP followed later (#527, #528); LXD
+  still has neither a requester nor a reference implementation to build
+  from, so it remains out of scope.
 - **Leave the connection picker unfiltered and rely on the clearer
   request-time error alone.** Rejected: a clear rejection *after* filling
   in a whole form is still worse than not offering the dead end in the

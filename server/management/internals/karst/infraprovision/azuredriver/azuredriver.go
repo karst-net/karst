@@ -41,6 +41,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/netbirdio/netbird/management/internals/karst/infraprovision"
+	"github.com/netbirdio/netbird/management/internals/karst/infraprovision/vmboot"
 )
 
 // Tag keys on every resource this driver creates. Azure tag names may not
@@ -213,12 +214,12 @@ func (d *Driver) Create(ctx context.Context, allocationID string, req infraprovi
 	}
 	var customData string
 	if req.Workload == infraprovision.WorkloadAven {
-		customData, err = avenCloudConfig(req)
+		customData, err = vmboot.AvenCloudConfig(req, vmboot.Options{})
 	} else {
 		if address == "" {
 			return infraprovision.Instance{}, driverErr("public IP %s has no address yet", publicIPName(name))
 		}
-		customData, err = estavelleCloudConfig(req, tlsServerName, address)
+		customData, err = vmboot.EstavelleCloudConfig(req, tlsServerName, vmboot.Options{PublicIP: address})
 	}
 	if err != nil {
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}
@@ -577,7 +578,7 @@ func (d *Driver) Rekey(ctx context.Context, instanceID, allocationID string, req
 	if state := provisioningState(vm); state != "Succeeded" {
 		return infraprovision.Instance{}, driverErr("virtual machine %s is %s, not ready to re-key", name, strings.ToLower(state))
 	}
-	script, err := avenRekeyScript(req)
+	script, err := vmboot.AvenRekeyScript(req)
 	if err != nil {
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}
 	}
@@ -587,7 +588,7 @@ func (d *Driver) Rekey(ctx context.Context, instanceID, allocationID string, req
 	if err != nil {
 		return infraprovision.Instance{}, driverErr("restart the aven on %s: %s", name, err)
 	}
-	if !strings.Contains(output, rekeyDone) {
+	if !strings.Contains(output, vmboot.RekeyDone) {
 		return infraprovision.Instance{}, driverErr("restart the aven on %s: the script did not finish: %s", name, strings.TrimSpace(output))
 	}
 	return infraprovision.Instance{ID: name}, nil

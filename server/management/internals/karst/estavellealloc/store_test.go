@@ -198,11 +198,11 @@ func TestCreateRejectsAClusterConnectionWithNoDeclaredLocation(t *testing.T) {
 func TestCreateRejectsAnUnsupportedConnectionType(t *testing.T) {
 	e := fixture(t)
 	ctx := WithAccount(context.Background(), "a")
-	// GCP: Kubernetes (ADR-0067) and then Azure (GitHub issue #527)
-	// gained drivers, so neither belongs in this test any more. GCP has no
-	// infraprovision.Driver and, as a cloud type, needs no declared-location
-	// fixture; this check must fail before reaching location logic anyway.
-	connection := infraconnections.Account{ID: "conn-gcp", AccountID: "a", Type: infraconnections.TypeGCP, Mode: infraconnections.ModeReadOnly, Label: "gcp"}
+	// LXD: Kubernetes (ADR-0067), Azure (GitHub issue #527) and GCP
+	// (#528) gained drivers, so none belongs in this test any more. LXD has
+	// no infraprovision.Driver; this check must fail before reaching
+	// location logic.
+	connection := infraconnections.Account{ID: "conn-lxd", AccountID: "a", Type: infraconnections.TypeLXD, Mode: infraconnections.ModeReadOnly, Label: "lxd"}
 	require.NoError(t, e.db.Create(&connection).Error)
 	draft := e.draft()
 	draft.InfraConnectionID = connection.ID
@@ -211,7 +211,7 @@ func TestCreateRejectsAnUnsupportedConnectionType(t *testing.T) {
 	_, err := e.store.Create(ctx, draft)
 
 	require.ErrorIs(t, err, ErrInvalid)
-	require.ErrorContains(t, err, `"gcp"`)
+	require.ErrorContains(t, err, `"lxd"`)
 	var count int64
 	require.NoError(t, e.db.Model(&Allocation{}).Count(&count).Error)
 	require.Zero(t, count, "a connection type with no driver must never reach StateRequested")

@@ -2865,7 +2865,7 @@ type GroupLocation struct {
 
 // InfrastructureConnection defines model for InfrastructureConnection.
 type InfrastructureConnection struct {
-	// AvenCapable Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set.
+	// AvenCapable Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set. GCP: false until the zone and machine type are set.
 	AvenCapable      *bool      `json:"aven_capable,omitempty"`
 	CreatedAt        *time.Time `json:"created_at,omitempty"`
 	Id               *string    `json:"id,omitempty"`
@@ -2893,9 +2893,16 @@ type InfrastructureConnection struct {
 	// LaunchEc2CapacityProvider Required when launch_compute_type is ec2
 	LaunchEc2CapacityProvider *string `json:"launch_ec2_capacity_provider,omitempty"`
 	LaunchExecutionRoleArn    *string `json:"launch_execution_role_arn,omitempty"`
-	LaunchKubernetesCpu       *string `json:"launch_kubernetes_cpu,omitempty"`
-	LaunchKubernetesImage     *string `json:"launch_kubernetes_image,omitempty"`
-	LaunchKubernetesMemory    *string `json:"launch_kubernetes_memory,omitempty"`
+	LaunchGcpImage            *string `json:"launch_gcp_image,omitempty"`
+	LaunchGcpMachineType      *string `json:"launch_gcp_machine_type,omitempty"`
+	LaunchGcpNetwork          *string `json:"launch_gcp_network,omitempty"`
+	LaunchGcpSubnetwork       *string `json:"launch_gcp_subnetwork,omitempty"`
+
+	// LaunchGcpZone GitHub issue #528. The Compute Engine instance shape estavelle and aven allocations launch with -- meaningful only for a read-write GCP connection, set via PUT .../gcp-launch-defaults. The zone's region is the one location an allocation against this connection may request.
+	LaunchGcpZone          *string `json:"launch_gcp_zone,omitempty"`
+	LaunchKubernetesCpu    *string `json:"launch_kubernetes_cpu,omitempty"`
+	LaunchKubernetesImage  *string `json:"launch_kubernetes_image,omitempty"`
+	LaunchKubernetesMemory *string `json:"launch_kubernetes_memory,omitempty"`
 
 	// LaunchKubernetesNamespace ADR-0067. The Kubernetes launch shape an ADR-0063 relay allocation actuates against -- meaningful only for a read-write Kubernetes connection, set via PUT .../kubernetes-launch-defaults.
 	LaunchKubernetesNamespace      *string `json:"launch_kubernetes_namespace,omitempty"`
@@ -2930,7 +2937,7 @@ type InfrastructureConnection struct {
 	// Status Empty until the first resources (Discover) call completes.
 	Status *InfrastructureConnectionStatus `json:"status,omitempty"`
 
-	// SupportsAllocation True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes and azure today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
+	// SupportsAllocation True if this connection's type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes, azure and gcp today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.
 	SupportsAllocation bool                         `json:"supports_allocation"`
 	Type               InfrastructureConnectionType `json:"type"`
 }
@@ -2987,6 +2994,24 @@ type InfrastructureConnectionCreateMode string
 
 // InfrastructureConnectionCreateType defines model for InfrastructureConnectionCreate.Type.
 type InfrastructureConnectionCreateType string
+
+// InfrastructureConnectionGCPLaunchDefaults GitHub issue #528. The GCP analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write GCP connection; refused otherwise. Each allocation becomes one Compute Engine instance in zone, with an ephemeral external IP and no service account, running the release's container image under Docker via cloud-init. zone and machine_type are required before allocating.
+type InfrastructureConnectionGCPLaunchDefaults struct {
+	// Image Boot image or image family path. Empty means projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64. Must run cloud-init from user-data and offer Docker as the docker.io package.
+	Image *string `json:"image,omitempty"`
+
+	// MachineType e.g. e2-small.
+	MachineType *string `json:"machine_type,omitempty"`
+
+	// Network VPC network name or path. Empty means the project's default network. Ignored when subnetwork is set. Firewall rules must admit TCP/UDP 443 and UDP 3478 to instances tagged karst-estavelle, and UDP 51820 to instances tagged karst-aven.
+	Network *string `json:"network,omitempty"`
+
+	// Subnetwork Subnetwork name (in the zone's region) or path; required on a custom-mode network.
+	Subnetwork *string `json:"subnetwork,omitempty"`
+
+	// Zone GCE zone, e.g. us-central1-a. Its region (us-central1) is where allocations against this connection must be.
+	Zone *string `json:"zone,omitempty"`
+}
 
 // InfrastructureConnectionKubernetesLaunchDefaults ADR-0067. The Kubernetes analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Kubernetes connection; refused otherwise. Unlike Nomad, there is no pre-registered job: this connection's own driver builds the Pod itself from these fields. cpu/memory use Kubernetes's own resource.Quantity syntax (e.g. "250m", "256Mi") and are used as both the container's request and its limit.
 type InfrastructureConnectionKubernetesLaunchDefaults struct {
@@ -4044,6 +4069,9 @@ type ApproveInfrastructureConnectionImageJSONRequestBody = ApprovedImageCreate
 
 // UpdateInfrastructureConnectionAzureLaunchDefaultsJSONRequestBody defines body for UpdateInfrastructureConnectionAzureLaunchDefaults for application/json ContentType.
 type UpdateInfrastructureConnectionAzureLaunchDefaultsJSONRequestBody = InfrastructureConnectionAzureLaunchDefaults
+
+// UpdateInfrastructureConnectionGCPLaunchDefaultsJSONRequestBody defines body for UpdateInfrastructureConnectionGCPLaunchDefaults for application/json ContentType.
+type UpdateInfrastructureConnectionGCPLaunchDefaultsJSONRequestBody = InfrastructureConnectionGCPLaunchDefaults
 
 // UpdateInfrastructureConnectionKubernetesLaunchDefaultsJSONRequestBody defines body for UpdateInfrastructureConnectionKubernetesLaunchDefaults for application/json ContentType.
 type UpdateInfrastructureConnectionKubernetesLaunchDefaultsJSONRequestBody = InfrastructureConnectionKubernetesLaunchDefaults
