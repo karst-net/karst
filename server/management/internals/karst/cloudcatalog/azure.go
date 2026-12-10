@@ -15,6 +15,7 @@ var azure = []Region{
 	{Provider: "azure", Code: "centralus", Name: "Central US (Iowa)", Lat: 41.5908, Lon: -93.6208, Kind: KindRegion},
 	{Provider: "azure", Code: "northcentralus", Name: "North Central US (Illinois)", Lat: 41.8819, Lon: -87.6278, Kind: KindRegion},
 	{Provider: "azure", Code: "southcentralus", Name: "South Central US (Texas)", Lat: 29.4167, Lon: -98.5000, Kind: KindRegion},
+	{Provider: "azure", Code: "westcentralus", Name: "West Central US (Wyoming)", Lat: 41.1400, Lon: -104.8202, Kind: KindRegion},
 	{Provider: "azure", Code: "westus", Name: "West US (California)", Lat: 37.7833, Lon: -122.4167, Kind: KindRegion},
 	{Provider: "azure", Code: "westus2", Name: "West US 2 (Washington)", Lat: 47.2330, Lon: -119.8520, Kind: KindRegion},
 	{Provider: "azure", Code: "westus3", Name: "West US 3 (Arizona)", Lat: 33.4484, Lon: -112.0740, Kind: KindRegion},
