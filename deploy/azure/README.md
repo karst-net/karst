@@ -47,6 +47,12 @@ The service principal itself (tenant, client ID and secret) is created in
 Microsoft Entra ID, not by this template. It's the same credential the
 connection's "Add connection" form asks for.
 
+For Azure Government, set the connection's cloud to "Azure Government" when
+adding it, and deploy the template with the Azure CLI signed in to that cloud
+(`az cloud set --name AzureUSGovernment`). Locations are then `usgovvirginia`,
+`usgovtexas` or `usgovarizona` (or `usdodeast` and `usdodcentral` for a DoD
+subscription).
+
 ## Launch defaults
 
 In **Settings → Infrastructure connections**, open the read-write Azure

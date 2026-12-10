@@ -1090,7 +1090,7 @@ export type CloudAccountCreate = {
     mode: 'read_only' | 'read_write';
     label?: string;
     /**
-     * Provider-shaped credential object. AWS: {access_key_id, secret_access_key, session_token?}. Azure: {tenant_id, client_id, client_secret, subscription_id}. GCP: {project_id, service_account_key: <the downloaded JSON key, as an object>}.
+     * Provider-shaped credential object. AWS: {access_key_id, secret_access_key, session_token?, partition?: aws | aws-us-gov (GovCloud)}. Azure: {tenant_id, client_id, client_secret, subscription_id, cloud?: public | usgovernment (Azure Government)}. GCP: {project_id, service_account_key: <the downloaded JSON key, as an object>}.
      */
     secret: {
         [key: string]: unknown;
@@ -1132,7 +1132,7 @@ export type InfrastructureConnectionCreate = {
     mode: 'read_only' | 'read_write';
     label?: string;
     /**
-     * Type-shaped credential object. AWS: {access_key_id, secret_access_key, session_token?}. Azure: {tenant_id, client_id, client_secret, subscription_id}. GCP: {project_id, service_account_key: <the downloaded JSON key, as an object>}. Kubernetes: {kubeconfig: <full kubeconfig file contents, as a string -- only the current-context cluster is used>}. Nomad: {address, region?, namespace?, token?, ca_cert?, client_cert?, client_key?} -- ca_cert/client_cert/client_key are PEM contents, not file paths. LXD: {address, project?, server_cert?, client_cert?, client_key?} -- server_cert pins the server's own (typically self-signed) certificate rather than naming a real CA; client_cert/client_key are PEM contents, not file paths.
+     * Type-shaped credential object. AWS: {access_key_id, secret_access_key, session_token?, partition?: aws | aws-us-gov (GovCloud)}. Azure: {tenant_id, client_id, client_secret, subscription_id, cloud?: public | usgovernment (Azure Government)}. GCP: {project_id, service_account_key: <the downloaded JSON key, as an object>}. Kubernetes: {kubeconfig: <full kubeconfig file contents, as a string -- only the current-context cluster is used>}. Nomad: {address, region?, namespace?, token?, ca_cert?, client_cert?, client_key?} -- ca_cert/client_cert/client_key are PEM contents, not file paths. LXD: {address, project?, server_cert?, client_cert?, client_key?} -- server_cert pins the server's own (typically self-signed) certificate rather than naming a real CA; client_cert/client_key are PEM contents, not file paths.
      */
     secret: {
         [key: string]: unknown;

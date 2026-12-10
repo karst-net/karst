@@ -63,8 +63,8 @@ Resources:
             Effect: Allow
             Action: cloudformation:CreateStack
             Resource:
-              - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/karst-estavelle-*/*"
-              - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/karst-aven-*/*"
+              - !Sub "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/karst-estavelle-*/*"
+              - !Sub "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/karst-aven-*/*"
             Condition:
               "Null":
                 "aws:RequestTag/karst:pool": "false"
@@ -72,8 +72,8 @@ Resources:
             Effect: Allow
             Action: cloudformation:DeleteStack
             Resource:
-              - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/karst-estavelle-*/*"
-              - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/karst-aven-*/*"
+              - !Sub "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/karst-estavelle-*/*"
+              - !Sub "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/karst-aven-*/*"
             Condition:
               "Null":
                 "aws:ResourceTag/karst:pool": "false"
@@ -81,8 +81,8 @@ Resources:
             Effect: Allow
             Action: cloudformation:DescribeStacks
             Resource:
-              - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/karst-estavelle-*/*"
-              - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/karst-aven-*/*"
+              - !Sub "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/karst-estavelle-*/*"
+              - !Sub "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/karst-aven-*/*"
           # The instance stacks run with this user's permissions, so these
           # are what CloudFormation uses to create each allocation's ECS
           # service and task definition.
@@ -125,7 +125,7 @@ Resources:
           - Sid: KarstPassExecutionRoles
             Effect: Allow
             Action: iam:PassRole
-            Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/karst-estavelle-execution-*"
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/karst-estavelle-execution-*"
             Condition:
               StringEquals:
                 "iam:PassedToService": ecs-tasks.amazonaws.com
@@ -141,7 +141,7 @@ Resources:
             Action:
               - secretsmanager:CreateSecret
               - secretsmanager:TagResource
-            Resource: !Sub "arn:aws:secretsmanager:*:${AWS::AccountId}:secret:karst-aven-*"
+            Resource: !Sub "arn:${AWS::Partition}:secretsmanager:*:${AWS::AccountId}:secret:karst-aven-*"
             Condition:
               "Null":
                 "aws:RequestTag/karst:pool": "false"
@@ -150,7 +150,7 @@ Resources:
             Action:
               - secretsmanager:PutSecretValue
               - secretsmanager:DeleteSecret
-            Resource: !Sub "arn:aws:secretsmanager:*:${AWS::AccountId}:secret:karst-aven-*"
+            Resource: !Sub "arn:${AWS::Partition}:secretsmanager:*:${AWS::AccountId}:secret:karst-aven-*"
             Condition:
               "Null":
                 "aws:ResourceTag/karst:pool": "false"
