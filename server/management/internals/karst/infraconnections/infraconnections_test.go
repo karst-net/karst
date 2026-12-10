@@ -533,6 +533,18 @@ func TestActuationDriverRequiresAKubernetesNamespace(t *testing.T) {
 	if !updated.ToResponse().AvenCapable {
 		t.Fatal("aven_capable = false with a namespace")
 	}
+
+	updated, err = s.UpdateKubernetesLaunchDefaults(ctx, rw.ID, UpdateKubernetesLaunchDefaultsRequest{Namespace: "karst", StorageClass: "fast-ssd"})
+	if err != nil {
+		t.Fatalf("update kubernetes launch defaults: %v", err)
+	}
+	stored, err := s.get(ctx, rw.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if updated.ToResponse().LaunchKubernetesStorageClass != "fast-ssd" || stored.LaunchKubernetesStorageClass != "fast-ssd" {
+		t.Fatalf("storage class = %q in the response, %q stored; want fast-ssd", updated.LaunchKubernetesStorageClass, stored.LaunchKubernetesStorageClass)
+	}
 }
 
 func TestActuationDriverRejectsAConnectionTypeWithNoDriver(t *testing.T) {

@@ -2908,6 +2908,9 @@ type InfrastructureConnection struct {
 	LaunchKubernetesNamespace      *string `json:"launch_kubernetes_namespace,omitempty"`
 	LaunchKubernetesServiceAccount *string `json:"launch_kubernetes_service_account,omitempty"`
 
+	// LaunchKubernetesStorageClass StorageClass of an aven's state volume; absent means the cluster's default StorageClass.
+	LaunchKubernetesStorageClass *string `json:"launch_kubernetes_storage_class,omitempty"`
+
 	// LaunchLocation GitHub issue #607. Where launch_subnet_id actually is -- its region (us-west-2) or Local Zone group (us-west-2-den-1) -- derived from the subnet by the server, never set by hand. An allocation against this connection must request this location. Empty until resolved, and then not checked.
 	LaunchLocation *string `json:"launch_location,omitempty"`
 	LaunchLogGroup *string `json:"launch_log_group,omitempty"`
@@ -3013,13 +3016,14 @@ type InfrastructureConnectionGCPLaunchDefaults struct {
 	Zone *string `json:"zone,omitempty"`
 }
 
-// InfrastructureConnectionKubernetesLaunchDefaults ADR-0067. The Kubernetes analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Kubernetes connection; refused otherwise. Unlike Nomad, there is no pre-registered job: this connection's own driver builds the Pod itself from these fields. cpu/memory use Kubernetes's own resource.Quantity syntax (e.g. "250m", "256Mi") and are used as both the container's request and its limit.
+// InfrastructureConnectionKubernetesLaunchDefaults ADR-0067. The Kubernetes analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Kubernetes connection; refused otherwise. Unlike Nomad, there is no pre-registered job: this connection's own driver builds the Pod itself from these fields. cpu/memory use Kubernetes's own resource.Quantity syntax (e.g. "250m", "256Mi") and are used as both the container's request and its limit. An aven runs as a one-replica StatefulSet whose karstd state is on a 1Gi PersistentVolumeClaim, so it survives losing its pod; storage_class picks that claim's StorageClass (empty: the cluster's default).
 type InfrastructureConnectionKubernetesLaunchDefaults struct {
 	Cpu            *string `json:"cpu,omitempty"`
 	Image          *string `json:"image,omitempty"`
 	Memory         *string `json:"memory,omitempty"`
 	Namespace      *string `json:"namespace,omitempty"`
 	ServiceAccount *string `json:"service_account,omitempty"`
+	StorageClass   *string `json:"storage_class,omitempty"`
 }
 
 // InfrastructureConnectionLaunchDefaults ADR-0045's 2026-11-04 addendum; ADR-0067's CloudFormation actuation path. Every field replaces the stored value, including to empty -- there is no partial-update shape. Only meaningful for a read-write AWS connection; refused otherwise. Actuates as an ECS Fargate Spot service: cluster_arn/execution_role_arn/cpu/memory/log_group size and place the task, and there is no AMI id here -- an allocation's own desired/running image already supplies a real ghcr.io/karst-net/karst-estavelle:<tag> reference.

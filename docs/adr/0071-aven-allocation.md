@@ -201,3 +201,44 @@ launch-defaults stack needs one `aws cloudformation deploy` before it can
 launch avens. The single-use key now never sits in a stack parameter or a
 task definition. Nomad and Kubernetes are unaffected: neither imposes a
 comparable size limit.
+
+## Addendum (2026-12-10): Kubernetes avens survive losing their pod
+
+A Kubernetes aven was one bare Pod with its karstd state on an `emptyDir`.
+Eviction, a node drain or a node upgrade deleted the pod for good: nothing
+recreated it, and its single-use invitation couldn't enroll a replacement.
+The aven stayed down until it was re-keyed (ADR-0073). For an aven that is
+the secure way into a cluster, ordinary cluster maintenance shouldn't take
+it offline.
+
+`kubernetesdriver` now runs each aven as a one-replica StatefulSet,
+`karst-aven-<id>`, with karstd's state on a 1Gi PersistentVolumeClaim from
+a claim template. The controller recreates a lost pod and it mounts the same
+volume, so karstd finds its configuration enrolled from the invitation in
+its spec and starts without enrolling. The claim's StorageClass is an
+optional launch default (`storage_class`); empty means the cluster's
+default.
+
+- **Re-key** writes the new invitation into the StatefulSet's pod template
+  and deletes the pod still running the old one. A rolling update alone
+  isn't enough, because the controller never replaces a pod that isn't
+  ready, and a degraded aven's pod may not be. karstd sees state enrolled
+  from a different invitation and re-enrolls from the new one, so the
+  volume is kept.
+- **Teardown** deletes the StatefulSet, its claim and its pod, and reports
+  `ErrStillDeleting` until all three are gone. The StatefulSet's
+  `persistentVolumeClaimRetentionPolicy` also deletes the claim if the set
+  is deleted by hand.
+- **Existing avens** are bare pods under the same name, which is still the
+  instance ID. Create, teardown and re-key all recognise them, and a re-key
+  replaces one with a StatefulSet.
+- The connection's credential additionally needs `statefulsets` (`get`,
+  `create`, `update`, `delete`) and `persistentvolumeclaims` (`get`,
+  `delete`).
+- Not solved: a node that fails without being drained keeps its pod until
+  the node is deleted or tainted out of service, and a zonal volume pins
+  the aven to one zone.
+
+Estavelles on Kubernetes are unchanged: they remain bare pods, and running
+them on Kubernetes stays an advanced option, since a relay needs inbound
+TCP/UDP 443 and UDP 3478 on a stable public address.

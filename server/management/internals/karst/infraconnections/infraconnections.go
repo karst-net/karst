@@ -224,7 +224,9 @@ func accountFromContext(ctx context.Context) (string, error) {
 // dispatch -- this driver builds the Pod itself, so its shape (image,
 // a single CPU/memory figure used as both request and limit, an optional
 // service account) is launch-defaults data the same way AMI/instance-type
-// is for AWS. Meaningful only for Type TypeKubernetes, Mode ModeReadWrite.
+// is for AWS. LaunchKubernetesStorageClass is the StorageClass of an aven's
+// state volume (empty: the cluster's default). Meaningful only for Type
+// TypeKubernetes, Mode ModeReadWrite.
 //
 // LaunchAzure* (GitHub issue #527) are the Azure analog: azuredriver creates
 // one Linux VM per allocation, estavelle or aven, in LaunchAzureResourceGroup
@@ -284,6 +286,7 @@ type Account struct {
 	LaunchKubernetesCPU               string      `gorm:"column:launch_kubernetes_cpu"`
 	LaunchKubernetesMemory            string      `gorm:"column:launch_kubernetes_memory"`
 	LaunchKubernetesServiceAccount    string      `gorm:"column:launch_kubernetes_service_account"`
+	LaunchKubernetesStorageClass      string      `gorm:"column:launch_kubernetes_storage_class"`
 	LaunchAzureResourceGroup          string      `gorm:"column:launch_azure_resource_group"`
 	LaunchAzureLocation               string      `gorm:"column:launch_azure_location"`
 	LaunchAzureVMSize                 string      `gorm:"column:launch_azure_vm_size"`
@@ -365,6 +368,7 @@ type Response struct {
 	LaunchKubernetesCPU               string     `json:"launch_kubernetes_cpu,omitempty"`
 	LaunchKubernetesMemory            string     `json:"launch_kubernetes_memory,omitempty"`
 	LaunchKubernetesServiceAccount    string     `json:"launch_kubernetes_service_account,omitempty"`
+	LaunchKubernetesStorageClass      string     `json:"launch_kubernetes_storage_class,omitempty"`
 	LaunchAzureResourceGroup          string     `json:"launch_azure_resource_group,omitempty"`
 	LaunchAzureLocation               string     `json:"launch_azure_location,omitempty"`
 	LaunchAzureVMSize                 string     `json:"launch_azure_vm_size,omitempty"`
@@ -443,6 +447,7 @@ func (a *Account) ToResponse() Response {
 		LaunchKubernetesNamespace: a.LaunchKubernetesNamespace, LaunchKubernetesImage: a.LaunchKubernetesImage,
 		LaunchKubernetesCPU: a.LaunchKubernetesCPU, LaunchKubernetesMemory: a.LaunchKubernetesMemory,
 		LaunchKubernetesServiceAccount: a.LaunchKubernetesServiceAccount,
+		LaunchKubernetesStorageClass:   a.LaunchKubernetesStorageClass,
 		LaunchAzureResourceGroup:       a.LaunchAzureResourceGroup, LaunchAzureLocation: a.LaunchAzureLocation,
 		LaunchAzureVMSize: a.LaunchAzureVMSize, LaunchAzureImage: a.LaunchAzureImage,
 		LaunchAzureSubnetID: a.LaunchAzureSubnetID, LaunchAzureNetworkSecurityGroupID: a.LaunchAzureNetworkSecurityGroupID,
@@ -860,6 +865,9 @@ type UpdateKubernetesLaunchDefaultsRequest struct {
 	CPU            string `json:"cpu,omitempty"`
 	Memory         string `json:"memory,omitempty"`
 	ServiceAccount string `json:"service_account,omitempty"`
+	// StorageClass is the StorageClass of an aven's state volume; empty
+	// uses the cluster's default.
+	StorageClass string `json:"storage_class,omitempty"`
 }
 
 // UpdateKubernetesLaunchDefaults sets this connection's Kubernetes launch
@@ -885,17 +893,17 @@ func (s *Store) UpdateKubernetesLaunchDefaults(ctx context.Context, id string, r
 	update := Account{
 		LaunchKubernetesNamespace: req.Namespace, LaunchKubernetesImage: req.Image,
 		LaunchKubernetesCPU: req.CPU, LaunchKubernetesMemory: req.Memory,
-		LaunchKubernetesServiceAccount: req.ServiceAccount,
+		LaunchKubernetesServiceAccount: req.ServiceAccount, LaunchKubernetesStorageClass: req.StorageClass,
 	}
 	err = s.db.WithContext(ctx).Model(&record).
-		Select("LaunchKubernetesNamespace", "LaunchKubernetesImage", "LaunchKubernetesCPU", "LaunchKubernetesMemory", "LaunchKubernetesServiceAccount").
+		Select("LaunchKubernetesNamespace", "LaunchKubernetesImage", "LaunchKubernetesCPU", "LaunchKubernetesMemory", "LaunchKubernetesServiceAccount", "LaunchKubernetesStorageClass").
 		Updates(update).Error
 	if err != nil {
 		return nil, fmt.Errorf("cloud accounts: update kubernetes launch defaults: %w", err)
 	}
 	record.LaunchKubernetesNamespace, record.LaunchKubernetesImage = update.LaunchKubernetesNamespace, update.LaunchKubernetesImage
 	record.LaunchKubernetesCPU, record.LaunchKubernetesMemory = update.LaunchKubernetesCPU, update.LaunchKubernetesMemory
-	record.LaunchKubernetesServiceAccount = update.LaunchKubernetesServiceAccount
+	record.LaunchKubernetesServiceAccount, record.LaunchKubernetesStorageClass = update.LaunchKubernetesServiceAccount, update.LaunchKubernetesStorageClass
 	return &record, nil
 }
 
