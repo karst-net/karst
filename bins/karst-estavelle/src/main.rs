@@ -587,6 +587,32 @@ fn bootstrap_config(
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Appends `t` to the config file as a `[telemetry]` table so a restart keeps
+/// reporting over the control channel. Leaves a file that already has a
+/// `[telemetry]` table alone: a second one would not parse, and an operator's
+/// own section is theirs to edit.
+fn persist_telemetry(path: &Path, t: &karst_estavelle::config::Telemetry) -> Result<(), String> {
+    use std::fmt::Write as _;
+    let existing = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if existing.lines().any(|l| l.trim() == "[telemetry]") {
+        return Ok(());
+    }
+    let (Some(kem), Some(verify)) = (&t.control_kem_pin, &t.control_verify_pin) else {
+        return Ok(());
+    };
+    let mut text = existing;
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let _ = write!(
+        text,
+        "\n[telemetry]\ncontrol_url = \"{}\"\ncontrol_kem_pin = \"{kem}\"\ncontrol_verify_pin = \"{verify}\"\n",
+        t.control_url
+    );
+    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[allow(clippy::too_many_lines)]
 fn command_run(args: &[&str]) -> ExitCode {
     let path = match config_path(args) {
         Ok(p) => p,
@@ -598,7 +624,15 @@ fn command_run(args: &[&str]) -> ExitCode {
     // Resolved once, up front: both the bootstrap decision below and the
     // enroll step further down need to know whether this is a
     // self-enrolling container before `cfg` exists to ask.
-    let bundle = env_enroll_bundle();
+    // A relay on a persistent volume enrolls once: its single-use token is
+    // spent by then, so enrolling again on a restart would fail and crash-loop.
+    // The marker is written after a successful enroll, below.
+    let enrolled_marker = path.with_file_name("enrolled");
+    let bundle = if enrolled_marker.exists() {
+        None
+    } else {
+        env_enroll_bundle()
+    };
     if !path.exists() {
         if let Some(Ok(b)) = &bundle {
             let ca_pem = std::env::var(ENV_CONTROL_API_CA_PEM).ok();
@@ -663,6 +697,16 @@ fn command_run(args: &[&str]) -> ExitCode {
                 if let Some(pins) = pins {
                     cfg.adopt_control_pins(&bundle.control_api_base, &pins.kem, &pins.verify);
                     println!("karst-estavelle: telemetry reports over the control channel");
+                    // Persist it: after a restart there is no bundle (and so no
+                    // enroll response) to learn the pins from again.
+                    if let Some(t) = &cfg.telemetry {
+                        if let Err(e) = persist_telemetry(&path, t) {
+                            eprintln!("karst-estavelle: persisting [telemetry]: {e}");
+                        }
+                    }
+                }
+                if let Err(e) = std::fs::write(&enrolled_marker, "") {
+                    eprintln!("karst-estavelle: writing {}: {e}", enrolled_marker.display());
                 }
             }
             Err(e) => {
@@ -764,6 +808,31 @@ mod tests {
         assert_eq!(parse(r#"{"id":"x"}"#), None, "an older server sends none");
         assert_eq!(parse(r#"{"control_kem_pin":"aa"}"#), None, "half a pair is none");
         assert_eq!(parse(r#"{"control_kem_pin":"","control_verify_pin":"bb"}"#), None);
+    }
+
+    #[test]
+    fn a_persisted_telemetry_section_round_trips_and_is_not_duplicated() {
+        let dir = std::env::temp_dir().join(format!("karst-persist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("estavelle.toml");
+        let base = "identity_key = \"/x\"\nroster = \"/r\"\ntls_cert = \"/c\"\ntls_key = \"/k\"\n";
+        std::fs::write(&path, base).expect("write");
+        let mut cfg = Config::parse(base).expect("parses");
+        cfg.adopt_control_pins("https://control.example:33073/api", "aa", "bb");
+        let t = cfg.telemetry.expect("telemetry");
+
+        persist_telemetry(&path, &t).expect("persist");
+        let reread = Config::load(&path).expect("the persisted file must still parse");
+        let got = reread.telemetry.expect("telemetry survives");
+        assert_eq!(got.control_url, "https://control.example:33073");
+        assert_eq!(got.control_kem_pin.as_deref(), Some("aa"));
+
+        persist_telemetry(&path, &t).expect("second persist is a no-op");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read").matches("[telemetry]").count(),
+            1
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

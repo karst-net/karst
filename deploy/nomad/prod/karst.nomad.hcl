@@ -143,6 +143,30 @@ variable "estavelle_allocate_control_api_ca_pem" {
   description = "Optional, additional trust anchor (PEM text) for every allocated instance's own enroll call to estavelle_allocate_control_api_base -- needed only when that base is not already covered by a publicly-issued certificate (e.g. a self-signed/internal-CA deployment). Sets KARST_ESTAVELLE_ALLOCATE_CONTROL_API_CA_PEM; empty (the default) is unchanged behavior. Not a secret: a CA certificate, unlike an enroll token, is public by design."
 }
 
+variable "estavelle_state_dir" {
+  type        = string
+  default     = ""
+  description = "Self-enroll mode (ADR-0078): a dedicated directory for this estavelle's own config, identity and enrolled marker, created on first boot. Empty (the default) keeps today's behavior -- the estavelle shares shared_state_dir's operator-written estavelle.toml. A pre-existing tls.crt/tls.key here is reused, so clients that already trust that certificate keep working."
+}
+
+variable "estavelle_enroll_token" {
+  type        = string
+  default     = ""
+  description = "Self-enroll mode: a single-use estavelle enroll token. Set together with estavelle_state_dir, estavelle_tls_server_name and estavelle_allocate_control_api_base. The estavelle enrolls once, learns the control server's pins from the response and writes its own [telemetry]; it then writes an enrolled marker, so the token may be cleared (and is not needed) on later deploys. Pass with -var or a vars file, never commit a real value here."
+}
+
+variable "estavelle_tls_server_name" {
+  type        = string
+  default     = ""
+  description = "Self-enroll mode: the correlation label the estavelle registers (not a resolved name; see TLSServerNameFor)."
+}
+
+variable "estavelle_address" {
+  type        = string
+  default     = ""
+  description = "Self-enroll mode: the public host:port to register, e.g. 203.0.113.7:443. Needed off-cloud, where there is no instance metadata to learn it from."
+}
+
 variable "estavelle_allocate_max_concurrent" {
   type        = number
   default     = 0
@@ -242,8 +266,27 @@ job "karst" {
         network_mode = "host"
         args         = ["--config", "/var/lib/karst/estavelle.toml"]
         volumes = [
-          "${var.shared_state_dir}:/var/lib/karst",
+          "${var.estavelle_state_dir != "" ? var.estavelle_state_dir : var.shared_state_dir}:/var/lib/karst",
         ]
+      }
+
+      # Self-enroll mode (ADR-0078): rendered only while a token is set. The
+      # estavelle enrolls on first boot and writes its own [telemetry] from the
+      # control server's response; the enrolled marker in its state dir makes
+      # later boots skip this, so the token can then be dropped.
+      template {
+        destination = "secrets/enroll.env"
+        env         = true
+        data        = <<-EOT
+%{ if var.estavelle_enroll_token != "" ~}
+KARST_CONTROL_API_BASE=${var.estavelle_allocate_control_api_base}
+KARST_ENROLL_TOKEN=${var.estavelle_enroll_token}
+KARST_TLS_SERVER_NAME=${var.estavelle_tls_server_name}
+%{ if var.estavelle_address != "" ~}
+KARST_ADDRESS=${var.estavelle_address}
+%{ endif ~}
+%{ endif ~}
+EOT
       }
 
       resources {

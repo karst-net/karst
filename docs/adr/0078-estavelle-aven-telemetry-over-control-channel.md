@@ -202,6 +202,11 @@ An aven needs no `[telemetry]` section: it reports resource observations over
 the netmap session it already holds, whose `[control]` pins the invitation
 (`avenalloc.Invitation`) already delivers.
 
+The estavelle persists what it learned: `[telemetry]` is appended to its config
+and an `enrolled` marker is written next to it, so a restart (no bundle, spent
+token) keeps reporting over the channel instead of failing to re-enroll.
+`deploy/nomad/prod` exposes this as an optional self-enroll mode.
+
 An operator-run estavelle (`deploy/compose`) is not enrolled through that
 endpoint and still carries its `[telemetry]` by hand.
 

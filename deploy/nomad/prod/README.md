@@ -255,3 +255,24 @@ Register the Keycloak broker callback URL with the upstream provider:
 `<public-keycloak-base>/realms/<realm>/broker/<provider-id>/endpoint`.
 Provider IDs appear in the API response after creation. Client secrets are never
 returned by the console API and must be re-entered when editing a connector.
+
+## Self-enrolling estavelle (ADR-0078)
+
+By default the estavelle shares `shared_state_dir` and its operator-written
+`estavelle.toml`, which carries no `[telemetry]`, so it reports nothing. To
+let it enroll itself, so its `[telemetry]` (control URL and both pins) is
+configured automatically, set these in the vars file:
+
+- `estavelle_state_dir` -- a dedicated directory. Pre-place `tls.crt` and
+  `tls.key` there to keep a certificate clients already trust; otherwise a new
+  self-signed one is generated.
+- `estavelle_enroll_token` -- a single-use enroll token (console, or minted
+  with the Scaler role).
+- `estavelle_tls_server_name`, `estavelle_address` (public `host:port`), and
+  `estavelle_allocate_control_api_base` (+ `_ca_pem` if self-signed).
+
+On first boot the estavelle enrolls, learns the control server's pins from the
+response, and writes `[telemetry]` into its config plus an `enrolled` marker.
+Later boots skip enrollment, so the token can be cleared afterwards. The
+enrolled estavelle has a new identity: remove the old registry entry in the
+console.
