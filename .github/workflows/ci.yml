@@ -1029,11 +1029,6 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
       - name: Aven in a kind cluster
-        # Traffic through the aven is reported, not enforced, until #667
-        # (transport data from an unrecorded source address is dropped) is
-        # fixed: it fails intermittently on that bug. Remove this with the fix.
-        env:
-          KARST_KIND_TRAFFIC_ADVISORY: "1"
         run: ./scripts/kind-aven-verify.sh /tmp/karst-kind-aven
       - uses: actions/upload-artifact@v4
         if: always()

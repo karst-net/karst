@@ -164,7 +164,7 @@ func TestKindAven(t *testing.T) {
 
 	// The point of an aven in a cluster: the client on the host reaches a
 	// Service it has no other route to.
-	checkWebThroughAven(ctx, t, pod, clusterIP)
+	requireWebThroughAven(ctx, t, clusterIP)
 
 	// 4. Baseline Pod Security: the one thing in the way should be NET_ADMIN.
 	running, err := client.CoreV1().Pods(kindNamespace).Get(ctx, pod, metav1.GetOptions{})
@@ -183,7 +183,7 @@ func TestKindAven(t *testing.T) {
 		t.Fatalf("after the pod was replaced the control plane has %+v, want only the aven %s and the client %s: the aven re-enrolled instead of keeping its state",
 			peers, handle, env.client)
 	}
-	checkWebThroughAven(ctx, t, pod, clusterIP)
+	requireWebThroughAven(ctx, t, clusterIP)
 
 	// 6. Destroy leaves nothing behind.
 	deadline := time.Now().Add(3 * time.Minute)
@@ -424,41 +424,12 @@ func deployWeb(ctx context.Context, t *testing.T, client kubernetes.Interface, i
 	return svc.Spec.ClusterIP
 }
 
-// checkWebThroughAven requires the web Service to answer through the aven,
-// unless KARST_KIND_TRAFFIC_ADVISORY=1. Then a failure is reported, with the
-// pod's diagnostics and a GitHub warning annotation, but does not fail the
-// test: karstd drops transport data from any address but a peer's recorded
-// endpoint (#667), which this harness hits intermittently, and the rest of
-// the test should keep guarding main meanwhile. KARST_KIND_ADVISORY_MARKER,
-// when set, names a file written on such a failure, so the script still
-// collects the client's side.
-func checkWebThroughAven(ctx context.Context, t *testing.T, pod, clusterIP string) {
-	t.Helper()
-	err := reachWebThroughAven(ctx, t, clusterIP)
-	if err == nil {
-		return
-	}
-	if os.Getenv("KARST_KIND_TRAFFIC_ADVISORY") != "1" {
-		t.Fatal(err)
-	}
-	t.Logf("ADVISORY, not failing the test (#667): %v", err)
-	// A workflow command must start its own line and carry no raw newlines.
-	fmt.Printf("\n::warning title=Kubernetes aven traffic (advisory, #667)::%s\n",
-		strings.ReplaceAll(err.Error(), "\n", "%0A"))
-	dumpPod(t, pod)
-	if marker := os.Getenv("KARST_KIND_ADVISORY_MARKER"); marker != "" {
-		if werr := os.WriteFile(marker, []byte(err.Error()+"\n"), 0o644); werr != nil {
-			t.Logf("write %s: %v", marker, werr)
-		}
-	}
-}
-
-// reachWebThroughAven fetches the web Service's /hostname from this host.
+// requireWebThroughAven fetches the web Service's /hostname from this host.
 // Nothing here routes the Service range except the client karstd's route
 // offer through the aven, so an answer means the request went client ->
 // aven -> kube-proxy -> pod. Retried for a while: the route offer, the
 // client's session with the aven and the web pod all come up asynchronously.
-func reachWebThroughAven(ctx context.Context, t *testing.T, clusterIP string) error {
+func requireWebThroughAven(ctx context.Context, t *testing.T, clusterIP string) {
 	t.Helper()
 	url := "http://" + clusterIP + ":22/hostname"
 	httpClient := &http.Client{Timeout: 5 * time.Second}
@@ -472,7 +443,7 @@ func reachWebThroughAven(ctx context.Context, t *testing.T, clusterIP string) er
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK && strings.HasPrefix(string(body), "web-") {
 				t.Logf("reached the web Service through the aven: %s answered", body)
-				return nil
+				return
 			}
 			last = fmt.Sprintf("%s: %q", resp.Status, body)
 		} else {
@@ -481,7 +452,7 @@ func reachWebThroughAven(ctx context.Context, t *testing.T, clusterIP string) er
 		time.Sleep(2 * time.Second)
 	}
 	out, _ := exec.Command("ip", "route", "get", clusterIP).CombinedOutput()
-	return fmt.Errorf("could not reach %s through the aven (last: %s)\nip route get %s: %s", url, last, clusterIP, out)
+	t.Fatalf("could not reach %s through the aven (last: %s)\nip route get %s: %s", url, last, clusterIP, out)
 }
 
 // baselineCapabilities are the capabilities Pod Security "baseline" lets a

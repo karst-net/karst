@@ -64,8 +64,7 @@ cleanup() {
     if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; fi
     if [[ -n "$relay_pid" ]]; then kill "$relay_pid" 2>/dev/null || true; fi
     cp "$work/relay/relay.log" "$artifacts/relay.log" 2>/dev/null || true
-    cp "$work/traffic-advisory" "$artifacts/" 2>/dev/null || true
-    if [[ ( "$status" -ne 0 || -e "$work/traffic-advisory" ) && -s "$work/client.pid" ]]; then
+    if [[ "$status" -ne 0 && -s "$work/client.pid" ]]; then
         # Before the client is stopped below: its peer state, endpoint and
         # byte counters are what tell a dead session from a missing path.
         sudo "$root/target/debug/karst" status > "$artifacts/client-status.txt" 2>&1 || true
@@ -217,6 +216,5 @@ KARST_KIND_POD_CIDR="$pod_cidr" \
 KARST_KIND_SERVICE_CIDR="$service_cidr" \
 KARST_KIND_CLIENT_HANDLE="$client_handle" \
 KARST_KIND_WEB_IMAGE="$web_image" \
-KARST_KIND_ADVISORY_MARKER="$work/traffic-advisory" \
     go test -tags kind -count=1 -v -timeout 15m -run '^TestKindAven$' \
     ./management/internals/karst/infraconnections/ 2>&1 | tee "$artifacts/test.log"
