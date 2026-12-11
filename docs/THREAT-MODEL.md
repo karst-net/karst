@@ -168,6 +168,7 @@ ADR-0007 chose AGPL — so a modified server must be published.
 | TURN credential theft | Ephemeral HMAC credentials, time-limited, netmap-delivered; never static | ADR-0008 | Credential-expiry tests |
 | Estavelle operator learns metadata (A9) | **Not mitigated** — disclosed at point of configuration | ADR-0008 | §7 |
 | Estavelle reaches a new network target (cloud instance metadata, for NOC-map location) beyond the mesh/control-plane reachability ADR-0039 assumes | Opt-in (`detect_location`, default off); bounded ~1s probe to the link-local `169.254.169.254` only; any failure/timeout/unrecognized region yields no location, never a guess | ADR-0048 | Config default test; prober timeout test |
+| Estavelle telemetry authenticated only by a timestamped signature, account-agnostic (same identity could in principle be registered under more than one account) | Reports over a live, ML-KEM-768-keyed KARST-CONTROL-v1 session once configured — presenting `estavelle_id` resolves the one registry entry the server already authenticated the session against, replacing a bare signature check with the same per-account identity binding every other control-channel report already has; the plain-HTTPS path (ADR-0021) is kept only as an upgrade-compatibility fallback | ADR-0078 | Control-channel estavelle report tests |
 
 ### B4/B5 — Console, admin, identity
 

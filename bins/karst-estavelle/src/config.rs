@@ -257,6 +257,26 @@ pub struct Telemetry {
     /// every relay probing a link-local address on upgrade with no notice.
     #[serde(default)]
     pub detect_location: bool,
+
+    /// The control plane's static ML-KEM-768 key, hex — ADR-0078. Both this
+    /// and `control_verify_pin` must be set for this relay to report over
+    /// the KARST-CONTROL-v1 channel; either absent, it falls back to
+    /// ADR-0021's plain HTTPS POST unchanged, so an existing `[telemetry]`
+    /// section with only `control_url` keeps working exactly as before on
+    /// upgrade.
+    #[serde(default)]
+    pub control_kem_pin: Option<String>,
+
+    /// The control plane's ML-DSA verification key, hex — see
+    /// `control_kem_pin`'s own doc comment; both pins are required together.
+    #[serde(default)]
+    pub control_verify_pin: Option<String>,
+
+    /// The lowest control-channel protocol version this relay will accept
+    /// — the same floor `karstd`'s own `control_minimum_version` is.
+    /// Absent means 1.
+    #[serde(default)]
+    pub control_minimum_version: Option<u32>,
 }
 
 fn default_telemetry_interval_secs() -> u64 {

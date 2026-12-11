@@ -46,7 +46,7 @@ func TestRecordRouteObservationsStoresEgressAndIngress(t *testing.T) {
 	reports := []*proto.KarstRouteObservation{{
 		RouteId: "route-a", Bytes: 1000, Packets: 10, IngressBytes: 400, IngressPackets: 4,
 	}}
-	h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", reports, offers)
+	h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", reports, offers, nil)
 
 	byRoute, err := store.LatestByRoute(context.Background(), "acct-a")
 	if err != nil {
@@ -74,7 +74,7 @@ func TestRecordRouteObservationsStoresForwardingActive(t *testing.T) {
 	}
 
 	reports := []*proto.KarstRouteObservation{{RouteId: "route-a", ForwardingActive: false}}
-	h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", reports, offers)
+	h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", reports, offers, nil)
 	byRoute, err := store.LatestByRoute(context.Background(), "acct-a")
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +84,7 @@ func TestRecordRouteObservationsStoresForwardingActive(t *testing.T) {
 	}
 
 	reports = []*proto.KarstRouteObservation{{RouteId: "route-a", ForwardingActive: true}}
-	h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", reports, offers)
+	h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", reports, offers, nil)
 	byRoute, err = store.LatestByRoute(context.Background(), "acct-a")
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestRecordRouteObservationsStoresObservedEgressIP(t *testing.T) {
 	}
 
 	reports := []*proto.KarstRouteObservation{{RouteId: "route-a", ObservedEgressIp: "203.0.113.9"}}
-	h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", reports, offers)
+	h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", reports, offers, nil)
 
 	rows, err := store.LatestByAven(context.Background(), "acct-a")
 	if err != nil {
@@ -122,7 +122,7 @@ func TestRecordRouteObservationsStoresObservedEgressIP(t *testing.T) {
 	// the binding was saved. A later report from the same authenticated
 	// gateway must replace, not accumulate alongside, the earlier one.
 	reports = []*proto.KarstRouteObservation{{RouteId: "route-a", ObservedEgressIp: "203.0.113.99"}}
-	h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", reports, offers)
+	h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", reports, offers, nil)
 	rows, err = store.LatestByAven(context.Background(), "acct-a")
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +148,7 @@ func TestRecordRouteObservationsRejectsNonGatewayReportsEvenWithIngress(t *testi
 	reports := []*proto.KarstRouteObservation{{
 		RouteId: "route-a", Bytes: 1000, Packets: 10, IngressBytes: 400, IngressPackets: 4,
 	}}
-	h.recordRouteObservations(context.Background(), "not-the-gateway", "acct-a", reports, offers)
+	h.recordRouteObservations(context.Background(), "not-the-gateway", "acct-a", reports, offers, nil)
 
 	byRoute, err := store.LatestByRoute(context.Background(), "acct-a")
 	if err != nil {
@@ -179,7 +179,7 @@ func TestGatewayReadinessMixedVersionReports(t *testing.T) {
 			if skipped != nil {
 				t.Fatal(skipped)
 			}
-			h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", []*proto.KarstRouteObservation{tc.observation}, offers)
+			h.recordRouteObservations(context.Background(), "gateway-a", "acct-a", []*proto.KarstRouteObservation{tc.observation}, offers, nil)
 			rows, err := store.LatestByAven(context.Background(), "acct-a")
 			if err != nil {
 				t.Fatal(err)

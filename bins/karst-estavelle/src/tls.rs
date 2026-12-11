@@ -210,6 +210,28 @@ pub fn client_config(ca: &Path) -> Result<Arc<ClientConfig>, Error> {
     Ok(Arc::new(config))
 }
 
+/// Like [`provider`], but with every key-exchange group removed except the
+/// one §4.1 requires — issue #662.
+///
+/// [`provider`] alone only checks the hybrid group is *offered*; that is
+/// the right bar for the relay's own listener (`server_config`), where TLS
+/// is not the authentication layer at all (this module's own top-level doc
+/// comment) and the far end's preference order is out of this relay's
+/// control either way. It is not the right bar for the HTTPS client
+/// configs below: there, TLS is the *whole* authentication for the hop
+/// (`webpki_client_config`'s own doc comment), so a server that only
+/// offers a classical group — compromised, misconfigured, or sitting
+/// behind an older TLS-terminating proxy — must be refused outright
+/// rather than silently accepted on a weaker exchange.
+///
+/// # Errors
+/// [`Error::NoPostQuantum`] if [`provider`] already would.
+fn hybrid_required_provider() -> Result<Arc<CryptoProvider>, Error> {
+    let mut required = (*provider()?).clone();
+    required.kx_groups.retain(|g| g.name() == REQUIRED_GROUP);
+    Ok(Arc::new(required))
+}
+
 /// A client configuration trusting the operating system's certificate
 /// authorities — ADR-0021's telemetry POST, the one outbound connection this
 /// crate makes to something that is not itself a Ponor peer.
@@ -242,7 +264,7 @@ pub fn webpki_client_config() -> Result<Arc<ClientConfig>, Error> {
 pub fn webpki_client_config_with_extra_pem(
     extra_pem: Option<&str>,
 ) -> Result<Arc<ClientConfig>, Error> {
-    let provider = provider()?;
+    let provider = hybrid_required_provider()?;
     let loaded = rustls_native_certs::load_native_certs();
     let mut roots = rustls::RootCertStore::empty();
     let (added, _invalid) = roots.add_parsable_certificates(loaded.certs);
@@ -372,5 +394,59 @@ mod tests {
         let err = webpki_client_config_with_extra_pem(Some("not a pem file"))
             .expect_err("malformed extra pem");
         assert!(matches!(err, Error::Pem(_)), "{err:?}");
+    }
+
+    /// Issue #662's own acceptance criterion, proven against a real
+    /// handshake rather than by inspecting a group list: a control plane
+    /// that only offers a classical key exchange must be refused outright.
+    #[tokio::test]
+    async fn a_classical_only_server_is_refused() {
+        let mut classical = rustls::crypto::aws_lc_rs::default_provider();
+        classical.kx_groups.retain(|g| g.name() != REQUIRED_GROUP);
+        assert!(
+            !classical.kx_groups.is_empty(),
+            "fixture bug: the default provider offers nothing but the hybrid group"
+        );
+
+        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()])
+            .expect("certificate");
+        let server_tls = ServerConfig::builder_with_provider(Arc::new(classical))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("TLS 1.3")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.cert.der().clone()],
+                PrivateKeyDer::from_pem_slice(cert.signing_key.serialize_pem().as_bytes())
+                    .expect("private key"),
+            )
+            .expect("server TLS config");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_tls));
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            // The handshake is expected to fail here too -- refused by the
+            // client's hybrid-only group list -- so an error on this side
+            // is the success case, not a bug in the fixture.
+            let _ = acceptor.accept(tcp).await;
+        });
+
+        let client_tls = webpki_client_config_with_extra_pem(Some(&cert.cert.pem()))
+            .expect("client TLS config");
+        let connector = tokio_rustls::TlsConnector::from(client_tls);
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("tcp connect");
+        let server_name =
+            rustls::pki_types::ServerName::try_from("127.0.0.1").expect("server name");
+        connector
+            .connect(server_name, tcp)
+            .await
+            .expect_err("a classical-only server must be refused, not silently accepted");
+
+        server.await.expect("server task");
     }
 }

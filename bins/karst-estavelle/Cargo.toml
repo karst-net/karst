@@ -27,6 +27,18 @@ workspace = true
 [dependencies]
 karst-resurgence.workspace = true
 karst-estavelle-proto.workspace = true
+# ADR-0078: reports telemetry over the KARST-CONTROL-v1 channel instead of
+# ADR-0021's plain HTTPS POST. A deliberate, scoped relaxation of this
+# crate's usual dependency aversion (see `metrics.rs`'s own doc comment):
+# an in-workspace, already-audited crate `bins/karstd` depends on for the
+# identical purpose, not a new external one, and it replaces a hand-rolled
+# HTTPS client path rather than adding to it.
+karst-control-client.workspace = true
+karst-procstat.workspace = true
+# The netmap/control protobuf types come from karst-control-client, which
+# generates them with `tonic_prost_build` -- same reasoning and version
+# `bins/karstd`'s own Cargo.toml gives for this dependency.
+prost = "0.14"
 
 base64ct = { version = "1", features = ["alloc"] }
 getrandom = "0.3"

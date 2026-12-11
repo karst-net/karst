@@ -207,6 +207,14 @@ message KarstNetmapRequest {
   // declaring less than 1; such a node keeps today's behavior, where the
   // offer is withdrawn entirely once every candidate aven is offline.
   uint32 exit_availability_schema = 14;
+
+  // ADR-0078: this node's own process CPU/memory, sampled the same tick as
+  // route_observations above and reported over the session it already
+  // holds — never a second, estavelle-telemetry-style signed endpoint.
+  // Absent (not a zeroed message) when the platform sampler has nothing to
+  // report, the same "neither source has one" posture location fields
+  // already take elsewhere on this request.
+  KarstResourceObservation resource_observation = 15;
 }
 
 // KarstRouteObservation is one route's egress and ingress bytes/packets
@@ -256,6 +264,50 @@ message KarstRouteObservation {
   // silently misinterprets a new server field" direction here, since the
   // agent is the one sending this field, not receiving it.
   string observed_egress_ip = 8;
+}
+
+// KarstResourceObservation is ADR-0078's self-reported process CPU/memory
+// snapshot. Aggregate-only, process-scoped (never whole-host), the same
+// disclosure posture metrics.rs's own Prometheus exposition already takes.
+// A current-snapshot value only — rate and history belong to an operator's
+// own Prometheus, reached through ADR-0047's re-export, not this field.
+message KarstResourceObservation {
+  // Percentage (0-100, may exceed 100 briefly on a multi-core host under a
+  // single-threaded burst) of CPU time this process consumed over the
+  // sampling interval the reporting agent chose.
+  double cpu_percent = 1;
+  // This process's resident set size as a percentage of total host memory
+  // (0-100) at the moment of sampling.
+  double mem_percent = 2;
+}
+
+// KarstEstavelleReport is ADR-0078's channel-carried replacement for
+// ADR-0021's `POST /karst/v1/relays/{id}/telemetry` body. Carried inside a
+// KarstEnvelope over a KARST-CONTROL-v1 channel the estavelle opens using
+// its own existing identity (estavelle_id as node_id, its ML-DSA-87 key as
+// the channel signer) — the channel's own handshake signature is the
+// authentication, so unlike ADR-0021's HTTP body this carries no second,
+// bespoke signature or id field of its own.
+message KarstEstavelleReport {
+  uint64 local_clients = 1;
+  uint64 mesh_peers = 2;
+  uint64 remote_clients = 3;
+  uint64 bytes_total = 4;
+  uint64 uptime_secs = 5;
+  // has_location/lat_e7/lon_e7 — ADR-0048's self-reported, cloud-detected
+  // position. E7 = degrees x 1e7 (Google's S2/LatLng convention).
+  bool has_location = 6;
+  int64 lat_e7 = 7;
+  int64 lon_e7 = 8;
+  // rtt_* — ADR-0045 §4a's bucketed RTT histogram of currently connected
+  // clients.
+  uint64 rtt_under_20ms = 9;
+  uint64 rtt_20_to_50ms = 10;
+  uint64 rtt_50_to_100ms = 11;
+  uint64 rtt_over_100ms = 12;
+  // ADR-0078's new fields, absent on a non-Linux host — see
+  // KarstResourceObservation's own doc comment.
+  KarstResourceObservation resource_observation = 13;
 }
 
 // KarstAnchorRtt is one region's measured anchor RTT, ADR-0045 §4b.

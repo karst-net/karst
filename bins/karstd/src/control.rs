@@ -453,6 +453,13 @@ pub struct Client {
     /// gateway for anything, which produces a request byte-identical to one
     /// from before this field existed.
     route_observations: Vec<pb::KarstRouteObservation>,
+    /// ADR-0078: this node's own process CPU/memory, sampled fresh on
+    /// every refresh tick the same way `candidates` below is — set by
+    /// [`set_resource_observation`](Self::set_resource_observation).
+    /// `None` on a platform [`karst_procstat`] has no sampler for, which
+    /// produces a request byte-identical to one from before this field
+    /// existed.
+    resource_observation: Option<pb::KarstResourceObservation>,
     /// This node's own current Resurgence candidate list — `karst_control.proto`'s
     /// `KarstNetmapRequest.candidates`, set fresh on every refresh tick the
     /// same way `sessions` is (never a queued delta: the current list is
@@ -508,6 +515,7 @@ impl Client {
     ///
     /// [`Error::Key`] for a malformed pin, and the errors of
     /// [`Identity::load_or_create`].
+    #[allow(clippy::too_many_lines)]
     pub fn new(
         section: &ControlSection,
         config_dir: &Path,
@@ -601,6 +609,7 @@ impl Client {
             anchor_rtt: Vec::new(),
             ephemeral_anchor_rtt: Vec::new(),
             route_observations: Vec::new(),
+            resource_observation: None,
             candidates: Vec::new(),
             endpoint: section.server.clone(),
             pins,
@@ -1328,6 +1337,15 @@ impl Client {
         self.route_observations = observations;
     }
 
+    /// Replace this node's own current process CPU/memory sample —
+    /// ADR-0078. Set fresh from [`karst_procstat::Sampler::tick`] on every
+    /// refresh tick, the same "current value, not a queued delta" posture
+    /// `set_candidates` below takes, since a stale CPU figure is actively
+    /// misleading in a way a stale byte-total is not.
+    pub fn set_resource_observation(&mut self, observation: Option<pb::KarstResourceObservation>) {
+        self.resource_observation = observation;
+    }
+
     /// Replace this node's own current Resurgence candidate list — `karst_control.proto`'s
     /// `KarstNetmapRequest.candidates`. Set fresh from
     /// [`disco::Disco::candidates_wire`](crate::disco::Disco::candidates_wire)
@@ -1360,6 +1378,7 @@ impl Client {
             anchor_rtt: self.anchor_rtt.clone(),
             ephemeral_anchor_rtt: self.ephemeral_anchor_rtt.clone(),
             route_observations: self.route_observations.clone(),
+            resource_observation: self.resource_observation,
             estavelle_lifecycle_schema: 1,
             aven_ingress_schema: 1,
             // This node understands `KarstRouteOffer`'s `dns_zone`/

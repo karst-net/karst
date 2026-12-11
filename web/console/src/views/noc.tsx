@@ -64,6 +64,11 @@ const kinds = Object.keys(kindGlyph);
 
 const healthState = (health?: string): StatusState => health === "confirmed" ? "healthy" : health === "stale" ? "warning" : "unknown";
 
+// ADR-0078's current-snapshot CPU/mem -- `null`/absent (never `0`) means
+// "not yet known this tick", not "idle", so this renders that case as "—"
+// rather than a misleading 0.0%.
+const formatPercent = (value?: number | null): string => value == null ? "—" : `${value.toFixed(1)}%`;
+
 // Matches the Estavelles page's own mapping (views/estavelle-services.tsx) -- the drill-down
 // dialog for an estavelle shows the same health ADR-0021 already derives, not a
 // second opinion on it. Only estavelles carry this richer, telemetry-backed
@@ -318,12 +323,19 @@ export function Noc() {
           <p>Health: <Status state={estavelleHealthState(selected.estavelle)} label={selected.estavelle.health.admission_state} /></p>
           <p>Sessions: {selected.estavelle.health.sessions ?? "—"}</p>
           <p>Bytes (cumulative): {selected.estavelle.health.bytes != null ? formatBytes(selected.estavelle.health.bytes) : "—"}</p>
+          <p>CPU: {formatPercent(selected.estavelle.health.cpu_percent)}</p>
+          <p>Memory: {formatPercent(selected.estavelle.health.mem_percent)}</p>
           <p>Last confirmed: <Observed at={selected.estavelle.health.last_confirmed_at} /></p>
         </>)
         : selectedComponent && <>
           <p>Kind: {kindLabel[selectedComponent.kind] ?? selectedComponent.kind}</p>
           {selectedComponent.location && <p>Location: {selectedComponent.location.label || `${selectedComponent.location.lat}, ${selectedComponent.location.lon}`}</p>}
           {selectedComponent.health && <p>Health: <Status state={healthState(selectedComponent.health)} label={selectedComponent.health} /></p>}
+          {selectedComponent.bytes != null && <p>Bytes (cumulative): {formatBytes(selectedComponent.bytes)}</p>}
+          {(selectedComponent.cpu_percent != null || selectedComponent.mem_percent != null) && <>
+            <p>CPU: {formatPercent(selectedComponent.cpu_percent)}</p>
+            <p>Memory: {formatPercent(selectedComponent.mem_percent)}</p>
+          </>}
         </>}
       <div className="actions"><button onClick={() => setSelected(undefined)}>Close</button></div>
     </Dialog>

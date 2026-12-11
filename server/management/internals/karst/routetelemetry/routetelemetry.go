@@ -48,6 +48,15 @@ type StoredRouteBytes struct {
 	// `KarstRouteObservation.forwarding_active` doc comment.
 	ForwardingActive bool
 	ReportedAt       time.Time
+	// CPUPercent/MemPercent — ADR-0078: this route's current gateway's own
+	// process CPU/memory, reported alongside its byte counters on the same
+	// control-channel tick (KarstNetmapRequest.resource_observation, not a
+	// per-route field itself — this route's current gateway is whichever
+	// node most recently reported here, same "latest naturally tracks
+	// whichever node reported" posture Bytes/Packets above already have).
+	// Nil when the reporting node's platform sampler has nothing to give.
+	CPUPercent *float64
+	MemPercent *float64
 }
 
 func (StoredRouteBytes) TableName() string { return "karst_route_telemetry" }
@@ -107,6 +116,11 @@ type RouteReport struct {
 	// ObservedEgressIP, issue #554 -- see StoredAvenHealth's own doc
 	// comment on this field.
 	ObservedEgressIP string
+	// CPUPercent/MemPercent — ADR-0078, recorded onto StoredRouteBytes (see
+	// its own doc comment), not StoredAvenHealth: carried here only so
+	// RecordRouteBytes can thread them through in one call.
+	CPUPercent *float64
+	MemPercent *float64
 }
 
 // RecordRouteBytes replaces the stored counters for one route. An upsert,
@@ -127,6 +141,8 @@ func (s *Store) RecordRouteBytes(ctx context.Context, accountID, routeID string,
 		IngressPackets:   report.IngressPackets,
 		ForwardingActive: report.ForwardingActive,
 		ReportedAt:       time.Now(),
+		CPUPercent:       report.CPUPercent,
+		MemPercent:       report.MemPercent,
 	}
 	err := s.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "account_id"}, {Name: "route_id"}},

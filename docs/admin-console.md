@@ -136,6 +136,12 @@ name-based migration is performed.
 - Latest snapshot only, the same posture estavelle telemetry (ADR-0021) and
   per-node throughput above both already have — no history, no rate, just
   the current total.
+- **CPU/memory, added by ADR-0078.** Each gateway reports its own process
+  CPU%/mem% the same tick it reports route bytes, over the session it
+  already holds; the NOC `"route"` component aggregates them as the **max**
+  across a group's currently-reporting gateways, not a sum, since neither
+  figure is meaningfully additive the way bytes are. Absent, not zero, until
+  some gateway in the group has reported at least once.
 
 ## Estavelle health and onboarding
 
@@ -143,6 +149,13 @@ name-based migration is performed.
   validation) predates this page; estavelle health now reflects an estavelle's own
   signed, periodic self-report to the control plane (ADR-0021, issue #147)
   rather than a permanent `"unknown"` placeholder.
+- **Transport moved onto the control channel by ADR-0078**, resolving #662:
+  a relay with the new channel pins configured reports over its own
+  KARST-CONTROL-v1 session (ML-KEM-768-keyed, no classical fallback)
+  instead of ADR-0021's plain HTTPS POST, and gains self-reported process
+  CPU%/mem% in the same report. A relay with no pins configured, or an
+  older binary, keeps using the HTTPS path unchanged — this is additive,
+  not a breaking cutover.
 
 ## NOC view
 
@@ -163,7 +176,9 @@ name-based migration is performed.
   proxy ADR-0047 describes, which is separately scoped Phase 1b work, not
   part of this page yet. An estavelle's current snapshot today is still the
   same cumulative total the Estavelles page already shows (`health.bytes`), not
-  a rate.
+  a rate. CPU%/mem% (ADR-0078) are current-snapshot values too, for the
+  same reason — not yet a rate or a history, just one more field in the
+  existing snapshot.
 - **Deferred: non-estavelle components and client aggregates.** Exit nodes,
   subnet routers, TURN, Bedrock, and the control plane itself (#241's own
   Phase 3) and client per-region/per-aquifer aggregates (ADR-0046 §2, #241's

@@ -356,6 +356,12 @@ type estavelleHealth struct {
 	Sessions        *int       `json:"sessions"`
 	Bytes           *int       `json:"bytes"`
 	AdmissionState  string     `json:"admission_state"`
+	// CPUPercent/MemPercent — ADR-0078: this estavelle's own process
+	// CPU/resident-memory percentage at its last report, nil until one
+	// arrives with them (a legacy ADR-0021 HTTP report never carries
+	// them, same as every other unreported-field posture on this type).
+	CPUPercent *float64 `json:"cpu_percent,omitempty"`
+	MemPercent *float64 `json:"mem_percent,omitempty"`
 }
 
 type estavelleResponse struct {
@@ -400,6 +406,15 @@ type nocComponent struct {
 	Packets        *int64 `json:"packets,omitempty"`
 	IngressBytes   *int64 `json:"ingress_bytes,omitempty"`
 	IngressPackets *int64 `json:"ingress_packets,omitempty"`
+	// CPUPercent/MemPercent — ADR-0078. For Kind "estavelle", the relay's
+	// own self-reported process figures. For Kind "route" (an aven
+	// group), the max across whichever gateways in the group have
+	// reported one — CPU is not meaningfully additive the way Bytes
+	// above is. Nil wherever nothing in the group has reported either
+	// field yet, the same "nil, not zero, until something real has
+	// arrived" posture Bytes already has.
+	CPUPercent *float64 `json:"cpu_percent,omitempty"`
+	MemPercent *float64 `json:"mem_percent,omitempty"`
 }
 
 func unknownRelayHealth() estavelleHealth {
@@ -440,6 +455,8 @@ func (h *handler) healthFor(ctx context.Context, id string) estavelleHealth {
 		Sessions:        &sessions,
 		Bytes:           &bytes,
 		AdmissionState:  state,
+		CPUPercent:      record.CPUPercent,
+		MemPercent:      record.MemPercent,
 	}
 }
 
@@ -2194,7 +2211,16 @@ func (h *handler) nocComponents(w http.ResponseWriter, r *http.Request) {
 			if resp.Location != nil && resp.Location.Label != "" {
 				label = resp.Location.Label
 			}
-			result = append(result, nocComponent{Kind: "estavelle", ID: resp.ID, Label: label, Health: resp.Health.AdmissionState, Location: resp.Location})
+			component := nocComponent{Kind: "estavelle", ID: resp.ID, Label: label, Health: resp.Health.AdmissionState, Location: resp.Location, CPUPercent: resp.Health.CPUPercent, MemPercent: resp.Health.MemPercent}
+			if resp.Health.Bytes != nil {
+				// ADR-0078: computed by healthFor already, previously
+				// never wired into the marker payload itself — a reader
+				// of this endpoint had to separately fetch the estavelle
+				// response to see what resp.Health already carried.
+				bytes := int64(*resp.Health.Bytes)
+				component.Bytes = &bytes
+			}
+			result = append(result, component)
 		}
 	}
 
@@ -2288,6 +2314,13 @@ func (h *handler) routeGroupComponents(ctx context.Context, accountID, userID st
 	ingressBytesByGroup := make(map[string]int64)
 	ingressPacketsByGroup := make(map[string]int64)
 	reportedByGroup := make(map[string]bool)
+	// cpuByGroup/memByGroup — ADR-0078: max across the group's current
+	// gateways, not a sum. CPU is per-machine, not additive the way bytes
+	// are; two gateways each at 40% does not mean the group is at 80%.
+	cpuByGroup := make(map[string]float64)
+	memByGroup := make(map[string]float64)
+	cpuReportedByGroup := make(map[string]bool)
+	memReportedByGroup := make(map[string]bool)
 	for _, r := range routes {
 		if !r.Enabled {
 			continue
@@ -2303,6 +2336,18 @@ func (h *handler) routeGroupComponents(ctx context.Context, accountID, userID st
 				ingressBytesByGroup[groupID] += int64(report.IngressBytes)
 				ingressPacketsByGroup[groupID] += int64(report.IngressPackets)
 				reportedByGroup[groupID] = true
+				if report.CPUPercent != nil {
+					if !cpuReportedByGroup[groupID] || *report.CPUPercent > cpuByGroup[groupID] {
+						cpuByGroup[groupID] = *report.CPUPercent
+					}
+					cpuReportedByGroup[groupID] = true
+				}
+				if report.MemPercent != nil {
+					if !memReportedByGroup[groupID] || *report.MemPercent > memByGroup[groupID] {
+						memByGroup[groupID] = *report.MemPercent
+					}
+					memReportedByGroup[groupID] = true
+				}
 			}
 		}
 	}
@@ -2326,6 +2371,14 @@ func (h *handler) routeGroupComponents(ctx context.Context, accountID, userID st
 			ingressBytes, ingressPackets := ingressBytesByGroup[groupID], ingressPacketsByGroup[groupID]
 			component.Bytes, component.Packets = &bytes, &packets
 			component.IngressBytes, component.IngressPackets = &ingressBytes, &ingressPackets
+		}
+		if cpuReportedByGroup[groupID] {
+			cpu := cpuByGroup[groupID]
+			component.CPUPercent = &cpu
+		}
+		if memReportedByGroup[groupID] {
+			mem := memByGroup[groupID]
+			component.MemPercent = &mem
 		}
 		result = append(result, component)
 	}

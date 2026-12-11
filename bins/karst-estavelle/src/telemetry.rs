@@ -32,7 +32,7 @@ use crate::server::Ctx;
 /// "microdegree" (×1e6). ~1.1 cm of precision at the equator, far more than
 /// this needs; the point of the scale is a clean, lossless fixed-point
 /// encoding for a cryptographically signed message, not the precision.
-const E7: f64 = 1e7;
+pub(crate) const E7: f64 = 1e7;
 
 /// How long a whole report — connect, TLS, request, response — may take
 /// before this tick gives up. Generous relative to a single request because

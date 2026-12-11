@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/netbirdio/netbird/management/internals/karst/channel"
 	"github.com/netbirdio/netbird/management/server/migration"
 	"github.com/netbirdio/netbird/management/server/telemetry"
 	"github.com/netbirdio/netbird/shared/management/proto"
@@ -87,6 +88,14 @@ type Telemetry struct {
 	RTT20To50ms  int64
 	RTT50To100ms int64
 	RTTOver100ms int64
+	// CPUPercent/MemPercent are ADR-0078's addition: the relay's own
+	// process CPU and resident-memory percentage at report time. Nil for
+	// a report through ADR-0021's legacy HTTP path, which never carries
+	// them, and for any platform the reporting agent's sampler does not
+	// support — never a default of zero, which would read as "idle"
+	// rather than "unknown".
+	CPUPercent *float64
+	MemPercent *float64
 }
 
 // EstavelleTelemetryRecord is the latest self-reported report a relay has pushed
@@ -113,6 +122,9 @@ type EstavelleTelemetryRecord struct {
 	RTT20To50ms  int64
 	RTT50To100ms int64
 	RTTOver100ms int64
+	// CPUPercent/MemPercent — see Telemetry.CPUPercent/MemPercent.
+	CPUPercent *float64
+	MemPercent *float64
 }
 
 func (EstavelleTelemetryRecord) TableName() string { return "karst_estavelle_telemetry" }
@@ -294,6 +306,41 @@ func (s *Store) FindByTLSServerName(ctx context.Context, tlsServerName string) (
 // the same identity key was registered under two accounts, and both should
 // see the report confirmed rather than this method guessing which one is
 // "right".
+// LookupFunc adapts this store to channel.IdentityLookup — ADR-0078. An
+// estavelle opens a KARST-CONTROL-v1 channel presenting its own
+// `estavelle_id` as `node_id`; this is tried as a fallback once
+// node.Store's own LookupFunc has already missed (bootstrap.go composes the
+// two), so an estavelle_id colliding with a real node_id is not a concern
+// this needs to handle — an id is SHA-256(identity_pk), so the two
+// namespaces only actually overlap at negligible, cryptographic-collision
+// probability.
+//
+// Like node.Store.LookupFunc, nil on anything unresolved, including a
+// database error: the caller is mid-handshake with an unauthenticated
+// peer, and nil safely falls through to "verify against the presented key
+// or reject".
+//
+// id is ordinarily unambiguous: FindByID can return more than one row only
+// when the same identity key was registered under two accounts, and both
+// rows carry that one key by construction (the id IS SHA-256 of it), so the
+// first candidate's key is what every other candidate would answer too.
+func (s *Store) LookupFunc() channel.IdentityLookup {
+	return func(nodeID []byte) []byte {
+		if len(nodeID) == 0 {
+			return nil
+		}
+		candidates, err := s.FindByID(context.Background(), base64.RawURLEncoding.EncodeToString(nodeID))
+		if err != nil || len(candidates) == 0 {
+			return nil
+		}
+		key, err := base64.StdEncoding.DecodeString(candidates[0].IdentityKey)
+		if err != nil {
+			return nil
+		}
+		return key
+	}
+}
+
 func (s *Store) FindByID(_ context.Context, id string) ([]StoredEstavelle, error) {
 	var records []StoredEstavelle
 	if err := s.db.Where("id = ?", id).Find(&records).Error; err != nil {
@@ -321,6 +368,8 @@ func (s *Store) RecordTelemetry(_ context.Context, accountID, id string, t Telem
 		RTT20To50ms:   t.RTT20To50ms,
 		RTT50To100ms:  t.RTT50To100ms,
 		RTTOver100ms:  t.RTTOver100ms,
+		CPUPercent:    t.CPUPercent,
+		MemPercent:    t.MemPercent,
 	}
 	err := s.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "account_id"}, {Name: "id"}},

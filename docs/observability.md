@@ -329,8 +329,11 @@ negotiated TLS session.
 do; everything below is a separate transport. Each surface gets one of three
 labels:
 
-- **PQ required**: a non-post-quantum session is refused. *No telemetry
-  surface has this today.*
+- **PQ required**: a non-post-quantum session is refused. *Estavelle
+  telemetry over the control channel (ADR-0078) is the first telemetry
+  surface with this: KARST-CONTROL-v1's session keys come from an
+  ML-KEM-768 encapsulation with no classical component to fall back to —
+  see the row below.*
 - **TLS, PQ offered**: TLS whose client offers and prefers the hybrid
   X25519MLKEM768 key exchange but accepts a classical fallback, so the
   session is post-quantum only if the other end supports it. This covers
@@ -349,13 +352,14 @@ from the key exchange, and is noted where it matters.
 | `karstd` OTel traces | **TLS, PQ offered**; WebPKI or SPKI pin | [`trace_export.rs`](../bins/karstd/src/trace_export.rs#L150): TLS 1.3, `aws-lc-rs` provider; [`Cargo.toml`](../bins/karstd/Cargo.toml#L70) enables `prefer-post-quantum`. No check rejects a classical group. The accepted tradeoff in §3. |
 | `karst-control` Prometheus `:9090/metrics` | **Unencrypted**, loopback by default | [`app_metrics.go`](../server/management/server/telemetry/app_metrics.go) binds the address it is given with `net.Listen("tcp", …)` and serves plain HTTP. [`root.go`](../server/management/cmd/root.go) adds `--metrics-address`, default `127.0.0.1`; any other address is the operator's explicit choice. No TLS: remote scraping goes through a local agent or proxy (§1). Decided in **#660**. |
 | `karstd` metrics | **Unencrypted**, opt-in, loopback enforced | [`config.rs`](../bins/karstd/src/config.rs#L702) refuses non-loopback addresses, both for a local config (line 1156) and for one assembled from the netmap (line 1251). [`metrics_http.rs`](../bins/karstd/src/metrics_http.rs#L47) serves plain TCP. Deliberate (§4.2). |
-| Estavelle signed telemetry reports | **TLS, PQ offered**; WebPKI; ML-DSA-87 signature gives post-quantum authenticity separately | [`telemetry.rs`](../bins/karst-estavelle/src/telemetry.rs#L165) POSTs to `/karst/v1/relays/{id}/telemetry`; `parse_authority` refuses non-`https://` URLs. [`tls.rs`](../bins/karst-estavelle/src/tls.rs#L72) asserts the hybrid group is *available* but keeps classical groups, and nothing checks what was *negotiated*. A separate HTTPS call rather than a `KarstNetmapRequest` payload is ADR-0021's accepted design. Whether Karst-to-Karst HTTPS should *require* hybrid: **#662**. |
+| Estavelle telemetry over KARST-CONTROL-v1 (ADR-0078) | **PQ required** | [`channel_report.rs`](../bins/karst-estavelle/src/channel_report.rs) opens a `karst-control-client::transport::Connection`: every session key comes from an ML-KEM-768 encapsulation, with no classical Diffie-Hellman component at all, authenticated by the relay's own ML-DSA-87 identity under a dedicated `karst-control-v1` context. The outer gRPC transport's own TLS hop is deliberately unauthenticated (`AcceptAny`) because this inner layer is the real guarantee — see `crates/karst-control-client/src/tls.rs`. Used once a relay's `[telemetry]` config carries `control_kem_pin`/`control_verify_pin`; resolves **#662** for this surface. |
+| Estavelle signed telemetry reports (legacy, ADR-0021) | **TLS, PQ required** (#662); WebPKI; ML-DSA-87 signature gives post-quantum authenticity separately | [`telemetry.rs`](../bins/karst-estavelle/src/telemetry.rs#L165) POSTs to `/karst/v1/relays/{id}/telemetry`; `parse_authority` refuses non-`https://` URLs. [`tls.rs`](../bins/karst-estavelle/src/tls.rs) now builds this client's provider (`hybrid_required_provider`) with every classical key-exchange group removed, so a server offering only one is refused at the handshake, not merely preferred against. **Deprecated by ADR-0078** regardless — kept only for a relay with no control-channel pins configured (an upgrade compatibility path, not a recommended configuration) — see the row above for the channel path itself. |
 | Estavelle Prometheus | **Unencrypted**, opt-in, loopback enforced | [`server.rs`](../bins/karst-estavelle/src/server.rs) binds `metrics.listen`, and `metrics_loop` serves raw HTTP. [`config.rs`](../bins/karst-estavelle/src/config.rs) `Config::validate` refuses any address outside `127.0.0.0/8` and `::1`, the same rule as `karstd` and the scaler. Decided in **#661**, recorded in ADR-0021. |
 | Scaler Prometheus and JSON `/recommendations`, `/suggestions` | **Unencrypted**, opt-in, loopback enforced | [`advise_config.rs`](../bins/karst-scaler/src/advise_config.rs#L169) refuses non-loopback addresses; [`metrics_http.rs`](../bins/karst-scaler/src/metrics_http.rs#L134) serves plain TCP. Deliberate (§7). Control's proxy for these ([`nodes.go`](../server/management/internals/karst/api/nodes.go#L2661)) uses whatever `KARST_SCALER_ADVISOR_URL` says: an `http://` URL is unencrypted, and an `https://` URL is TLS, PQ offered. |
 | `karst metrics`, `karst bugreport` | **Unencrypted local IPC**; nothing uploaded | [`ipc.rs`](../bins/karstd/src/ipc.rs) carries both over the local control socket; [`run.rs`](../bins/karstd/src/run.rs#L4849) builds the report from daemon state, with no remote call. Deliberate local access boundary (§4.1, §5). |
 | Inherited anonymous usage reporting | **Removed** | Was: a worker in `server/management/server/metrics/selfhosted.go` sent usage data to `https://metrics.netbird.io` (`/GetToken`, `/capture/`) every 12 h, started by [`server.go`](../server/management/internals/server/server.go#L171) unless `--disable-anonymous-metrics` was set. **#658** deletes the worker, its startup wiring, token retrieval, payload generation, and the `NETBIRD_METRICS_INTERVAL_IN_SECONDS` env override. `--disable-anonymous-metrics` stays registered on `mgmt` as a deprecated no-op ([`root.go`](../server/management/cmd/root.go#L68)) so existing deployment commands that pass it keep parsing; it no longer gates anything. Installation-ID persistence (`Store.GetInstallationID`/`SaveInstallationID`) is kept, since store-migration code still carries it forward independent of this reporting path. |
 | Console NOC and health requests | Same as the console's hosting: **TLS** under HTTPS, **unencrypted** under HTTP | [`api.ts`](../web/console/src/api.ts#L9) uses same-origin `/api/karst/v1` URLs, and the browser and deployment supply the transport. The console has no third-party telemetry exporter. [`karst-releases.ts`](../web/console/src/karst-releases.ts#L21) fetches the release list from GitHub over HTTPS, which is release discovery, not telemetry. Post-quantum negotiation is up to the browser. |
-| Estavelle location discovery | **Unencrypted** link-local metadata HTTP; reads only, uploads nothing | [`cloud_location::detect`](../bins/karst-estavelle/src/cloud_location.rs#L34) runs only with `detect_location`, and queries AWS IMDS at `169.254.169.254` (an IMDSv2 token, then metadata) over plain HTTP, as IMDS requires. The result goes into ADR-0048's signed report, delivered over the HTTPS path above. The same file's `self_address()` also reads ECS task metadata, to find the relay's own address at startup; that is not telemetry. |
+| Estavelle location discovery | **Unencrypted** link-local metadata HTTP; reads only, uploads nothing | [`cloud_location::detect`](../bins/karst-estavelle/src/cloud_location.rs#L34) runs only with `detect_location`, and queries AWS IMDS at `169.254.169.254` (an IMDSv2 token, then metadata) over plain HTTP, as IMDS requires. The result goes into ADR-0048's signed report, delivered over whichever of the two rows above this relay is configured to use. The same file's `self_address()` also reads ECS task metadata, to find the relay's own address at startup; that is not telemetry. |
 
 ### The pinned Go exporter's defaults
 
@@ -386,8 +390,15 @@ export entirely, whatever the other OTel settings say.
 - **#660:** done. `karst-control`'s metrics take `--metrics-address`,
   defaulting to loopback, with no TLS (§1).
 - **#661:** done. The estavelle's metrics listener is loopback only.
-- **#662:** decide whether Karst-to-Karst HTTPS must require hybrid PQ key
-  exchange.
+- **#662:** done. Estavelle telemetry (ADR-0078) moved onto
+  KARST-CONTROL-v1, which has no classical key exchange to require hybrid
+  *against*. For what still cannot ride that channel — estavelle
+  enroll/bootstrap and `roster_pull`, before or alongside any registered
+  identity — `tls::webpki_client_config` now builds its provider with
+  every key-exchange group removed except `X25519MLKEM768`
+  (`hybrid_required_provider`), so a server offering only a classical
+  group is refused at the handshake rather than silently accepted; proven
+  end to end by `tls::tests::a_classical_only_server_is_refused`.
 
 This audit changes no transport or firewall behavior. It also doesn't assume
 that a surface with no recorded decision was an accident; it says only that

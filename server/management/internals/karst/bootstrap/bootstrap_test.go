@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netbirdio/netbird/management/internals/karst/control"
 	"github.com/netbirdio/netbird/management/server/http/middleware/bypass"
 	"github.com/netbirdio/netbird/management/server/types"
 
@@ -160,8 +161,13 @@ func TestHandlerRoutesOnKind(t *testing.T) {
 	if _, err := h.Handle(ctx, nil, nil, []byte{99}); err == nil {
 		t.Fatal("an unknown request kind was accepted")
 	}
+	// A nil estavelleReport (as above) must error, not panic -- the same
+	// guard every other kind's handler already has.
+	if _, err := h.Handle(ctx, nil, nil, []byte{control.KindEstavelleReport}); err == nil {
+		t.Fatal("a report with no estavelleReport handler configured was accepted")
+	}
 	// Kinds are on the wire, so their values may not drift.
-	if KindLogin != 1 || KindNetmap != 2 {
+	if KindLogin != 1 || KindNetmap != 2 || control.KindEstavelleReport != 7 {
 		t.Fatal("request kind values changed; existing nodes would break")
 	}
 }

@@ -13,10 +13,15 @@ use sha2::{Digest, Sha256};
 
 /// FIPS 204 context string.
 ///
-/// Distinct from `karst-control-v1`'s, and that is load-bearing rather than
-/// tidy: a node's Ponor and control-channel signatures are made with the **same
-/// identity key**, so without separation a signature produced for one protocol
-/// would be a valid value in the other.
+/// Distinct from `CONTROL_CHANNEL_CTX` below, and that is load-bearing
+/// rather than tidy: ADR-0078 has this crate's own identity key sign under
+/// both contexts now (Ponor here, the control channel there), so without
+/// separation a signature produced for one protocol would be a valid value
+/// in the other. (A node's control-channel signature uses the *same*
+/// context string under its own, separate key — domain separation is about
+/// one key's signature not being replayable across purposes, not about two
+/// different keys never sharing a context, which is exactly what makes one
+/// shared channel protocol usable by more than one kind of identity.)
 const CTX: &[u8] = b"ponor-v1";
 
 /// FIPS 204 context string for a relay's self-reported telemetry — ADR-0021.
@@ -27,6 +32,14 @@ const CTX: &[u8] = b"ponor-v1";
 /// what lets one key sign for more than one purpose without a signature for
 /// one ever being mistaken for the other.
 const TELEMETRY_CTX: &[u8] = b"karst-estavelle-telemetry-v1";
+/// FIPS 204 context string for the KARST-CONTROL-v1 channel — ADR-0078,
+/// ADR-0011. **Must byte-match the Go server's `identity.ControlContext`**:
+/// this is the same context a node's own control-channel signature uses
+/// under its own key, since `channel.Accept`'s verifier is generic over
+/// whichever identity `node_id` resolved to (see `CTX`'s own doc comment
+/// above for why reusing this string is safe despite `TELEMETRY_CTX`'s
+/// older warning).
+const CONTROL_CHANNEL_CTX: &[u8] = b"karst-control-v1";
 /// Separate accounting purpose; a telemetry report can never be replayed as
 /// a billing batch under the same relay identity.
 pub const USAGE_CTX: &[u8] = b"karst-estavelle-usage-v1";
@@ -188,6 +201,27 @@ impl Identity {
             .signing
             .sign_randomized(message, TELEMETRY_CTX, &mut OsEntropy)
             .map_err(|_| "signing the telemetry report failed")?;
+        Ok(sig.encode().to_vec())
+    }
+
+    /// Sign a KARST-CONTROL-v1 `ChannelInit` transcript — ADR-0078. Under
+    /// `CONTROL_CHANNEL_CTX`, never `CTX`/`TELEMETRY_CTX`/any other context
+    /// this key signs under. Deterministic, matching `bins/karstd`'s own
+    /// `impl Signer for Identity` for this exact context — verification does
+    /// not care which signing mode produced a valid signature, but matching
+    /// the existing implementation here keeps the two from drifting into
+    /// having a visible difference that invites someone to ask why.
+    ///
+    /// # Errors
+    /// If signing fails.
+    pub fn sign_control_channel(
+        &self,
+        message: &[u8],
+    ) -> Result<Vec<u8>, Box<dyn core::error::Error + Send + Sync>> {
+        let sig = self
+            .signing
+            .sign_deterministic(message, CONTROL_CHANNEL_CTX)
+            .map_err(|_| "signing the control channel handshake failed")?;
         Ok(sig.encode().to_vec())
     }
 

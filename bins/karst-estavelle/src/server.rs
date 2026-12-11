@@ -439,14 +439,38 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
     // all — indistinguishable from ADR-0020's opt-in default until a node
     // actually tries.
     if let Some(t) = &cfg.telemetry {
-        eprintln!(
-            "karst-estavelle: reporting telemetry to {} every {}s",
-            t.control_url, t.interval_secs
-        );
-        tokio::spawn(crate::telemetry::telemetry_loop(
-            t.clone(),
-            Arc::clone(&ctx),
-        ));
+        // ADR-0078: the channel path is used exclusively once both pins are
+        // configured -- not alongside the legacy POST, which would report
+        // the same tick's data twice under two different trust models. An
+        // existing `[telemetry]` section with no pins keeps today's HTTPS
+        // behavior unchanged, so an upgrade with no config change is a
+        // no-op until an operator opts in.
+        match crate::channel_report::pins_from_config(t) {
+            Ok(Some(pins)) => {
+                eprintln!(
+                    "karst-estavelle: reporting telemetry over the control channel at {} every {}s",
+                    t.control_url, t.interval_secs
+                );
+                tokio::spawn(crate::channel_report::channel_report_loop(
+                    t.clone(),
+                    pins,
+                    Arc::clone(&ctx),
+                ));
+            }
+            Ok(None) => {
+                eprintln!(
+                    "karst-estavelle: reporting telemetry to {} every {}s",
+                    t.control_url, t.interval_secs
+                );
+                tokio::spawn(crate::telemetry::telemetry_loop(
+                    t.clone(),
+                    Arc::clone(&ctx),
+                ));
+            }
+            Err(e) => {
+                eprintln!("karst-estavelle: telemetry: {e}; not reporting telemetry this run");
+            }
+        }
     }
 
     if let Some(rp) = &cfg.roster_pull {

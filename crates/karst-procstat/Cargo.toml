@@ -1,0 +1,14 @@
+[package]
+name = "karst-procstat"
+description = "This process's own CPU/memory percentage, read from /proc — ADR-0078"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

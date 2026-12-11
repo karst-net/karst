@@ -2066,9 +2066,12 @@ dependencies = [
  "base64ct",
  "getrandom 0.3.4",
  "hex",
+ "karst-control-client",
  "karst-estavelle-proto",
+ "karst-procstat",
  "karst-resurgence",
  "ml-dsa",
+ "prost",
  "quinn",
  "rand_core 0.10.1",
  "rcgen",
@@ -2135,6 +2138,10 @@ dependencies = [
 
 [[package]]
 name = "karst-portmap"
+version = "0.0.0"
+
+[[package]]
+name = "karst-procstat"
 version = "0.0.0"
 
 [[package]]
@@ -2268,6 +2275,7 @@ dependencies = [
  "karst-node",
  "karst-noise",
  "karst-portmap",
+ "karst-procstat",
  "karst-proto",
  "karst-resurgence",
  "karst-secure-storage",

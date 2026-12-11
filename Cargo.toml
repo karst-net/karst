@@ -27,6 +27,7 @@ karst-ipc = { path = "crates/karst-ipc", version = "0.0.0" }
 karst-node = { path = "crates/karst-node", version = "0.0.0" }
 karst-noise = { path = "crates/karst-noise", version = "0.0.0" }
 karst-portmap = { path = "crates/karst-portmap", version = "0.0.0" }
+karst-procstat = { path = "crates/karst-procstat", version = "0.0.0" }
 karst-proto = { path = "crates/karst-proto", version = "0.0.0" }
 karst-estavelle-proto = { path = "crates/karst-estavelle-proto", version = "0.0.0" }
 karst-secure-storage = { path = "crates/karst-secure-storage", version = "0.0.0" }

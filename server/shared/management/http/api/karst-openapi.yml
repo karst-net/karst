@@ -2473,7 +2473,7 @@ components:
     EstavelleHealth:
       type: object
       required: [source, last_confirmed_at, admission_state]
-      properties: {source: {type: string, enum: [roster_mtime, relay_telemetry]}, last_confirmed_at: {type: string, nullable: true, format: date-time}, sessions: {type: integer, nullable: true, minimum: 0}, bytes: {type: integer, nullable: true, minimum: 0}, admission_state: {type: string, enum: [confirmed, stale, unknown]}}
+      properties: {source: {type: string, enum: [roster_mtime, relay_telemetry]}, last_confirmed_at: {type: string, nullable: true, format: date-time}, sessions: {type: integer, nullable: true, minimum: 0}, bytes: {type: integer, nullable: true, minimum: 0}, admission_state: {type: string, enum: [confirmed, stale, unknown]}, cpu_percent: {type: number, nullable: true}, mem_percent: {type: number, nullable: true}}
     # Operator-declared NOC-map position (ADR-0046 §1) -- never GeoIP, never
     # inferred from Estavelle.address. Absent on an Estavelle means "location unknown."
     EstavelleLocation:
@@ -2900,6 +2900,12 @@ components:
         packets: {type: integer, format: int64}
         ingress_bytes: {type: integer, format: int64}
         ingress_packets: {type: integer, format: int64}
+        # cpu_percent/mem_percent: ADR-0078. For kind: estavelle, the
+        # relay's own self-reported process figures. For kind: route, the
+        # max across the group's current gateways. Absent until something
+        # real has arrived, same posture bytes above already has.
+        cpu_percent: {type: number}
+        mem_percent: {type: number}
     BedrockStatus:
       type: object
       required: [mode, quorum, roots, authorities, uncovered_handles]

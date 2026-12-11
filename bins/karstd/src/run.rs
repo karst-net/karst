@@ -6141,6 +6141,10 @@ fn refresh_netmap(
     // makes the connection "held open" mean something across a transient
     // failure rather than only across the quiet periods between them.
     let mut control_backoff = RELAY_BACKOFF_MIN;
+    // ADR-0078: kept across ticks, not recreated per tick, since
+    // cpu_percent needs the previous tick's reading to compute a delta
+    // against — see karst_procstat::Sampler's own doc comment.
+    let mut resource_sampler = karst_procstat::Sampler::new();
     while !shutdown.requested() {
         // Races the ordinary tick against a push notification, so a
         // deprovisioning event does not wait out the rest of `REFRESH` once a
@@ -6350,6 +6354,21 @@ fn refresh_netmap(
             }
         };
         client.set_route_observations(route_observations);
+        // ADR-0078: this node's own process CPU/memory, reported the same
+        // tick as route_observations above. `KarstResourceObservation`
+        // carries both fields or neither, so a tick with only one
+        // available (cpu_percent is None on the very first tick, with no
+        // prior reading yet to compute a delta against) reports nothing
+        // this time rather than inventing a 0% for the missing half, which
+        // would read as a real measurement instead of "not yet known".
+        let resource_sample = resource_sampler.tick();
+        client.set_resource_observation(match (resource_sample.cpu_percent, resource_sample.mem_percent) {
+            (Some(cpu_percent), Some(mem_percent)) => Some(pb::KarstResourceObservation {
+                cpu_percent,
+                mem_percent,
+            }),
+            _ => None,
+        });
         // This node's own current Resurgence candidate list — read back fresh
         // every tick, same as `sessions` above: it is a live snapshot of
         // interfaces/reflexive state, not a buffer anything queues into

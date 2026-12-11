@@ -955,6 +955,8 @@ export type EstavelleHealth = {
     sessions?: number | null;
     bytes?: number | null;
     admission_state: 'confirmed' | 'stale' | 'unknown';
+    cpu_percent?: number | null;
+    mem_percent?: number | null;
 };
 
 export type EstavelleLocation = {
@@ -1471,6 +1473,8 @@ export type NocComponent = {
     packets?: number;
     ingress_bytes?: number;
     ingress_packets?: number;
+    cpu_percent?: number;
+    mem_percent?: number;
 };
 
 export type BedrockStatus = {

@@ -665,7 +665,8 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 			EphemeralAnchors:    ephemeralAnchorStore,
 			RouteTelemetry:      routeTelemetryStore,
 		},
-		bedrock: &control.BedrockHandler{Log: bedrockLog, Peers: peers},
+		bedrock:         &control.BedrockHandler{Log: bedrockLog, Peers: peers},
+		estavelleReport: &control.EstavelleReportHandler{Relays: relayStore},
 	}
 	// Set directly, synchronously, before anything can possibly serve a
 	// request off router.netmap — the EpochScheduler goroutine started below
@@ -675,7 +676,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	router.netmap.Epoch.Store(epoch)
 
 	svc := control.New(static, identity.ControlSigner{Key: srvIdentity},
-		nodes.LookupFunc(), identity.ControlVerifier{}, router)
+		composedIdentityLookup(nodes.LookupFunc(), relayStore.LookupFunc()), identity.ControlVerifier{}, router)
 	// What makes `/me/sessions` a session history rather than a list of audit
 	// rows with a null end time and a null address.
 	svc.RecordSessionsWith(sessionRecorder{nodes: nodes})
@@ -939,17 +940,33 @@ func (s *storePeers) AccountPrefixes(ctx context.Context, accountID string) (uin
 	return uint8(v4), uint8(v6), nil
 }
 
+// composedIdentityLookup tries the ordinary node lookup first and, on a
+// miss, the estavelle registry — ADR-0078. A node_id can only resolve
+// against one of the two in practice (a node_id comes from LoginPeer's own
+// derivation, an estavelle_id is SHA-256 of a registered relay's identity
+// key; the two namespaces overlap only at negligible cryptographic-collision
+// probability), so trying one after the other is safe, not ambiguous.
+func composedIdentityLookup(node, estavelle channel.IdentityLookup) channel.IdentityLookup {
+	return func(nodeID []byte) []byte {
+		if pub := node(nodeID); pub != nil {
+			return pub
+		}
+		return estavelle(nodeID)
+	}
+}
+
 // handler routes a decrypted request to the right sub-handler.
 //
 // The wire carries one opaque payload per request, so the first byte selects.
 // A oneof in the proto would be tidier and is the obvious later change; this
 // keeps the envelope free of message-type knowledge for now.
 type handler struct {
-	compliance *control.ComplianceHandler
-	permit     *control.PermitHandler
-	login      *control.LoginHandler
-	netmap     *control.NetmapHandler
-	bedrock    *control.BedrockHandler
+	compliance      *control.ComplianceHandler
+	permit          *control.PermitHandler
+	login           *control.LoginHandler
+	netmap          *control.NetmapHandler
+	bedrock         *control.BedrockHandler
+	estavelleReport *control.EstavelleReportHandler
 }
 
 // Request kinds. Values are on the wire, so they may not be reordered.
@@ -984,6 +1001,11 @@ func (h *handler) Handle(ctx context.Context, nodeID, identityPub, payload []byt
 			return nil, errors.New("karst: bedrock is not configured on this server")
 		}
 		return h.bedrock.Handle(ctx, nodeID, identityPub, body)
+	case control.KindEstavelleReport:
+		if h.estavelleReport == nil {
+			return nil, errors.New("karst: estavelle telemetry is not configured on this server")
+		}
+		return h.estavelleReport.Handle(ctx, nodeID, identityPub, body)
 	default:
 		return nil, fmt.Errorf("karst: unknown request kind %d", kind)
 	}

@@ -4,9 +4,16 @@
 - **Date:** 2026-09-12
 - **Deciders:** TBD
 - **Supersedes:** —
+- **Superseded in part by:** [ADR-0078](0078-estavelle-aven-telemetry-over-control-channel.md)
+  (2026-12-11) — the transport (this ADR's HTTPS POST and 80/136-byte
+  signing-input scheme) is replaced by the KARST-CONTROL-v1 channel for any
+  estavelle that has upgraded; the HTTP endpoint described below keeps
+  working, deprecated, for one upgrade window. This ADR's signing/
+  aggregate-only philosophy is unaffected and still governs what is
+  reported.
 - **Related:** ADR-0008 (relay infrastructure), ADR-0015/ADR-0018 (ML-DSA-87,
   the identity this reuses), `docs/observability.md` (Phase 6 observability,
-  which this extends), GitHub issues #128 (admin console), #147
+  which this extends), GitHub issues #128 (admin console), #147, #662
 
 > **Naming note (ADR-0069, 2026-11-08):** "relay" throughout this document is
 > now **Estavelle**; the decision below is otherwise unaffected.

@@ -592,7 +592,7 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 	// this same response just computed), not a second fetch — self's
 	// gateway role for a route_id cannot have changed since four lines
 	// above computed it.
-	h.recordRouteObservations(ctx, self, accountID, req.GetRouteObservations(), resp.Routes)
+	h.recordRouteObservations(ctx, self, accountID, req.GetRouteObservations(), resp.Routes, req.GetResourceObservation())
 
 	// `karst_control.proto`'s own comment on `KarstNetmapPeer.candidates`:
 	// a server MUST NOT send it to a node declaring less than schema 1,
@@ -1100,9 +1100,19 @@ func (h *NetmapHandler) recordAnchorRTT(ctx context.Context, self string, report
 // it actually gateways, so a report for anything else is either a stale
 // client racing a revoked grant or a node misreporting, and either way
 // recording it would let one node pollute another's NOC-visible throughput.
-func (h *NetmapHandler) recordRouteObservations(ctx context.Context, self, accountID string, reports []*proto.KarstRouteObservation, offers []*proto.KarstRouteOffer) {
+func (h *NetmapHandler) recordRouteObservations(ctx context.Context, self, accountID string, reports []*proto.KarstRouteObservation, offers []*proto.KarstRouteOffer, resource *proto.KarstResourceObservation) {
 	if h.RouteTelemetry == nil || len(reports) == 0 {
 		return
+	}
+	// ADR-0078: per-node, not per-route, so the same sample is attached to
+	// every route report this tick -- self's CPU/mem does not vary by
+	// which route it is currently forwarding for. Nil when the reporting
+	// agent's platform sampler had nothing to report, same "neither
+	// source has one" posture every other optional field here takes.
+	var cpuPercent, memPercent *float64
+	if resource != nil {
+		cpu, mem := resource.GetCpuPercent(), resource.GetMemPercent()
+		cpuPercent, memPercent = &cpu, &mem
 	}
 	// Issue #554: keyed to the offer itself, not just presence, so an
 	// observation can be checked against the offer's own pinned_egress_ip
@@ -1129,6 +1139,8 @@ func (h *NetmapHandler) recordRouteObservations(ctx context.Context, self, accou
 			IngressPackets:    report.GetIngressPackets(),
 			ForwardingActive:  report.GetForwardingActive(),
 			ObservedEgressIP:  report.GetObservedEgressIp(),
+			CPUPercent:        cpuPercent,
+			MemPercent:        memPercent,
 		}); err != nil {
 			// Advisory, like session/anchor-RTT telemetry above: a database
 			// failure here must not cost the node its netmap.
