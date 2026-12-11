@@ -168,6 +168,11 @@ pub struct TransportSession {
     /// a timer sweep can ask whether the peer is demonstrably using this
     /// session without the datapath taking a session lock to tell it.
     received: AtomicBool,
+    /// When a message last authenticated under these keys, plus one; zero
+    /// means never. Lets a session holder tell whether the peer is *still*
+    /// sealing under keys it has set aside, not merely whether it ever did —
+    /// GitHub issue #666.
+    last_received: AtomicU64,
     established_ms: u64,
     peer_index: u32,
 }
@@ -201,6 +206,7 @@ impl TransportSession {
             send_counter: AtomicU64::new(0),
             window: Mutex::new(ReplayWindow::new()),
             received: AtomicBool::new(false),
+            last_received: AtomicU64::new(0),
             established_ms: now_ms,
             peer_index,
         }
@@ -218,6 +224,13 @@ impl TransportSession {
     #[must_use]
     pub fn has_received(&self) -> bool {
         self.received.load(Ordering::Relaxed)
+    }
+
+    /// When a message last authenticated under this session, in the caller's
+    /// `now_ms` clock — `None` if none ever has.
+    #[must_use]
+    pub fn last_received_ms(&self) -> Option<u64> {
+        self.last_received.load(Ordering::Relaxed).checked_sub(1)
     }
 
     /// Whether the session must no longer be used at all — §10.
@@ -339,6 +352,8 @@ impl TransportSession {
             return Err(TransportError::Replay);
         }
         self.received.store(true, Ordering::Relaxed);
+        self.last_received
+            .fetch_max(now_ms.saturating_add(1), Ordering::Relaxed);
         Ok(pt)
     }
 }

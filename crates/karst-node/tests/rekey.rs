@@ -143,7 +143,11 @@ impl Pair {
     fn establish(&mut self, now: u64) {
         let msg1 = Self::sends(self.a.connect(now, [0x5A; 32]));
         let (msg2, _) = self.deliver_to_b(msg1, now);
-        self.deliver_to_a(msg2, now);
+        // A answers its own completion with a keepalive (#516), which is
+        // what proves the new keys to B; drop it and B is left holding a
+        // session nothing has confirmed.
+        let (keepalive, _) = self.deliver_to_a(msg2, now);
+        self.deliver_to_b(keepalive, now);
         assert!(self.a.established(), "A must establish");
         assert!(self.b.established(), "B must establish");
     }
@@ -477,7 +481,8 @@ fn the_responder_stays_passive_across_successive_rekeys() {
         let out = Pair::sends(p.a.poll(now, [0x5A; 32]));
         assert!(!out.is_empty(), "initiator must rekey at round {round}");
         let (reply, _) = p.deliver_to_b(out, now + 10);
-        p.deliver_to_a(reply, now + 20);
+        let (keepalive, _) = p.deliver_to_a(reply, now + 20);
+        p.deliver_to_b(keepalive, now + 20);
         established_at = now + 20;
 
         assert!(

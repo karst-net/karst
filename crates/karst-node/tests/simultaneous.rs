@@ -393,7 +393,9 @@ fn a_one_sided_dial_leaves_the_responder_passive() {
     let mut both = Both::new();
     let init = Both::sends(both.a.connect(0, [0x5A; 32]));
     let (resp, _) = both.feed(Side::B, init, 0);
-    both.feed(Side::A, resp, 10);
+    // A's completion keepalive (#516) is what proves the keys to B.
+    let (keepalive, _) = both.feed(Side::A, resp, 10);
+    both.feed(Side::B, keepalive, 10);
     assert!(both.a.established() && both.b.established());
 
     // B answered; it never dialed, so it must not rekey.
