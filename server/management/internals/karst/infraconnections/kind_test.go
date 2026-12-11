@@ -18,6 +18,8 @@ package infraconnections
 //   - the driver's default (unprivileged) aven pod creates its own TUN device
 //     and turns IPv4 forwarding on per interface over netlink, because
 //     /proc/sys is read-only in it;
+//   - a client outside the cluster reaches a Service's ClusterIP through the
+//     aven, before and after the aven's pod is replaced;
 //   - the pod violates Pod Security "baseline" only by needing NET_ADMIN, not
 //     by being privileged or mounting a hostPath;
 //   - deleting the pod brings it back enrolled as the same device, from its
@@ -34,6 +36,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -41,9 +44,11 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -64,6 +69,8 @@ type kindEnv struct {
 	control     string // karst-testserver's --control base URL, e.g. http://127.0.0.1:8444
 	podCIDR     string // the cluster's configured pod range
 	serviceCIDR string // the cluster's configured Service range
+	client      string // handle of the client karstd the script runs on the host
+	webImage    string // HTTP server image already loaded into the cluster
 }
 
 func readKindEnv(t *testing.T) kindEnv {
@@ -75,11 +82,14 @@ func readKindEnv(t *testing.T) kindEnv {
 		control:     os.Getenv("KARST_KIND_CONTROL"),
 		podCIDR:     os.Getenv("KARST_KIND_POD_CIDR"),
 		serviceCIDR: os.Getenv("KARST_KIND_SERVICE_CIDR"),
+		client:      os.Getenv("KARST_KIND_CLIENT_HANDLE"),
+		webImage:    os.Getenv("KARST_KIND_WEB_IMAGE"),
 	}
 	for name, v := range map[string]string{
 		"KARST_KIND_KUBECONFIG": env.kubeconfig, "KARST_KIND_IMAGE": env.image,
 		"KARST_KIND_INVITATION": env.invitation, "KARST_KIND_CONTROL": env.control,
 		"KARST_KIND_POD_CIDR": env.podCIDR, "KARST_KIND_SERVICE_CIDR": env.serviceCIDR,
+		"KARST_KIND_CLIENT_HANDLE": env.client, "KARST_KIND_WEB_IMAGE": env.webImage,
 	} {
 		// Fail, not skip: the build tag already means "a kind run was asked
 		// for", and a run that silently skipped would report success.
@@ -135,8 +145,10 @@ func TestKindAven(t *testing.T) {
 		}
 	}()
 
+	clusterIP := deployWeb(ctx, t, client, env.webImage)
+
 	firstUID := waitRunning(ctx, t, client, pod, "")
-	handle := waitEnrolled(ctx, t, env.control)
+	handle := waitEnrolled(ctx, t, env.control, env.client)
 	t.Logf("aven enrolled as %s", handle)
 
 	// 3. Offer the detected Service range through this aven, which is what
@@ -149,6 +161,10 @@ func TestKindAven(t *testing.T) {
 	waitGateway(ctx, t, pod)
 	requireForwardingByNetlink(ctx, t, pod)
 	kubectlExec(ctx, t, pod, "test", "-c", "/dev/net/tun")
+
+	// The point of an aven in a cluster: the client on the host reaches a
+	// Service it has no other route to.
+	requireWebThroughAven(ctx, t, clusterIP)
 
 	// 4. Baseline Pod Security: the one thing in the way should be NET_ADMIN.
 	running, err := client.CoreV1().Pods(kindNamespace).Get(ctx, pod, metav1.GetOptions{})
@@ -163,9 +179,11 @@ func TestKindAven(t *testing.T) {
 	}
 	waitRunning(ctx, t, client, pod, firstUID)
 	waitGateway(ctx, t, pod)
-	if peers := listPeers(ctx, t, env.control); len(peers) != 1 || peers[0].Handle != handle {
-		t.Fatalf("after the pod was replaced the control plane has %+v, want only %s: the aven re-enrolled instead of keeping its state", peers, handle)
+	if peers := listPeers(ctx, t, env.control); len(peers) != 2 || !hasPeer(peers, handle) || !hasPeer(peers, env.client) {
+		t.Fatalf("after the pod was replaced the control plane has %+v, want only the aven %s and the client %s: the aven re-enrolled instead of keeping its state",
+			peers, handle, env.client)
 	}
+	requireWebThroughAven(ctx, t, clusterIP)
 
 	// 6. Destroy leaves nothing behind.
 	deadline := time.Now().Add(3 * time.Minute)
@@ -251,15 +269,28 @@ func listPeers(ctx context.Context, t *testing.T, control string) []fixturePeer 
 	return peers
 }
 
-// waitEnrolled waits for the aven to register with karst-testserver, the only
-// node this run enrolls.
-func waitEnrolled(ctx context.Context, t *testing.T, control string) string {
+func hasPeer(peers []fixturePeer, handle string) bool {
+	for _, p := range peers {
+		if p.Handle == handle {
+			return true
+		}
+	}
+	return false
+}
+
+// waitEnrolled waits for the aven to register with karst-testserver: the one
+// node there besides the client the script enrolled first.
+func waitEnrolled(ctx context.Context, t *testing.T, control, clientHandle string) string {
 	t.Helper()
 	for {
-		if peers := listPeers(ctx, t, control); len(peers) == 1 {
-			return peers[0].Handle
-		} else if len(peers) > 1 {
-			t.Fatalf("expected one enrolled node, the control plane has %+v", peers)
+		peers := listPeers(ctx, t, control)
+		if len(peers) > 2 {
+			t.Fatalf("expected the client and the aven, the control plane has %+v", peers)
+		}
+		for _, p := range peers {
+			if p.Handle != clientHandle {
+				return p.Handle
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -353,6 +384,77 @@ func kubectlExec(ctx context.Context, t *testing.T, pod string, command ...strin
 	return string(out)
 }
 
+// deployWeb starts a one-replica HTTP server and a ClusterIP Service for it on
+// port 22, the port karst-testserver's --grant opens for the Service range,
+// and returns the Service's ClusterIP.
+func deployWeb(ctx context.Context, t *testing.T, client kubernetes.Interface, image string) string {
+	t.Helper()
+	labels := map[string]string{"app": "web"}
+	replicas := int32(1)
+	if _, err := client.AppsV1().Deployments(kindNamespace).Create(ctx, &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "web"},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{
+					Name:            "web",
+					Image:           image,
+					ImagePullPolicy: corev1.PullIfNotPresent,
+					Args:            []string{"netexec", "--http-port=8080"},
+					Ports:           []corev1.ContainerPort{{ContainerPort: 8080}},
+				}}},
+			},
+		},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create web deployment: %v", err)
+	}
+	svc, err := client.CoreV1().Services(kindNamespace).Create(ctx, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "web"},
+		Spec: corev1.ServiceSpec{
+			Selector: labels,
+			Ports:    []corev1.ServicePort{{Port: 22, TargetPort: intstr.FromInt32(8080)}},
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatalf("create web service: %v", err)
+	}
+	t.Logf("web Service at %s:22", svc.Spec.ClusterIP)
+	return svc.Spec.ClusterIP
+}
+
+// requireWebThroughAven fetches the web Service's /hostname from this host.
+// Nothing here routes the Service range except the client karstd's route
+// offer through the aven, so an answer means the request went client ->
+// aven -> kube-proxy -> pod. Retried for a while: the route offer, the
+// client's session with the aven and the web pod all come up asynchronously.
+func requireWebThroughAven(ctx context.Context, t *testing.T, clusterIP string) {
+	t.Helper()
+	url := "http://" + clusterIP + ":22/hostname"
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+	deadline := time.Now().Add(2 * time.Minute)
+	var last string
+	for time.Now().Before(deadline) {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		resp, err := httpClient.Do(req)
+		if err == nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK && strings.HasPrefix(string(body), "web-") {
+				t.Logf("reached the web Service through the aven: %s answered", body)
+				return
+			}
+			last = fmt.Sprintf("%s: %q", resp.Status, body)
+		} else {
+			last = err.Error()
+		}
+		time.Sleep(2 * time.Second)
+	}
+	out, _ := exec.Command("ip", "route", "get", clusterIP).CombinedOutput()
+	t.Fatalf("could not reach %s through the aven (last: %s)\nip route get %s: %s", url, last, clusterIP, out)
+}
+
 // baselineCapabilities are the capabilities Pod Security "baseline" lets a
 // container add, from the Kubernetes Pod Security Standards.
 var baselineCapabilities = map[corev1.Capability]bool{
@@ -411,6 +513,7 @@ func dumpPod(t *testing.T, pod string) {
 	for _, args := range [][]string{
 		{"-n", kindNamespace, "get", "statefulset,pod,pvc", "-o", "wide"},
 		{"-n", kindNamespace, "describe", "pod", pod},
+		{"-n", kindNamespace, "exec", pod, "--", "karst", "status"},
 		{"-n", kindNamespace, "logs", pod, "--all-containers", "--tail=200"},
 		{"-n", kindNamespace, "logs", pod, "--all-containers", "--previous", "--tail=200"},
 	} {

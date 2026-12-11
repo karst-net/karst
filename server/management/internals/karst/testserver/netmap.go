@@ -8,6 +8,7 @@ import (
 	"crypto/mlkem"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -352,6 +353,23 @@ func (r *router) Handle(ctx context.Context, nodeID, identityPub, payload []byte
 // The flag may be repeated, and **order is meaningful**: a node with nothing
 // measured yet holds the first entry, so a test that wants two nodes to start
 // on the same relay lists that one first.
+// extraGrants reads every `--grant DST` (repeatable): an extra destination,
+// in the policy's own "CIDR:port" form, that every node may reach. Added for
+// scripts/kind-aven-verify.sh, whose aven forwards to a cluster's Service
+// range, which no fixed destination above can know in advance. Like the
+// routing fixture's 10.99.0.0/24 grant, it is explicit because a grant to the
+// gateway itself does not authorize traffic the gateway merely forwards.
+func extraGrants() []string {
+	var grants []string
+	args := os.Args[1:]
+	for i, a := range args {
+		if a == "--grant" && i+1 < len(args) {
+			grants = append(grants, args[i+1])
+		}
+	}
+	return grants
+}
+
 func relayEntries() []*proto.KarstEstavelle {
 	var relays []*proto.KarstEstavelle
 
@@ -449,6 +467,13 @@ func buildNetmapServer(preload int, dnsZone string, sshPolicy string, gatewayVer
 	destinations := `"*:22", "10.99.0.0/24:22"`
 	if verifyGateway {
 		destinations += `, "*:53", "fd99::/64:22", "fd99::/64:53"`
+	}
+	for _, grant := range extraGrants() {
+		quoted, err := json.Marshal(grant)
+		if err != nil {
+			return nil, fmt.Errorf("--grant %q: %w", grant, err)
+		}
+		destinations += ", " + string(quoted)
 	}
 	doc, err := policy.Parse([]byte(`{
       "acls": [ { "action": "accept", "src": ["*"], "dst": [` + destinations + `] } ]` + sshBlock + `
