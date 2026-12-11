@@ -78,6 +78,10 @@ cleanup() {
     fi
     cp "$work"/testserver.* "$artifacts"/ 2>/dev/null || true
     if [[ "$status" -ne 0 ]]; then
+        # The node masquerades the aven pod's traffic; a stale UDP mapping
+        # left by the replaced pod would explain a client that keeps sending
+        # to an address nobody answers.
+        docker exec "$cluster-control-plane" conntrack -L -p udp > "$artifacts/node-conntrack.txt" 2>&1 || true
         kind export logs "$artifacts/kind-logs" --name "$cluster" >/dev/null 2>&1 || true
     fi
     if [[ "${KARST_KIND_KEEP:-0}" != 1 ]]; then
