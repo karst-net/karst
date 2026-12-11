@@ -142,6 +142,7 @@ var (
 				MgmtSingleAccModeDomain:     mgmtSingleAccModeDomain,
 				MgmtPort:                    mgmtPort,
 				MgmtMetricsPort:             mgmtMetricsPort,
+				MgmtMetricsAddress:          mgmtMetricsAddress,
 				DisableLegacyManagementPort: disableLegacyManagementPort,
 				DisableGeoliteUpdate:        disableGeoliteUpdate,
 				UserDeleteFromIDPEnabled:    userDeleteFromIDPEnabled,

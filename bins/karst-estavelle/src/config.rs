@@ -87,7 +87,8 @@ pub struct Config {
     /// answers nothing it cannot verify. Off by default because a metrics
     /// endpoint is a disclosure surface — bounded, since it carries no
     /// per-node dimension, but one an operator should choose rather than
-    /// inherit. Bind it to a management address.
+    /// inherit. Loopback only (GitHub issue #661): [`Config::validate`]
+    /// refuses any other address.
     #[serde(default)]
     pub metrics: Option<Metrics>,
 
@@ -203,7 +204,7 @@ pub struct Mesh {
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Metrics {
-    /// Address to serve `GET /metrics` on.
+    /// Address to serve `GET /metrics` on: `127.0.0.0/8` or `::1`.
     pub listen: SocketAddr,
 }
 
@@ -501,6 +502,21 @@ impl Config {
             }
         }
         if let Some(metrics) = self.metrics {
+            // **Loopback only** (GitHub issue #661, ADR-0021). The endpoint is
+            // plain, unauthenticated HTTP, and an estavelle is the one Karst
+            // component on the public internet by design, so one config line
+            // must not be able to publish it there. The same rule karstd and
+            // karst-scaler already enforce; remote scraping goes through a
+            // local agent or tunnel.
+            if !metrics.listen.ip().is_loopback() {
+                return Err(Error::Invalid(format!(
+                    "config: metrics.listen = {} is not a loopback address; the \
+                     Prometheus listener may only bind 127.0.0.0/8 or ::1, never \
+                     a network-facing interface. Scrape it through a local \
+                     agent or tunnel",
+                    metrics.listen
+                )));
+            }
             // **Refuse a metrics listener that shares the client port.** It
             // would put an unauthenticated `GET` on the socket carrying the
             // tailnet's traffic, and §5.3's admission is structural precisely
@@ -656,6 +672,34 @@ roster = "/etc/karst/roster.toml"
 tls_cert = "/etc/karst/relay.crt"
 tls_key = "/etc/karst/relay.key"
 "#;
+
+    #[test]
+    fn the_metrics_listener_must_be_loopback() {
+        for listen in ["127.0.0.1:9105", "127.0.0.2:9105", "[::1]:9105"] {
+            let text = format!("{MINIMAL}\n[metrics]\nlisten = \"{listen}\"\n");
+            let c = Config::parse(&text).expect("parses");
+            if let Err(e) = c.validate() {
+                assert!(
+                    !format!("{e}").contains("metrics.listen"),
+                    "{listen} is loopback but was refused: {e}"
+                );
+            }
+        }
+        for listen in [
+            "0.0.0.0:9105",
+            "[::]:9105",
+            "203.0.113.7:9105",
+            "10.0.0.5:9105",
+        ] {
+            let text = format!("{MINIMAL}\n[metrics]\nlisten = \"{listen}\"\n");
+            let c = Config::parse(&text).expect("parses");
+            let e = c.validate().expect_err("a network-facing metrics listener");
+            assert!(
+                format!("{e}").contains("is not a loopback address"),
+                "{listen}: {e}"
+            );
+        }
+    }
 
     #[test]
     fn a_minimal_config_takes_the_documented_defaults() {

@@ -12,9 +12,25 @@ running — what to scrape, what to query, and what each new section of
 
 ## 1. `karst-control`'s Prometheus metrics
 
-`karst-control` exposes Prometheus text on `:9090/metrics` by default
-(`--metrics-port`, `management/cmd/root.go`), alongside every metric
-inherited from the fork. Four of them are Karst's own:
+`karst-control` exposes Prometheus text on `127.0.0.1:9090/metrics` by default
+(`--metrics-address` and `--metrics-port`, `management/cmd/root.go`),
+alongside every metric inherited from the fork.
+
+The endpoint is plain, unauthenticated HTTP, so it listens on loopback unless
+told otherwise (#660). A scraper on the same host needs nothing; one on
+another host, or in another container on a bridge network, needs
+`--metrics-address` set to an address it can reach, such as `0.0.0.0` or a
+management interface. That is an explicit choice to expose it: put a firewall
+or an authenticating proxy in front. Control does not offer TLS on this
+listener; the supported answer for remote scraping is loopback plus a local
+agent or proxy, the same as for `karstd`, `karst-scaler` and the estavelle.
+`::1` works too: the listener binds `tcp`, not `tcp4`.
+
+**Upgrading:** before #660 the listener bound every IPv4 interface. A
+deployment whose scraper reaches control over the network must now pass
+`--metrics-address`, or the scrape fails.
+
+Four of the metrics are Karst's own:
 
 | Metric | Kind | Labels | Meaning |
 |---|---|---|---|
@@ -331,10 +347,10 @@ from the key exchange, and is noted where it matters.
 |---|---|---|
 | `karst-control` OTel traces | **TLS, PQ offered** for an `https://` endpoint; **unencrypted** for `http://` or `unix://`, or when `INSECURE` is set; off without an endpoint | [`tracing.go`](../server/management/server/telemetry/tracing.go#L32) passes no exporter options; [`go.mod`](../server/go.mod#L70) pins `otlptracegrpc` v1.47.0, whose defaults are below. Opt-in export is deliberate. Until this audit, its transport defaults were undocumented. |
 | `karstd` OTel traces | **TLS, PQ offered**; WebPKI or SPKI pin | [`trace_export.rs`](../bins/karstd/src/trace_export.rs#L150): TLS 1.3, `aws-lc-rs` provider; [`Cargo.toml`](../bins/karstd/Cargo.toml#L70) enables `prefer-post-quantum`. No check rejects a classical group. The accepted tradeoff in §3. |
-| `karst-control` Prometheus `:9090/metrics` | **Unencrypted**, all IPv4 interfaces | [`app_metrics.go`](../server/management/server/telemetry/app_metrics.go#L218) runs `net.Listen("tcp4", ":port")` and `http.Serve`, with no TLS and no bind-address option; [`root.go`](../server/management/cmd/root.go#L60) defaults the port to 9090. The base Compose file doesn't publish it, but a host-network deployment exposes it unless a firewall intervenes. Never decided on purpose: **#660**. |
+| `karst-control` Prometheus `:9090/metrics` | **Unencrypted**, loopback by default | [`app_metrics.go`](../server/management/server/telemetry/app_metrics.go) binds the address it is given with `net.Listen("tcp", …)` and serves plain HTTP. [`root.go`](../server/management/cmd/root.go) adds `--metrics-address`, default `127.0.0.1`; any other address is the operator's explicit choice. No TLS: remote scraping goes through a local agent or proxy (§1). Decided in **#660**. |
 | `karstd` metrics | **Unencrypted**, opt-in, loopback enforced | [`config.rs`](../bins/karstd/src/config.rs#L702) refuses non-loopback addresses, both for a local config (line 1156) and for one assembled from the netmap (line 1251). [`metrics_http.rs`](../bins/karstd/src/metrics_http.rs#L47) serves plain TCP. Deliberate (§4.2). |
 | Estavelle signed telemetry reports | **TLS, PQ offered**; WebPKI; ML-DSA-87 signature gives post-quantum authenticity separately | [`telemetry.rs`](../bins/karst-estavelle/src/telemetry.rs#L165) POSTs to `/karst/v1/relays/{id}/telemetry`; `parse_authority` refuses non-`https://` URLs. [`tls.rs`](../bins/karst-estavelle/src/tls.rs#L72) asserts the hybrid group is *available* but keeps classical groups, and nothing checks what was *negotiated*. A separate HTTPS call rather than a `KarstNetmapRequest` payload is ADR-0021's accepted design. Whether Karst-to-Karst HTTPS should *require* hybrid: **#662**. |
-| Estavelle Prometheus | **Unencrypted**, opt-in, any configured address | [`server.rs`](../bins/karst-estavelle/src/server.rs#L413) binds `metrics.listen`, and [`metrics_loop`](../bins/karst-estavelle/src/server.rs#L496) serves raw HTTP. [`config.rs`](../bins/karst-estavelle/src/config.rs#L503) checks only for port collisions. ADR-0021 acknowledges it as operator-only and unauthenticated, but nothing enforces that, on the one component that is public by design: **#661**. |
+| Estavelle Prometheus | **Unencrypted**, opt-in, loopback enforced | [`server.rs`](../bins/karst-estavelle/src/server.rs) binds `metrics.listen`, and `metrics_loop` serves raw HTTP. [`config.rs`](../bins/karst-estavelle/src/config.rs) `Config::validate` refuses any address outside `127.0.0.0/8` and `::1`, the same rule as `karstd` and the scaler. Decided in **#661**, recorded in ADR-0021. |
 | Scaler Prometheus and JSON `/recommendations`, `/suggestions` | **Unencrypted**, opt-in, loopback enforced | [`advise_config.rs`](../bins/karst-scaler/src/advise_config.rs#L169) refuses non-loopback addresses; [`metrics_http.rs`](../bins/karst-scaler/src/metrics_http.rs#L134) serves plain TCP. Deliberate (§7). Control's proxy for these ([`nodes.go`](../server/management/internals/karst/api/nodes.go#L2661)) uses whatever `KARST_SCALER_ADVISOR_URL` says: an `http://` URL is unencrypted, and an `https://` URL is TLS, PQ offered. |
 | `karst metrics`, `karst bugreport` | **Unencrypted local IPC**; nothing uploaded | [`ipc.rs`](../bins/karstd/src/ipc.rs) carries both over the local control socket; [`run.rs`](../bins/karstd/src/run.rs#L4849) builds the report from daemon state, with no remote call. Deliberate local access boundary (§4.1, §5). |
 | Inherited anonymous usage reporting | **Removed** | Was: a worker in `server/management/server/metrics/selfhosted.go` sent usage data to `https://metrics.netbird.io` (`/GetToken`, `/capture/`) every 12 h, started by [`server.go`](../server/management/internals/server/server.go#L171) unless `--disable-anonymous-metrics` was set. **#658** deletes the worker, its startup wiring, token retrieval, payload generation, and the `NETBIRD_METRICS_INTERVAL_IN_SECONDS` env override. `--disable-anonymous-metrics` stays registered on `mgmt` as a deprecated no-op ([`root.go`](../server/management/cmd/root.go#L68)) so existing deployment commands that pass it keep parsing; it no longer gates anything. Installation-ID persistence (`Store.GetInstallationID`/`SaveInstallationID`) is kept, since store-migration code still carries it forward independent of this reporting path. |
@@ -367,9 +383,9 @@ export entirely, whatever the other OTel settings say.
 ### Follow-ups
 
 - **#658:** remove the inherited anonymous usage reporting.
-- **#660:** add a bind address for `karst-control`'s metrics, defaulting to
-  loopback.
-- **#661:** an estavelle metrics bind policy.
+- **#660:** done. `karst-control`'s metrics take `--metrics-address`,
+  defaulting to loopback, with no TLS (§1).
+- **#661:** done. The estavelle's metrics listener is loopback only.
 - **#662:** decide whether Karst-to-Karst HTTPS must require hybrid PQ key
   exchange.
 

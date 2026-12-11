@@ -29,6 +29,7 @@ var (
 	userDeleteFromIDPEnabled    bool
 	mgmtPort                    int
 	mgmtMetricsPort             int
+	mgmtMetricsAddress          string
 	disableLegacyManagementPort bool
 	mgmtLetsencryptDomain       string
 	mgmtSingleAccModeDomain     string
@@ -59,7 +60,8 @@ func Execute() error {
 func init() {
 	mgmtCmd.Flags().IntVar(&mgmtPort, "port", 80, "server port to listen on (defaults to 443 if TLS is enabled, 80 otherwise")
 	mgmtCmd.Flags().BoolVar(&disableLegacyManagementPort, "disable-legacy-port", false, "disabling the old legacy port (33073)")
-	mgmtCmd.Flags().IntVar(&mgmtMetricsPort, "metrics-port", 9090, "metrics endpoint http port. Metrics are accessible under host:metrics-port/metrics")
+	mgmtCmd.Flags().IntVar(&mgmtMetricsPort, "metrics-port", 9090, "metrics endpoint http port. Metrics are accessible under metrics-address:metrics-port/metrics")
+	mgmtCmd.Flags().StringVar(&mgmtMetricsAddress, "metrics-address", "127.0.0.1", "address the metrics endpoint listens on. Loopback by default: the endpoint is plain, unauthenticated HTTP, so serving it beyond this host is an explicit choice (e.g. 0.0.0.0 for a scraper on another host or container)")
 	mgmtCmd.Flags().StringVar(&mgmtDataDir, "datadir", defaultMgmtDataDir, "server data directory location")
 	mgmtCmd.Flags().StringVar(&nbconfig.MgmtConfigPath, "config", defaultMgmtConfig, "Netbird config file location. Config params specified via command line (e.g. datadir) have a precedence over configuration from this file")
 	mgmtCmd.Flags().StringVar(&mgmtLetsencryptDomain, "letsencrypt-domain", "", "a domain to issue Let's Encrypt certificate for. Enables TLS using Let's Encrypt. Will fetch and renew certificate, and run the server with TLS")

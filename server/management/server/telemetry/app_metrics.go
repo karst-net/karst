@@ -22,7 +22,7 @@ const defaultEndpoint = "/metrics"
 type MockAppMetrics struct {
 	GetMeterFunc                 func() metric2.Meter
 	CloseFunc                    func() error
-	ExposeFunc                   func(ctx context.Context, port int, endpoint string) error
+	ExposeFunc                   func(ctx context.Context, address string, endpoint string) error
 	IDPMetricsFunc               func() *IDPMetrics
 	HTTPMiddlewareFunc           func() *HTTPMiddleware
 	GRPCMetricsFunc              func() *GRPCMetrics
@@ -50,9 +50,9 @@ func (mock *MockAppMetrics) Close() error {
 }
 
 // Expose mocks the Expose function of the AppMetrics interface
-func (mock *MockAppMetrics) Expose(ctx context.Context, port int, endpoint string) error {
+func (mock *MockAppMetrics) Expose(ctx context.Context, address string, endpoint string) error {
 	if mock.ExposeFunc != nil {
-		return mock.ExposeFunc(ctx, port, endpoint)
+		return mock.ExposeFunc(ctx, address, endpoint)
 	}
 	return fmt.Errorf("unimplemented")
 }
@@ -125,7 +125,7 @@ func (mock *MockAppMetrics) KarstMetrics() *KarstMetrics {
 type AppMetrics interface {
 	GetMeter() metric2.Meter
 	Close() error
-	Expose(ctx context.Context, port int, endpoint string) error
+	Expose(ctx context.Context, address string, endpoint string) error
 	IDPMetrics() *IDPMetrics
 	HTTPMiddleware() *HTTPMiddleware
 	GRPCMetrics() *GRPCMetrics
@@ -202,9 +202,11 @@ func (appMetrics *defaultAppMetrics) Close() error {
 	return appMetrics.listener.Close()
 }
 
-// Expose metrics on a given port and endpoint. If endpoint is empty a defaultEndpoint one will be used.
-// Exposes metrics in the Prometheus format https://prometheus.io/
-func (appMetrics *defaultAppMetrics) Expose(ctx context.Context, port int, endpoint string) error {
+// Expose metrics on a given host:port address and endpoint. If endpoint is
+// empty a defaultEndpoint one will be used. Exposes metrics in the Prometheus
+// format https://prometheus.io/, as plain, unauthenticated HTTP — which is why
+// the caller's default address is loopback (GitHub issue #660).
+func (appMetrics *defaultAppMetrics) Expose(ctx context.Context, address string, endpoint string) error {
 	if appMetrics.externallyManaged {
 		return nil
 	}
@@ -215,7 +217,8 @@ func (appMetrics *defaultAppMetrics) Expose(ctx context.Context, port int, endpo
 	rootRouter.Handle(endpoint, promhttp.HandlerFor(
 		prometheus2.DefaultGatherer,
 		promhttp.HandlerOpts{EnableOpenMetrics: true}))
-	listener, err := net.Listen("tcp4", fmt.Sprintf(":%d", port))
+	// "tcp", not "tcp4": a loopback default must also work as [::1].
+	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
 	}
