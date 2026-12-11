@@ -77,7 +77,7 @@ jobs:
         run: |
           for state in $(sed -n 's/.*case [a-zA-Z]* = "menu-\([a-z-]*\)".*/\1/p' packaging/macos/KarstStatus/Sources/KarstStatus/MenuBarState.swift); do
             test -f "packaging/macos/KarstStatus/Resources/menu-$state.png" || { echo "missing menu-$state.png"; exit 1; }
-            grep -Eq "for state in .*(^| )$state( |;)" scripts/build-macos-pkg.sh || { echo "build-macos-pkg.sh does not stage menu-$state.png"; exit 1; }
+            grep -Eq "for state in( [a-z-]+)* $state( |;)" scripts/build-macos-pkg.sh || { echo "build-macos-pkg.sh does not stage menu-$state.png"; exit 1; }
           done
       - run: swift build --product KarstStatus
         working-directory: packaging/macos/KarstStatus
