@@ -112,10 +112,14 @@ collector_pin_hex = "…"
 ```
 
 TLS is always on for this connection — there is no plaintext option.
-Unlike the control channel's pinned, post-quantum-hybrid handshake, this is
-ordinary WebPKI validation (or a bare SPKI pin, if configured): the
+Unlike the control channel's pinned, post-quantum-hybrid handshake, this uses
+WebPKI validation (or a bare SPKI pin, if configured): the
 certificate is the trust boundary here, because this is telemetry to an
 operator-chosen collector, not a channel PHREATIC itself depends on.
+The rustls provider offers and prefers the hybrid X25519MLKEM768 key
+exchange but permits a classical fallback, so whether a given session is
+post-quantum depends on the collector. WebPKI authentication is a separate
+property from the key exchange. See §8 for every telemetry surface.
 
 Exports over OTLP/HTTP (protobuf) using a hand-rolled HTTP client on the
 same blocking rustls stack `relay_tls.rs`/`dot.rs` already use, not a
@@ -297,3 +301,77 @@ karst_scaler_unplaceable_demand_nodes > 0
 # latency_thresholds entry.
 karst_scaler_region_p95_rtt_ms > on(region) karst_scaler_region_latency_threshold_ms
 ```
+
+## 8. Telemetry transport inventory (#558)
+
+Source audit at `ef0b53d7`. These are guarantees the code makes, not
+observations of a particular deployment's collector, proxy, firewall or
+negotiated TLS session.
+
+**No telemetry surface rides PHREATIC.** The control channel and datapath
+do; everything below is a separate transport. Each surface gets one of three
+labels:
+
+- **PQ required**: a non-post-quantum session is refused. *No telemetry
+  surface has this today.*
+- **TLS, PQ offered**: TLS whose client offers and prefers the hybrid
+  X25519MLKEM768 key exchange but accepts a classical fallback, so the
+  session is post-quantum only if the other end supports it. This covers
+  the Rust surfaces (rustls with `aws-lc-rs` and `prefer-post-quantum`) and
+  the Go ones: `server/go.mod` declares Go 1.27 and nothing sets
+  `GODEBUG=tlsmlkem=0`, so `crypto/tls` offers X25519MLKEM768 by default
+  (it has since Go 1.24).
+- **Unencrypted**: plain HTTP, or local IPC.
+
+Certificate authentication (WebPKI or an SPKI pin) is a separate property
+from the key exchange, and is noted where it matters.
+
+| Surface | Posture | Evidence and decision status |
+|---|---|---|
+| `karst-control` OTel traces | **TLS, PQ offered** for an `https://` endpoint; **unencrypted** for `http://` or `unix://`, or when `INSECURE` is set; off without an endpoint | [`tracing.go`](../server/management/server/telemetry/tracing.go#L32) passes no exporter options; [`go.mod`](../server/go.mod#L70) pins `otlptracegrpc` v1.47.0, whose defaults are below. Opt-in export is deliberate. Until this audit, its transport defaults were undocumented. |
+| `karstd` OTel traces | **TLS, PQ offered**; WebPKI or SPKI pin | [`trace_export.rs`](../bins/karstd/src/trace_export.rs#L150): TLS 1.3, `aws-lc-rs` provider; [`Cargo.toml`](../bins/karstd/Cargo.toml#L70) enables `prefer-post-quantum`. No check rejects a classical group. The accepted tradeoff in §3. |
+| `karst-control` Prometheus `:9090/metrics` | **Unencrypted**, all IPv4 interfaces | [`app_metrics.go`](../server/management/server/telemetry/app_metrics.go#L218) runs `net.Listen("tcp4", ":port")` and `http.Serve`, with no TLS and no bind-address option; [`root.go`](../server/management/cmd/root.go#L60) defaults the port to 9090. The base Compose file doesn't publish it, but a host-network deployment exposes it unless a firewall intervenes. Never decided on purpose: **#660**. |
+| `karstd` metrics | **Unencrypted**, opt-in, loopback enforced | [`config.rs`](../bins/karstd/src/config.rs#L702) refuses non-loopback addresses, both for a local config (line 1156) and for one assembled from the netmap (line 1251). [`metrics_http.rs`](../bins/karstd/src/metrics_http.rs#L47) serves plain TCP. Deliberate (§4.2). |
+| Estavelle signed telemetry reports | **TLS, PQ offered**; WebPKI; ML-DSA-87 signature gives post-quantum authenticity separately | [`telemetry.rs`](../bins/karst-estavelle/src/telemetry.rs#L165) POSTs to `/karst/v1/relays/{id}/telemetry`; `parse_authority` refuses non-`https://` URLs. [`tls.rs`](../bins/karst-estavelle/src/tls.rs#L72) asserts the hybrid group is *available* but keeps classical groups, and nothing checks what was *negotiated*. A separate HTTPS call rather than a `KarstNetmapRequest` payload is ADR-0021's accepted design. Whether Karst-to-Karst HTTPS should *require* hybrid: **#662**. |
+| Estavelle Prometheus | **Unencrypted**, opt-in, any configured address | [`server.rs`](../bins/karst-estavelle/src/server.rs#L413) binds `metrics.listen`, and [`metrics_loop`](../bins/karst-estavelle/src/server.rs#L496) serves raw HTTP. [`config.rs`](../bins/karst-estavelle/src/config.rs#L503) checks only for port collisions. ADR-0021 acknowledges it as operator-only and unauthenticated, but nothing enforces that, on the one component that is public by design: **#661**. |
+| Scaler Prometheus and JSON `/recommendations`, `/suggestions` | **Unencrypted**, opt-in, loopback enforced | [`advise_config.rs`](../bins/karst-scaler/src/advise_config.rs#L169) refuses non-loopback addresses; [`metrics_http.rs`](../bins/karst-scaler/src/metrics_http.rs#L134) serves plain TCP. Deliberate (§7). Control's proxy for these ([`nodes.go`](../server/management/internals/karst/api/nodes.go#L2661)) uses whatever `KARST_SCALER_ADVISOR_URL` says: an `http://` URL is unencrypted, and an `https://` URL is TLS, PQ offered. |
+| `karst metrics`, `karst bugreport` | **Unencrypted local IPC**; nothing uploaded | [`ipc.rs`](../bins/karstd/src/ipc.rs) carries both over the local control socket; [`run.rs`](../bins/karstd/src/run.rs#L4849) builds the report from daemon state, with no remote call. Deliberate local access boundary (§4.1, §5). |
+| Inherited anonymous usage reporting | **TLS, PQ offered**; on by default | [`selfhosted.go`](../server/management/server/metrics/selfhosted.go#L29) sends usage data to `https://metrics.netbird.io` (`/GetToken`, `/capture/`) every 12 h; [`server.go`](../server/management/internals/server/server.go#L171) starts it unless `--disable-anonymous-metrics` is set ([`root.go`](../server/management/cmd/root.go#L68), default `false`). Inherited from upstream and never accepted for Karst: **#658** removes it. |
+| Console NOC and health requests | Same as the console's hosting: **TLS** under HTTPS, **unencrypted** under HTTP | [`api.ts`](../web/console/src/api.ts#L9) uses same-origin `/api/karst/v1` URLs, and the browser and deployment supply the transport. The console has no third-party telemetry exporter. [`karst-releases.ts`](../web/console/src/karst-releases.ts#L21) fetches the release list from GitHub over HTTPS, which is release discovery, not telemetry. Post-quantum negotiation is up to the browser. |
+| Estavelle location discovery | **Unencrypted** link-local metadata HTTP; reads only, uploads nothing | [`cloud_location::detect`](../bins/karst-estavelle/src/cloud_location.rs#L34) runs only with `detect_location`, and queries AWS IMDS at `169.254.169.254` (an IMDSv2 token, then metadata) over plain HTTP, as IMDS requires. The result goes into ADR-0048's signed report, delivered over the HTTPS path above. The same file's `self_address()` also reads ECS task metadata, to find the relay's own address at startup; that is not telemetry. |
+
+### The pinned Go exporter's defaults
+
+For `otlptracegrpc` v1.47.0,
+[`NewGRPCConfig`](https://github.com/open-telemetry/opentelemetry-go/blob/v1.47.0/exporters/otlp/otlptrace/otlptracegrpc/internal/otlpconfig/options.go#L110)
+starts with `Insecure=false` and builds TLS credentials from the host's
+root certificates, unless insecure transport or explicit credentials are
+configured.
+[`getOptionsFromEnv` and `withEndpointScheme`](https://github.com/open-telemetry/opentelemetry-go/blob/v1.47.0/exporters/otlp/otlptrace/otlptracegrpc/internal/otlpconfig/envconfig.go#L43)
+apply the environment in this order:
+1. the general endpoint settings, then the trace-specific ones;
+2. the TLS certificate options;
+3. the general and trace-specific `INSECURE` booleans.
+
+Within each family, trace-specific values win. So:
+- `https://collector:4317` uses TLS by default;
+- `http://collector:4317` uses plaintext by default;
+- an explicit `INSECURE` setting overrides either.
+
+Custom CA or client-certificate settings install credentials that take
+precedence over `Insecure`, so the URL scheme alone is not the final word.
+With no endpoint variable set, Karst's own guard in `tracing.go` disables
+export entirely, whatever the other OTel settings say.
+
+### Follow-ups
+
+- **#658:** remove the inherited anonymous usage reporting.
+- **#660:** add a bind address for `karst-control`'s metrics, defaulting to
+  loopback.
+- **#661:** an estavelle metrics bind policy.
+- **#662:** decide whether Karst-to-Karst HTTPS must require hybrid PQ key
+  exchange.
+
+This audit changes no transport or firewall behavior. It also doesn't assume
+that a surface with no recorded decision was an accident; it says only that
+no decision was found.
