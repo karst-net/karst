@@ -1003,6 +1003,39 @@ jobs:
       - name: Path A — two nodes and nothing else
         run: sudo -E env "PATH=$PATH" ./scripts/getting-started-walkthrough.sh path-a
 
+  # A Kubernetes aven launched by the real driver into a real cluster (kind),
+  # enrolled against karst-testserver on the runner. The driver and range
+  # detection have fake-client unit tests; this is the only place the parts
+  # those cannot reach run: an unprivileged pod creating its own TUN device and
+  # turning forwarding on, the pod coming back enrolled from its state volume,
+  # the cluster's real pod and Service ranges, and what Pod Security "baseline"
+  # objects to. See scripts/kind-aven-verify.sh and
+  # infraconnections/kind_test.go.
+  #
+  # kind ships on GitHub's Ubuntu runner image; the script prints its version
+  # and fails plainly if it is ever missing.
+  kind-aven:
+    name: Kubernetes aven (kind)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-protoc@v3
+        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Aven in a kind cluster
+        run: ./scripts/kind-aven-verify.sh /tmp/karst-kind-aven
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kind-aven-${{ github.sha }}
+          path: /tmp/karst-kind-aven
+
   # Paths B and C bring whole deployments up, so they run nightly and on main
   # rather than on every pull request: between them they build two container
   # images, wait out a ninety-second admission lease, and enable systemd units.
