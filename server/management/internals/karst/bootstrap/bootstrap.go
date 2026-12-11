@@ -598,6 +598,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		// signature and freshness check is its sole authentication mechanism.
 		router.Handle("/karst/v1/webhooks/paddle", karstbilling.NewPaddleWebhookHandler(paddleWebhookVerifier, billingStore)).Methods(http.MethodPost)
 		karstapi.RegisterEnrollmentMetadata(router, static.PublicKey(), srvIdentity.Public(), enrollmentRelayCAPEM)
+		karstapi.SetEstavelleEnrollPins(static.PublicKey(), srvIdentity.Public())
 		karstapi.RegisterUsageEndpoints(router, s.PermissionsManager(), usage.Reporter{DB: db}, auditLog)
 		karstapi.RegisterEstavelleUsageEndpoints(router, s.PermissionsManager(), usageRelayStore, auditLog)
 		karstapi.RegisterEstavelleAlertEndpoints(router, s.PermissionsManager(), usageRelayStore, billingStore, auditLog)

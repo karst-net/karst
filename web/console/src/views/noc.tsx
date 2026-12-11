@@ -11,7 +11,7 @@
 // page shows only what ADR-0021's existing telemetry already carries, drawn
 // on a map instead of a table.
 import { useEffect, useRef, useState } from "react";
-import { LngLatBounds, Map as MapLibreMap, setWorkerUrl, type GeoJSONSource, type MapGeoJSONFeature, type MapLayerMouseEvent } from "maplibre-gl";
+import { LngLatBounds, Map as MapLibreMap, Marker, setWorkerUrl, type GeoJSONSource, type MapGeoJSONFeature, type MapLayerMouseEvent } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import type { Location as NocLocation, NocComponent, Estavelle } from "@karst-net/api-client";
@@ -69,6 +69,17 @@ const healthState = (health?: string): StatusState => health === "confirmed" ? "
 // rather than a misleading 0.0%.
 const formatPercent = (value?: number | null): string => value == null ? "—" : `${value.toFixed(1)}%`;
 
+// One-line current-snapshot summary shown under a marker and in the metrics
+// table. Only the values actually known appear (an absent CPU/mem is never
+// shown as 0); empty when the component reports none of them.
+function metricsText(component: NocComponent): string {
+  const parts: string[] = [];
+  if (component.cpu_percent != null) parts.push(`CPU ${formatPercent(component.cpu_percent)}`);
+  if (component.mem_percent != null) parts.push(`Mem ${formatPercent(component.mem_percent)}`);
+  if (component.bytes != null) parts.push(formatBytes(component.bytes));
+  return parts.join(" · ");
+}
+
 // Matches the Estavelles page's own mapping (views/estavelle-services.tsx) -- the drill-down
 // dialog for an estavelle shows the same health ADR-0021 already derives, not a
 // second opinion on it. Only estavelles carry this richer, telemetry-backed
@@ -98,6 +109,7 @@ export function Noc() {
   const locations = useResource(api.locations);
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<MapLibreMap>(undefined);
+  const metricMarkers = useRef<Marker[]>([]);
   const mapReady = useRef(false);
   // A fixed default center/zoom is as likely to show an empty ocean as any
   // component -- a fleet concentrated in one region (or, worse, split
@@ -274,6 +286,22 @@ export function Noc() {
     const componentSource = map.current.getSource("components") as GeoJSONSource | undefined;
     componentSource?.setData({ type: "FeatureCollection", features: placed.filter((c) => c.kind !== "estavelle").map(componentFeature) });
     tryInitialFit();
+
+    // Always-visible metrics: an HTML label under each placed component that
+    // has any, so CPU/memory/bytes read without opening the drill-down. DOM
+    // markers rather than a symbol layer because the map style carries no
+    // glyph source for MapLibre text rendering.
+    for (const marker of metricMarkers.current) marker.remove();
+    metricMarkers.current = [];
+    for (const component of placed) {
+      const text = metricsText(component);
+      if (!text) continue;
+      const element = document.createElement("div");
+      element.className = "noc-metric-label";
+      element.textContent = text;
+      metricMarkers.current.push(new Marker({ element, anchor: "top", offset: [0, 10] })
+        .setLngLat([component.location!.lon, component.location!.lat]).addTo(map.current));
+    }
   }, [resource.value]);
 
   useEffect(() => {
@@ -305,6 +333,16 @@ export function Noc() {
       <li><span className="noc-legend-border" aria-hidden="true" /> National border</li>
       <li><span className="noc-legend-border noc-legend-border-province" aria-hidden="true" /> State/province border</li>
     </ul>
+    {components.some((component) => metricsText(component)) && <table className="noc-metrics">
+      <caption>Current metrics</caption>
+      <thead><tr><th>Component</th><th>CPU</th><th>Memory</th><th>Bytes (cumulative)</th></tr></thead>
+      <tbody>{components.map((component) => <tr key={`${component.kind}/${component.id}`}>
+        <td>{kindLabel[component.kind] ?? component.kind} — {component.label}</td>
+        <td>{formatPercent(component.cpu_percent)}</td>
+        <td>{formatPercent(component.mem_percent)}</td>
+        <td>{component.bytes != null ? formatBytes(component.bytes) : "—"}</td>
+      </tr>)}</tbody>
+    </table>}
     <details className="noc-location-list">
       <summary>Components with no location ({unplaced.length})</summary>
       {unplaced.length === 0

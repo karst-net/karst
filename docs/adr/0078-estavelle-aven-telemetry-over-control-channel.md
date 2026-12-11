@@ -186,6 +186,25 @@ tracked as the remainder of #662.
 
 ---
 
+### Provisioning: how a new estavelle learns the pins
+
+A self-enrolling estavelle (the container drivers: Fargate, Kubernetes, Nomad,
+VM boot) does not get the control server's two public pins from its
+environment, which would mean plumbing them through every infrastructure
+driver. `POST /karst/v1/estavelles/enroll` returns them (`control_kem_pin`,
+`control_verify_pin`, hex) in its already-authenticated response, and the
+estavelle fills its `[telemetry]` from them: `control_url` is the enroll
+base's origin (the same trimming a console invitation applies), and an
+operator-written `[telemetry]` is kept, with only absent pins filled in. A
+server that omits the pins leaves the estavelle on the legacy transport.
+
+An aven needs no `[telemetry]` section: it reports resource observations over
+the netmap session it already holds, whose `[control]` pins the invitation
+(`avenalloc.Invitation`) already delivers.
+
+An operator-run estavelle (`deploy/compose`) is not enrolled through that
+endpoint and still carries its `[telemetry]` by hand.
+
 ## Consequences
 
 ### Positive

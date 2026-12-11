@@ -279,6 +279,37 @@ pub struct Telemetry {
     pub control_minimum_version: Option<u32>,
 }
 
+impl Config {
+    /// ADR-0078: a self-enrolled estavelle learns the control server's two
+    /// public pins from its enroll response, and reports over the
+    /// KARST-CONTROL-v1 channel from then on. `control_api_base` is the
+    /// enroll base (`https://host[:port]/api`); the channel is served at its
+    /// origin, the same trimming a console invitation applies.
+    ///
+    /// An operator-written `[telemetry]` is kept as written — only absent
+    /// pins are filled in, and a section that already pins is never
+    /// overwritten. With no `[telemetry]` at all one is created with the
+    /// defaults (location detection stays off).
+    pub fn adopt_control_pins(&mut self, control_api_base: &str, kem_hex: &str, verify_hex: &str) {
+        let origin = control_api_base
+            .trim_end_matches('/')
+            .trim_end_matches("/api")
+            .to_owned();
+        let t = self.telemetry.get_or_insert_with(|| Telemetry {
+            control_url: origin,
+            interval_secs: default_telemetry_interval_secs(),
+            detect_location: false,
+            control_kem_pin: None,
+            control_verify_pin: None,
+            control_minimum_version: None,
+        });
+        if t.control_kem_pin.is_none() && t.control_verify_pin.is_none() {
+            t.control_kem_pin = Some(kem_hex.to_owned());
+            t.control_verify_pin = Some(verify_hex.to_owned());
+        }
+    }
+}
+
 fn default_telemetry_interval_secs() -> u64 {
     60
 }
@@ -944,6 +975,33 @@ tls_key = "/etc/karst/relay.key"
         let c = Config::parse(&text).expect("parses");
         let err = c.validate().expect_err("plaintext control_url");
         assert!(format!("{err}").contains("control_url"), "{err}");
+    }
+
+    #[test]
+    fn enrolled_pins_create_a_telemetry_section_pointing_at_the_control_origin() {
+        let mut c = Config::parse(MINIMAL).expect("parses");
+        c.adopt_control_pins("https://control.example:33073/api", "aa", "bb");
+        let t = c.telemetry.expect("created");
+        assert_eq!(t.control_url, "https://control.example:33073");
+        assert_eq!(t.control_kem_pin.as_deref(), Some("aa"));
+        assert_eq!(t.control_verify_pin.as_deref(), Some("bb"));
+        assert_eq!(t.interval_secs, 60);
+        assert!(!t.detect_location);
+    }
+
+    #[test]
+    fn enrolled_pins_fill_an_unpinned_section_but_never_overwrite_an_operators_pins() {
+        let text = format!("{MINIMAL}\n[telemetry]\ncontrol_url = \"https://own.example\"\ndetect_location = true\n");
+        let mut c = Config::parse(&text).expect("parses");
+        c.adopt_control_pins("https://control.example/api", "aa", "bb");
+        let t = c.telemetry.clone().expect("kept");
+        assert_eq!(t.control_url, "https://own.example", "the operator's URL stands");
+        assert!(t.detect_location);
+        assert_eq!(t.control_kem_pin.as_deref(), Some("aa"));
+
+        c.adopt_control_pins("https://control.example/api", "cc", "dd");
+        let t = c.telemetry.expect("kept");
+        assert_eq!(t.control_kem_pin.as_deref(), Some("aa"), "already pinned: untouched");
     }
 
     #[test]

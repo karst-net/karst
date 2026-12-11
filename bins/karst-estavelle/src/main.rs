@@ -292,7 +292,7 @@ fn command_enroll(args: &[&str]) -> ExitCode {
         }
     };
     match rt.block_on(enroll_bundle(&cfg, &bundle)) {
-        Ok((identity_key, _)) => {
+        Ok((identity_key, _, _)) => {
             println!("karst-estavelle: enrolled (identity_pk {identity_key})");
             ExitCode::SUCCESS
         }
@@ -315,7 +315,7 @@ fn command_enroll(args: &[&str]) -> ExitCode {
 async fn enroll_bundle(
     cfg: &Config,
     bundle: &EnrollBundle,
-) -> Result<(String, std::net::SocketAddr), String> {
+) -> Result<(String, std::net::SocketAddr, Option<ControlPins>), String> {
     // Same identity every other subcommand uses -- created on first run if
     // this is a genuinely new instance, loaded unchanged if enrollment ever
     // runs again against the same `identity_key` path.
@@ -340,11 +340,11 @@ async fn enroll_bundle(
         identity_key: Base64::encode_string(identity.public_key()),
         region: &cfg.region,
     };
-    enroll(&bundle.control_api_base, &bundle.token, &entry)?;
+    let pins = enroll(&bundle.control_api_base, &bundle.token, &entry)?;
     let enrolled = address
         .parse()
         .map_err(|e| format!("enrolled address {address:?}: {e}"))?;
-    Ok((entry.identity_key, enrolled))
+    Ok((entry.identity_key, enrolled, pins))
 }
 
 /// The Resurgence reflector's UDP port on a self-enrolled relay. Every
@@ -429,7 +429,11 @@ fn enroll_url(control_api_base: &str) -> String {
 /// POSTs `entry` to `control_api_base`'s own enroll endpoint, bearing
 /// `token` — the one outbound HTTP call this crate makes; see
 /// `Cargo.toml`'s own comment on the `ureq` dependency this needs.
-fn enroll(control_api_base: &str, token: &str, entry: &RegistryEntry<'_>) -> Result<(), String> {
+fn enroll(
+    control_api_base: &str,
+    token: &str,
+    entry: &RegistryEntry<'_>,
+) -> Result<Option<ControlPins>, String> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let loaded = rustls_native_certs::load_native_certs();
     if loaded.certs.is_empty() {
@@ -457,12 +461,46 @@ fn enroll(control_api_base: &str, token: &str, entry: &RegistryEntry<'_>) -> Res
     let agent = ureq::Agent::new_with_config(config);
 
     let url = enroll_url(control_api_base);
-    agent
+    let mut response = agent
         .post(&url)
         .header("Authorization", &format!("Bearer {token}"))
         .send_json(entry)
         .map_err(|e| format!("POST {url}: {e}"))?;
-    Ok(())
+    // ADR-0078. A server that predates the pins (or has none configured)
+    // omits them, and so does an unreadable body: enrollment itself already
+    // succeeded, so this only means "no channel telemetry", never a failure.
+    Ok(response
+        .body_mut()
+        .read_json::<EnrollResponse>()
+        .ok()
+        .and_then(EnrollResponse::into_pins))
+}
+
+/// The control server's public pins, hex, as the enroll response carries
+/// them (ADR-0078).
+#[derive(Debug, PartialEq, Eq)]
+struct ControlPins {
+    kem: String,
+    verify: String,
+}
+
+/// The slice of the enroll response this crate reads — everything else in it
+/// (the registered estavelle itself) is ignored.
+#[derive(serde::Deserialize)]
+struct EnrollResponse {
+    control_kem_pin: Option<String>,
+    control_verify_pin: Option<String>,
+}
+
+impl EnrollResponse {
+    fn into_pins(self) -> Option<ControlPins> {
+        match (self.control_kem_pin, self.control_verify_pin) {
+            (Some(kem), Some(verify)) if !kem.is_empty() && !verify.is_empty() => {
+                Some(ControlPins { kem, verify })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Writes a minimal, self-signed config at `path`, for a container-based
@@ -617,9 +655,15 @@ fn command_run(args: &[&str]) -> ExitCode {
     let mut enrolled = None;
     match bundle {
         Some(Ok(bundle)) => match runtime.block_on(enroll_bundle(&cfg, &bundle)) {
-            Ok((identity_key, address)) => {
+            Ok((identity_key, address, pins)) => {
                 println!("karst-estavelle: enrolled via {ENV_CONTROL_API_BASE} (identity_pk {identity_key})");
                 enrolled = Some(address.ip());
+                // ADR-0078: report telemetry over the control channel,
+                // pointed back at the server that just enrolled this relay.
+                if let Some(pins) = pins {
+                    cfg.adopt_control_pins(&bundle.control_api_base, &pins.kem, &pins.verify);
+                    println!("karst-estavelle: telemetry reports over the control channel");
+                }
             }
             Err(e) => {
                 eprintln!("karst-estavelle: enroll: {e}");
@@ -704,6 +748,22 @@ mod tests {
         // operator believes it is not running with.
         assert!(config_path(&["--verbose"]).is_err());
         assert!(config_path(&["-c"]).is_err());
+    }
+
+    #[test]
+    fn the_enroll_response_yields_pins_only_when_both_are_present() {
+        let parse = |json: &str| {
+            serde_json::from_str::<EnrollResponse>(json)
+                .expect("json")
+                .into_pins()
+        };
+        assert_eq!(
+            parse(r#"{"id":"x","control_kem_pin":"aa","control_verify_pin":"bb"}"#),
+            Some(ControlPins { kem: "aa".into(), verify: "bb".into() })
+        );
+        assert_eq!(parse(r#"{"id":"x"}"#), None, "an older server sends none");
+        assert_eq!(parse(r#"{"control_kem_pin":"aa"}"#), None, "half a pair is none");
+        assert_eq!(parse(r#"{"control_kem_pin":"","control_verify_pin":"bb"}"#), None);
     }
 
     #[test]

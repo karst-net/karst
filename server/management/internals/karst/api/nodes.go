@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -2173,9 +2174,40 @@ func (h *handler) estavellesEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 	w.WriteHeader(http.StatusCreated)
-	if err := json.NewEncoder(w).Encode(h.estavelleResponseFor(r.Context(), *relay)); err != nil {
+	// ADR-0078: the enrolling estavelle reports its telemetry over the
+	// KARST-CONTROL-v1 channel, which needs the control server's two public
+	// pins. They are public by design (the console's invitations carry the
+	// same pair) and ride this already-authenticated response, so no
+	// infrastructure driver has to plumb them into the instance separately.
+	resp := enrollResponse{estavelleResponse: h.estavelleResponseFor(r.Context(), *relay)}
+	if pins := enrollControlPins.Load(); pins != nil {
+		resp.ControlKEMPin, resp.ControlVerifyPin = pins.kem, pins.verify
+	}
+	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		util.WriteError(r.Context(), err, w)
 	}
+}
+
+// enrollResponse is estavellesEnroll's body: the registered estavelle plus,
+// when the server has them, the pins an enrolling estavelle needs for its
+// ADR-0078 control-channel telemetry. Hex, matching the invitation format
+// and the estavelle's [telemetry] config.
+type enrollResponse struct {
+	estavelleResponse
+	ControlKEMPin    string `json:"control_kem_pin,omitempty"`
+	ControlVerifyPin string `json:"control_verify_pin,omitempty"`
+}
+
+type controlPinsHex struct{ kem, verify string }
+
+var enrollControlPins atomic.Pointer[controlPinsHex]
+
+// SetEstavelleEnrollPins gives estavellesEnroll the control server's public
+// KEM and verification keys to hand back to each enrolling estavelle. Call it
+// once at startup, before serving; with it unset, enrollment behaves exactly
+// as before and the estavelle falls back to its legacy telemetry transport.
+func SetEstavelleEnrollPins(kem, verify []byte) {
+	enrollControlPins.Store(&controlPinsHex{kem: fmt.Sprintf("%x", kem), verify: fmt.Sprintf("%x", verify)})
 }
 
 // nocComponents is the NOC view's map data source (#241 Phase 1a,

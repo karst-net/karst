@@ -630,6 +630,33 @@ func TestRelaysEnroll(t *testing.T) {
 		require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 	})
 
+	t.Run("the response carries the control pins when the server has them (ADR-0078)", func(t *testing.T) {
+		t.Cleanup(func() { enrollControlPins.Store(nil) })
+		router := mux.NewRouter()
+		accounts := scanRelayEnrollAccounts{consumeAccountID: "account-from-token", consumeKeyID: "key-1"}
+		RegisterEndpoints(fakeNodes{}, fakePeers{}, nil, nil, nil, scanRelays{}, nil, nil, accounts, scanPermissions{role: types.UserRoleUser}, nil, nil, nil, "", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, router)
+		enroll := func() map[string]any {
+			req := httptest.NewRequest(http.MethodPost, "/karst/v1/estavelles/enroll", strings.NewReader(entryBody))
+			req.Header.Set("Authorization", "Bearer the-real-secret")
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, req)
+			require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+			return body
+		}
+
+		unset := enroll()
+		require.NotContains(t, unset, "control_kem_pin")
+		require.NotContains(t, unset, "control_verify_pin")
+
+		SetEstavelleEnrollPins([]byte{0x01, 0xab}, []byte{0xcd, 0x02})
+		set := enroll()
+		require.Equal(t, "01ab", set["control_kem_pin"])
+		require.Equal(t, "cd02", set["control_verify_pin"])
+		require.Contains(t, set, "identity_key", "the registered estavelle must still be flattened into the body")
+	})
+
 	t.Run("an already-registered relay is a precondition failure, same as estavellesCreate", func(t *testing.T) {
 		router := mux.NewRouter()
 		accounts := scanRelayEnrollAccounts{consumeAccountID: "account-from-token", consumeKeyID: "key-1"}
