@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"go.opentelemetry.io/otel/metric"
 	"golang.org/x/crypto/acme/autocert"
@@ -22,7 +21,6 @@ import (
 	"github.com/netbirdio/netbird/encryption"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/server/idp"
-	"github.com/netbirdio/netbird/management/server/metrics"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/util/wsproxy"
 	wsproxyserver "github.com/netbirdio/netbird/util/wsproxy/server"
@@ -57,7 +55,6 @@ type BaseServer struct {
 	// AfterInit is a function that will be called after the server is initialized
 	afterInit []func(s *BaseServer)
 
-	disableMetrics              bool
 	dnsDomain                   string
 	disableGeoliteUpdate        bool
 	userDeleteFromIDPEnabled    bool
@@ -96,7 +93,6 @@ type Config struct {
 	MgmtPort                    int
 	MgmtMetricsPort             int
 	DisableLegacyManagementPort bool
-	DisableMetrics              bool
 	DisableGeoliteUpdate        bool
 	UserDeleteFromIDPEnabled    bool
 	AutoResolveDomains          bool
@@ -109,7 +105,6 @@ func NewServer(cfg *Config) *BaseServer {
 		container:                   make(map[string]any),
 		dnsDomain:                   cfg.DNSDomain,
 		mgmtSingleAccModeDomain:     cfg.MgmtSingleAccModeDomain,
-		disableMetrics:              cfg.DisableMetrics,
 		disableGeoliteUpdate:        cfg.DisableGeoliteUpdate,
 		userDeleteFromIDPEnabled:    cfg.UserDeleteFromIDPEnabled,
 		mgmtPort:                    cfg.MgmtPort,
@@ -160,26 +155,6 @@ func (s *BaseServer) Start(ctx context.Context) error {
 			return err
 		}
 		tlsEnabled = true
-	}
-
-	installationID, err := getInstallationID(srvCtx, s.Store())
-	if err != nil {
-		log.WithContext(srvCtx).Errorf("cannot load TLS credentials: %v", err)
-		return err
-	}
-
-	if !s.disableMetrics {
-		idpManager := "disabled"
-		if s.Config.IdpManagerConfig != nil && s.Config.IdpManagerConfig.ManagerType != "" {
-			idpManager = s.Config.IdpManagerConfig.ManagerType
-		}
-
-		if s.Config.EmbeddedIdP != nil && s.Config.EmbeddedIdP.Enabled {
-			idpManager = metrics.EmbeddedType
-		}
-
-		metricsWorker := metrics.NewWorker(srvCtx, installationID, s.Store(), s.PeersUpdateManager(), idpManager)
-		go metricsWorker.Run(srvCtx)
 	}
 
 	// Eagerly create the gRPC server so that all AfterInit hooks are registered
@@ -463,18 +438,4 @@ func (s *BaseServer) ResolveDomains(ctx context.Context) {
 	s.dnsDomain = domain
 	s.mgmtSingleAccModeDomain = domain
 	log.WithContext(ctx).Infof("resolve domains: using persisted account domain %q", domain)
-}
-
-func getInstallationID(ctx context.Context, store store.Store) (string, error) {
-	installationID := store.GetInstallationID()
-	if installationID != "" {
-		return installationID, nil
-	}
-
-	installationID = strings.ToUpper(uuid.New().String())
-	err := store.SaveInstallationID(ctx, installationID)
-	if err != nil {
-		return "", err
-	}
-	return installationID, nil
 }
