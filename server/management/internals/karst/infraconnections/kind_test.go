@@ -16,8 +16,8 @@ package infraconnections
 //
 //   - the pod and Service ranges are detected from the cluster itself;
 //   - the driver's default (unprivileged) aven pod creates its own TUN device
-//     and turns IPv4 forwarding on although /proc/sys is read-only in it, and
-//     reports IPv6 forwarding as a warning instead of failing the gateway;
+//     and turns IPv4 forwarding on per interface over netlink, because
+//     /proc/sys is read-only in it;
 //   - the pod violates Pod Security "baseline" only by needing NET_ADMIN, not
 //     by being privileged or mounting a hostPath;
 //   - deleting the pod brings it back enrolled as the same device, from its
@@ -140,22 +140,14 @@ func TestKindAven(t *testing.T) {
 	t.Logf("aven enrolled as %s", handle)
 
 	// 3. Offer the detected Service range through this aven, which is what
-	// turns its gateway on: TUN, forwarding, nftables. An IPv6 route as well,
-	// because karstd only tries IPv6 forwarding when a route needs it, and the
-	// cluster here is IPv4-only.
+	// turns its gateway on: TUN, forwarding, nftables.
+	//
+	// IPv6 forwarding (and its warning) cannot be exercised here: karstd only
+	// grants a route of a family it has an overlay address in, and
+	// karst-testserver hands out IPv4 only. aven.rs's unit tests cover it.
 	offerRoute(ctx, t, env.control, "cluster-services", handle, env.serviceCIDR)
-	offerRoute(ctx, t, env.control, "ipv6-probe", handle, "fd00:5a1d::/64")
-	report := waitGateway(ctx, t, pod)
-	// The warning is required, not just tolerated: it is the evidence that
-	// /proc/sys really is read-only in the default pod, and so that IPv4
-	// forwarding below came up through the per-interface netlink path rather
-	// than a sysctl write.
-	if !strings.Contains(report, "IPv6 forwarding could not be enabled") {
-		t.Fatalf("expected the IPv6 forwarding warning (is /proc/sys writable in this pod?):\n%s", report)
-	}
-	if got := kubectlExec(ctx, t, pod, "cat", "/proc/sys/net/ipv4/conf/eth0/forwarding"); strings.TrimSpace(got) != "1" {
-		t.Fatalf("eth0 IPv4 forwarding is %q, want 1", got)
-	}
+	waitGateway(ctx, t, pod)
+	requireForwardingByNetlink(ctx, t, pod)
 	kubectlExec(ctx, t, pod, "test", "-c", "/dev/net/tun")
 
 	// 4. Baseline Pod Security: the one thing in the way should be NET_ADMIN.
@@ -316,6 +308,29 @@ func waitGateway(ctx context.Context, t *testing.T, pod string) string {
 			t.Fatalf("the aven's gateway never became active; last status:\n%s", last)
 		case <-time.After(3 * time.Second):
 		}
+	}
+}
+
+// requireForwardingByNetlink requires that the aven's IPv4 forwarding is on
+// although the pod could not have turned it on with a sysctl write.
+//
+// kind-aven-verify.sh sets the runner's net.core.devconf_inherit_init_net to
+// 2 before the aven starts, so its network namespace begins with IPv4
+// forwarding off. Without that it would inherit the runner's (on, for
+// Docker), karstd would find nothing to do, and eth0 reading 1 would prove
+// nothing.
+func requireForwardingByNetlink(ctx context.Context, t *testing.T, pod string) {
+	t.Helper()
+	if got := strings.TrimSpace(kubectlExec(ctx, t, pod, "cat", "/proc/sys/net/ipv4/ip_forward")); got != "0" {
+		t.Fatalf("net.ipv4.ip_forward is %q in the aven, want 0: either the pod did not start with forwarding off "+
+			"(is devconf_inherit_init_net set?) or karstd wrote the sysctl, so the netlink path was not exercised", got)
+	}
+	if out, err := exec.CommandContext(ctx, "kubectl", "-n", kindNamespace, "exec", pod, "--",
+		"sh", "-c", "echo 1 > /proc/sys/net/ipv4/ip_forward").CombinedOutput(); err == nil {
+		t.Fatalf("/proc/sys is writable in the default aven pod; expected read-only\n%s", out)
+	}
+	if got := strings.TrimSpace(kubectlExec(ctx, t, pod, "cat", "/proc/sys/net/ipv4/conf/eth0/forwarding")); got != "1" {
+		t.Fatalf("eth0 IPv4 forwarding is %q, want 1 (turned on per interface over netlink)", got)
 	}
 }
 

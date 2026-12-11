@@ -14,8 +14,14 @@
 #   3. starts karst-testserver on this host, reachable from pods through the
 #      kind network's gateway address, and writes an invitation for it.
 #
-# Needs docker, kind, kubectl, cargo and go. Leaves no cluster behind unless
-# KARST_KIND_KEEP=1, for poking at a failed run by hand.
+#   4. sets this host's net.core.devconf_inherit_init_net to 2 (with sudo),
+#      so the aven's network namespace starts with IPv4 forwarding off
+#      rather than inheriting this host's, which Docker turns on. That is what
+#      makes the test exercise karstd's per-interface netlink fallback. The
+#      previous value is restored on exit.
+#
+# Needs docker, kind, kubectl, cargo, go and sudo. Leaves no cluster behind
+# unless KARST_KIND_KEEP=1, for poking at a failed run by hand.
 #
 # Usage: scripts/kind-aven-verify.sh [artifacts-dir]
 
@@ -33,9 +39,13 @@ for tool in docker kind kubectl cargo go python3; do
 done
 
 server_pid=
+inherit_before=
 cleanup() {
     status=$?
     if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; fi
+    if [[ -n "$inherit_before" ]]; then
+        sudo sysctl -q -w "net.core.devconf_inherit_init_net=$inherit_before" || true
+    fi
     cp "$work"/testserver.* "$artifacts"/ 2>/dev/null || true
     if [[ "$status" -ne 0 ]]; then
         kind export logs "$artifacts/kind-logs" --name "$cluster" >/dev/null 2>&1 || true
@@ -107,6 +117,13 @@ payload = {
 print("karst-invite-v1:" + base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("="), end="")
 PY
 )
+
+echo "== fresh network namespaces start with forwarding off"
+# After the cluster is up: the kind node's own namespace already exists and
+# keeps forwarding on. Only namespaces created from here on, the aven pod's
+# among them, start from kernel defaults.
+inherit_before=$(sysctl -n net.core.devconf_inherit_init_net)
+sudo sysctl -q -w net.core.devconf_inherit_init_net=2
 
 echo "== TestKindAven"
 cd "$root/server"
