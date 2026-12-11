@@ -308,6 +308,30 @@ templates name ARNs with `${AWS::Partition}`, so actuation needs nothing else.
 The government regions are in `cloudcatalog`. GCP has no separate government
 partition.
 
+### Addendum (2026-12-10): estavelles on Kubernetes are an advanced option
+
+A Kubernetes connection is most useful for avens (ADR-0071): an aven only
+connects outward, which suits a cluster. An estavelle is a public relay. It
+needs inbound TCP and UDP 443 and UDP 3478 at a stable address, and its
+reflector must see each client's real source address, but
+`kubernetesdriver` creates only a bare pod with no Service. On most
+clusters that pod is unreachable until an operator exposes it, either with
+`hostNetwork` on nodes that have public addresses, or with a LoadBalancer
+Service set to `externalTrafficPolicy: Local`.
+
+Kubernetes estavelles stay supported, but the console now presents them as
+advanced:
+
+- The Kubernetes launch-defaults dialog asks only for what avens need. The
+  namespace is required; CPU and memory are optional. The estavelle image
+  moves into a collapsed "Estavelles (advanced)" section that explains the
+  exposure the operator must provide.
+- The estavelle allocation dialog marks Kubernetes connections "advanced"
+  and repeats that requirement when one is chosen.
+
+Nothing changes on the server: the estavelle image was already checked only
+when an estavelle is built (GitHub issue #631).
+
 ### Alternatives rejected
 
 - **Reuse the Rust `Driver` trait from Go directly.** Rejected: no

@@ -1125,6 +1125,24 @@ func (e InfrastructureConnectionPlacementComputeType) Valid() bool {
 	}
 }
 
+// Defines values for KubernetesClusterNetworksNetworksKind.
+const (
+	KubernetesClusterNetworksNetworksKindPod     KubernetesClusterNetworksNetworksKind = "pod"
+	KubernetesClusterNetworksNetworksKindService KubernetesClusterNetworksNetworksKind = "service"
+)
+
+// Valid indicates whether the value is a known member of the KubernetesClusterNetworksNetworksKind enum.
+func (e KubernetesClusterNetworksNetworksKind) Valid() bool {
+	switch e {
+	case KubernetesClusterNetworksNetworksKindPod:
+		return true
+	case KubernetesClusterNetworksNetworksKindService:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NocComponentHealth.
 const (
 	NocComponentHealthConfirmed NocComponentHealth = "confirmed"
@@ -3085,6 +3103,24 @@ type InfrastructureConnectionPlacement struct {
 
 // InfrastructureConnectionPlacementComputeType defines model for InfrastructureConnectionPlacement.ComputeType.
 type InfrastructureConnectionPlacementComputeType string
+
+// KubernetesClusterNetworks defines model for KubernetesClusterNetworks.
+type KubernetesClusterNetworks struct {
+	Networks []struct {
+		// Cidr A masked prefix, e.g. 10.244.0.0/16.
+		Cidr string                                `json:"cidr"`
+		Kind KubernetesClusterNetworksNetworksKind `json:"kind"`
+
+		// Source Where it was read: ServiceCIDR, kubeadm ClusterConfiguration, kube-proxy clusterCIDR, or node pod ranges.
+		Source string `json:"source"`
+	} `json:"networks"`
+
+	// Notes One for each kind that could not be found, or was found only approximately.
+	Notes *[]string `json:"notes,omitempty"`
+}
+
+// KubernetesClusterNetworksNetworksKind defines model for KubernetesClusterNetworks.Networks.Kind.
+type KubernetesClusterNetworksNetworksKind string
 
 // Location defines model for Location.
 type Location struct {
