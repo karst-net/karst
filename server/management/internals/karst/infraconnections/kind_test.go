@@ -16,8 +16,8 @@ package infraconnections
 //
 //   - the pod and Service ranges are detected from the cluster itself;
 //   - the driver's default (unprivileged) aven pod creates its own TUN device
-//     and turns IPv4 forwarding on, with IPv6 reported as a warning instead of
-//     failing the gateway;
+//     and turns IPv4 forwarding on although /proc/sys is read-only in it, and
+//     reports IPv6 forwarding as a warning instead of failing the gateway;
 //   - the pod violates Pod Security "baseline" only by needing NET_ADMIN, not
 //     by being privileged or mounting a hostPath;
 //   - deleting the pod brings it back enrolled as the same device, from its
@@ -140,14 +140,18 @@ func TestKindAven(t *testing.T) {
 	t.Logf("aven enrolled as %s", handle)
 
 	// 3. Offer the detected Service range through this aven, which is what
-	// turns its gateway on: TUN, forwarding, nftables.
-	offerRoute(ctx, t, env.control, handle, env.serviceCIDR)
+	// turns its gateway on: TUN, forwarding, nftables. An IPv6 route as well,
+	// because karstd only tries IPv6 forwarding when a route needs it, and the
+	// cluster here is IPv4-only.
+	offerRoute(ctx, t, env.control, "cluster-services", handle, env.serviceCIDR)
+	offerRoute(ctx, t, env.control, "ipv6-probe", handle, "fd00:5a1d::/64")
 	report := waitGateway(ctx, t, pod)
+	// The warning is required, not just tolerated: it is the evidence that
+	// /proc/sys really is read-only in the default pod, and so that IPv4
+	// forwarding below came up through the per-interface netlink path rather
+	// than a sysctl write.
 	if !strings.Contains(report, "IPv6 forwarding could not be enabled") {
-		// Not fatal by itself: a runtime that leaves /proc/sys writable would
-		// have nothing to warn about. Say so, since it means this run did not
-		// exercise the read-only fallback.
-		t.Logf("no IPv6 warning in the aven status; /proc/sys may be writable on this runtime:\n%s", report)
+		t.Fatalf("expected the IPv6 forwarding warning (is /proc/sys writable in this pod?):\n%s", report)
 	}
 	if got := kubectlExec(ctx, t, pod, "cat", "/proc/sys/net/ipv4/conf/eth0/forwarding"); strings.TrimSpace(got) != "1" {
 		t.Fatalf("eth0 IPv4 forwarding is %q, want 1", got)
@@ -155,7 +159,11 @@ func TestKindAven(t *testing.T) {
 	kubectlExec(ctx, t, pod, "test", "-c", "/dev/net/tun")
 
 	// 4. Baseline Pod Security: the one thing in the way should be NET_ADMIN.
-	requireOnlyNetAdmin(ctx, t)
+	running, err := client.CoreV1().Pods(kindNamespace).Get(ctx, pod, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get pod: %v", err)
+	}
+	requireOnlyNetAdmin(ctx, t, running)
 
 	// 5. Losing the pod keeps the device.
 	if err := client.CoreV1().Pods(kindNamespace).Delete(ctx, pod, metav1.DeleteOptions{}); err != nil {
@@ -269,10 +277,10 @@ func waitEnrolled(ctx context.Context, t *testing.T, control string) string {
 	}
 }
 
-func offerRoute(ctx context.Context, t *testing.T, control, handle, prefix string) {
+func offerRoute(ctx context.Context, t *testing.T, control, routeID, handle, prefix string) {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{
-		"route_id": "cluster-services", "prefix": prefix, "aven_handle": handle,
+		"route_id": routeID, "prefix": prefix, "aven_handle": handle,
 		"metric": 100, "masquerade": true,
 	})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, control+"/routes", bytes.NewReader(body))
@@ -330,10 +338,24 @@ func kubectlExec(ctx context.Context, t *testing.T, pod string, command ...strin
 	return string(out)
 }
 
-// requireOnlyNetAdmin asks the API server, without changing anything, what
-// enforcing Pod Security "baseline" on the namespace would object to in the
-// running aven, and requires that to be the NET_ADMIN capability alone.
-func requireOnlyNetAdmin(ctx context.Context, t *testing.T) {
+// baselineCapabilities are the capabilities Pod Security "baseline" lets a
+// container add, from the Kubernetes Pod Security Standards.
+var baselineCapabilities = map[corev1.Capability]bool{
+	"AUDIT_WRITE": true, "CHOWN": true, "DAC_OVERRIDE": true, "FOWNER": true,
+	"FSETID": true, "KILL": true, "MKNOD": true, "NET_BIND_SERVICE": true,
+	"SETFCAP": true, "SETGID": true, "SETPCAP": true, "SETUID": true, "SYS_CHROOT": true,
+}
+
+// requireOnlyNetAdmin requires that NET_ADMIN is the only thing keeping the
+// running aven out of Pod Security "baseline", in two halves:
+//
+//   - the API server, asked without changing anything what enforcing
+//     baseline on the namespace would object to, names only "non-default
+//     capabilities" (and not, say, privileged or hostPath volumes); its
+//     warning does not say which capability, so
+//   - the pod's own spec must add NET_ADMIN and nothing else outside
+//     baseline's allowed list.
+func requireOnlyNetAdmin(ctx context.Context, t *testing.T, pod *corev1.Pod) {
 	t.Helper()
 	out, err := exec.CommandContext(ctx, "kubectl", "label", "--dry-run=server", "--overwrite",
 		"namespace", kindNamespace, "pod-security.kubernetes.io/enforce=baseline").CombinedOutput()
@@ -342,13 +364,30 @@ func requireOnlyNetAdmin(ctx context.Context, t *testing.T) {
 	}
 	report := string(out)
 	t.Logf("baseline dry run:\n%s", report)
-	if !strings.Contains(report, "NET_ADMIN") {
-		t.Fatalf("expected baseline to object to NET_ADMIN; it said:\n%s", report)
-	}
-	for _, unwanted := range []string{"privileged", "hostPath", "MKNOD"} {
-		if strings.Contains(report, unwanted) {
-			t.Fatalf("baseline objects to %s, which the default aven must not need:\n%s", unwanted, report)
+	prefix := "Warning: " + pod.Name + ": "
+	var objections []string
+	for _, line := range strings.Split(report, "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok {
+			objections = append(objections, strings.Split(rest, ", ")...)
 		}
+	}
+	if len(objections) != 1 || objections[0] != "non-default capabilities" {
+		t.Fatalf("baseline should object only to non-default capabilities; it objects to %q", objections)
+	}
+
+	var extra []string
+	for _, c := range append(pod.Spec.InitContainers, pod.Spec.Containers...) {
+		if c.SecurityContext == nil || c.SecurityContext.Capabilities == nil {
+			continue
+		}
+		for _, capability := range c.SecurityContext.Capabilities.Add {
+			if !baselineCapabilities[capability] {
+				extra = append(extra, c.Name+":"+string(capability))
+			}
+		}
+	}
+	if len(extra) != 1 || !strings.HasSuffix(extra[0], ":NET_ADMIN") {
+		t.Fatalf("the aven should add NET_ADMIN and no other capability baseline forbids; it adds %v", extra)
 	}
 }
 
