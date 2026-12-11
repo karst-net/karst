@@ -62,6 +62,11 @@ cleanup() {
     if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; fi
     if [[ -n "$relay_pid" ]]; then kill "$relay_pid" 2>/dev/null || true; fi
     cp "$work/relay/relay.log" "$artifacts/relay.log" 2>/dev/null || true
+    if [[ "$status" -ne 0 && -s "$work/client.pid" ]]; then
+        # Before the client is stopped below: its peer state, endpoint and
+        # byte counters are what tell a dead session from a missing path.
+        sudo "$root/target/debug/karst" status > "$artifacts/client-status.txt" 2>&1 || true
+    fi
     if [[ -s "$work/client.pid" ]]; then
         sudo kill "$(cat "$work/client.pid")" 2>/dev/null || true
         sleep 1

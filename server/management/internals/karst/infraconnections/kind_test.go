@@ -513,6 +513,7 @@ func dumpPod(t *testing.T, pod string) {
 	for _, args := range [][]string{
 		{"-n", kindNamespace, "get", "statefulset,pod,pvc", "-o", "wide"},
 		{"-n", kindNamespace, "describe", "pod", pod},
+		{"-n", kindNamespace, "exec", pod, "--", "karst", "status"},
 		{"-n", kindNamespace, "logs", pod, "--all-containers", "--tail=200"},
 		{"-n", kindNamespace, "logs", pod, "--all-containers", "--previous", "--tail=200"},
 	} {
