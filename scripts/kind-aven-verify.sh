@@ -11,10 +11,13 @@
 #   1. builds karstd and the karst CLI, and an image from them;
 #   2. starts a kind cluster with the non-default pod and Service ranges in
 #      scripts/kind-aven/cluster.yaml, and loads the image into it;
-#   3. starts karst-testserver on this host, reachable from pods through the
-#      kind network's gateway address, and writes an invitation for it. It
-#      grants every node the cluster's Service range on port 22, the port the
-#      test's Service listens on;
+#   3. starts a relay (karst-estavelle) and karst-testserver on this host,
+#      both reachable from pods through the kind network's gateway address,
+#      and writes an invitation for them. The relay is how the two nodes
+#      exchange connection candidates before they have a direct path; its
+#      test CA travels in the invitation's relay_ca, trusted for the relay hop
+#      only. The test server grants every node the cluster's Service range on
+#      port 22, the port the test's Service listens on;
 #   4. sets this host's net.core.devconf_inherit_init_net to 2 (with sudo),
 #      so the aven's network namespace starts with IPv4 forwarding off
 #      rather than inheriting this host's, which Docker turns on. That is what
@@ -46,16 +49,19 @@ image=karst-aven-kind:test
 web_image=registry.k8s.io/e2e-test-images/agnhost:2.52
 work=$(mktemp -d)
 
-for tool in docker kind kubectl cargo go python3; do
+for tool in docker kind kubectl cargo go python3 openssl curl; do
     command -v "$tool" >/dev/null || { echo "kind-aven-verify: $tool is required" >&2; exit 1; }
 done
 
 server_pid=
+relay_pid=
 inherit_before=
 pod_route=
 cleanup() {
     status=$?
     if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; fi
+    if [[ -n "$relay_pid" ]]; then kill "$relay_pid" 2>/dev/null || true; fi
+    cp "$work/relay/relay.log" "$artifacts/relay.log" 2>/dev/null || true
     if [[ -s "$work/client.pid" ]]; then
         sudo kill "$(cat "$work/client.pid")" 2>/dev/null || true
         sleep 1
@@ -83,7 +89,7 @@ kubectl version --client
 docker version --format 'docker {{.Server.Version}}'
 
 echo "== build karstd, karst and karst-testserver"
-(cd "$root" && cargo build --locked -p karstd -p karst-cli)
+(cd "$root" && cargo build --locked -p karstd -p karst-cli -p karst-estavelle)
 (cd "$root/server" && go build -o "$work/karst-testserver" ./management/internals/karst/testserver)
 
 echo "== aven image"
@@ -111,8 +117,34 @@ host_ip=$(docker network inspect kind --format '{{range .IPAM.Config}}{{.Gateway
 [[ -n "$host_ip" ]] || { echo "kind-aven-verify: no IPv4 gateway on the kind network" >&2; exit 1; }
 echo "pods reach the control plane at $host_ip"
 
+echo "== relay"
+# The same test-CA arrangement as scripts/enrollment-desktop-verify.sh: a
+# throwaway CA and a relay certificate naming relay.test (the fixture's relay
+# TLS name) and this host's address on the kind network.
+relay="$work/relay"
+mkdir -p "$relay"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=KarstKindCA \
+    -keyout "$relay/ca.key" -out "$relay/ca.crt" >/dev/null 2>&1
+openssl req -newkey rsa:2048 -nodes -subj /CN=KarstKindRelay \
+    -keyout "$relay/relay.key" -out "$relay/relay.csr" >/dev/null 2>&1
+printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:relay.test,IP:%s\n' \
+    "$host_ip" > "$relay/relay.ext"
+openssl x509 -req -in "$relay/relay.csr" -CA "$relay/ca.crt" -CAkey "$relay/ca.key" -CAcreateserial \
+    -days 1 -extfile "$relay/relay.ext" -out "$relay/relay.crt" >/dev/null 2>&1
+cat > "$relay/relay.toml" <<TOML
+listen = "0.0.0.0:9443"
+identity_key = "$relay/relay.identity"
+roster = "$relay/roster.toml"
+tls_cert = "$relay/relay.crt"
+tls_key = "$relay/relay.key"
+TOML
+: > "$relay/roster.toml"
+"$root/target/debug/karst-estavelle" pubkey --config "$relay/relay.toml" > "$relay/public.txt"
+relay_pk=$(python3 -c 'import base64,sys; print(base64.b64decode(open(sys.argv[1]).read().split("identity_pk")[1].strip()).hex())' "$relay/public.txt")
+
 echo "== karst-testserver"
 "$work/karst-testserver" --netmap 0 --listen 0.0.0.0:8443 --control 127.0.0.1:8444 \
+    --relay "$host_ip:9443" "$relay_pk" --roster "$relay/roster.toml" \
     --grant "$service_cidr:22" \
     > "$work/testserver.json" 2> "$work/testserver.log" &
 server_pid=$!
@@ -123,8 +155,11 @@ for _ in $(seq 1 100); do
 done
 [[ -s "$work/testserver.json" ]] || { echo "kind-aven-verify: karst-testserver printed no pins" >&2; exit 1; }
 
+"$root/target/debug/karst-estavelle" --config "$relay/relay.toml" > "$relay/relay.log" 2>&1 &
+relay_pid=$!
+
 # The same invitation shape scripts/enrollment-desktop-verify.sh builds.
-invitation=$(KARST_HOST_IP="$host_ip" python3 - "$work/testserver.json" <<'PY'
+invitation=$(KARST_HOST_IP="$host_ip" python3 - "$work/testserver.json" "$relay/ca.crt" <<'PY'
 import base64, json, os, sys
 server = json.loads(open(sys.argv[1]).readline())
 payload = {
@@ -133,6 +168,7 @@ payload = {
     "server_verify_pin": server["verify_key"],
     "setup_key": "fixture",
     "control_minimum_version": 1,
+    "relay_ca": open(sys.argv[2]).read(),
 }
 print("karst-invite-v1:" + base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("="), end="")
 PY
