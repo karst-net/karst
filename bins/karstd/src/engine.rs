@@ -163,6 +163,16 @@ pub struct Stats {
     pub rx_packets: u64,
     /// Packets dropped because no session was established yet.
     pub tx_dropped_no_session: u64,
+    /// Inbound messages dropped because nothing identified their sender: not
+    /// the source address (no peer's endpoint), nor, for transport data, the
+    /// `receiver_index` it carries.
+    ///
+    /// Was a silent `return` (GitHub issue #667). A peer whose packets arrive
+    /// from an address other than the one recorded for it — a second
+    /// interface, a docker bridge, a NAT with endpoint-dependent mapping — lost
+    /// every one of them while both ends reported `established` and every
+    /// counter read zero.
+    pub rx_dropped_unknown_source: u64,
     /// Authenticated-decryption failures on inbound transport data.
     ///
     /// **The blind spot that cost a diagnosis.** An AEAD failure is a silent
@@ -260,6 +270,7 @@ struct Counters {
     tx_packets: AtomicU64,
     rx_packets: AtomicU64,
     tx_dropped_no_session: AtomicU64,
+    rx_dropped_unknown_source: AtomicU64,
     malformed: AtomicU64,
     decrypt_failures: AtomicU64,
     decrypt_failures_auth: AtomicU64,
@@ -287,6 +298,7 @@ impl Counters {
             tx_packets: self.tx_packets.load(Ordering::Relaxed),
             rx_packets: self.rx_packets.load(Ordering::Relaxed),
             tx_dropped_no_session: self.tx_dropped_no_session.load(Ordering::Relaxed),
+            rx_dropped_unknown_source: self.rx_dropped_unknown_source.load(Ordering::Relaxed),
             malformed: self.malformed.load(Ordering::Relaxed),
             decrypt_failures: self.decrypt_failures.load(Ordering::Relaxed),
             decrypt_failures_auth: self.decrypt_failures_auth.load(Ordering::Relaxed),
@@ -1560,11 +1572,10 @@ impl Engine {
             return out;
         }
 
-        // A response or transport message belongs to whichever peer is at this
-        // address. Attribution by address is provisional — the AEAD is what
-        // actually decides — so a wrong guess costs a dropped datagram, not a
-        // security property.
-        let Some(peer) = self.peer_at(from) else {
+        let Some((peer, by_address)) = self.attribute(&roster, &msg, from) else {
+            self.stats
+                .rx_dropped_unknown_source
+                .fetch_add(1, Ordering::Relaxed);
             return out;
         };
         // Transport data is the hot path and takes the same treatment as the
@@ -1582,6 +1593,9 @@ impl Engine {
                 // window's own lock only after the AEAD has decided (§8).
                 match inbound.open(&msg, now_ms) {
                     Ok(opened) => {
+                        if !by_address {
+                            Self::roam(&roster, peer, from);
+                        }
                         // §12.6: a message that opens under the keys this node
                         // was holding as responder is the assurance it was
                         // waiting for, and the only thing that adopts them.
@@ -2244,6 +2258,71 @@ impl Engine {
 
     fn peer_at(&self, addr: SocketAddr) -> Option<PeerIndex> {
         (0..self.roster().peers.len()).find(|i| self.endpoint(*i) == Some(addr))
+    }
+
+    /// Which peer sent an inbound message, and whether it was found by its
+    /// source address (`true`) rather than by its `receiver_index`.
+    ///
+    /// A response or transport message belongs to whichever peer is at this
+    /// address. Attribution by address is provisional — the AEAD is what
+    /// actually decides — so a wrong guess costs a dropped datagram, not a
+    /// security property.
+    ///
+    /// **Not only by address (#667).** Transport data also names its session:
+    /// `receiver_index` is this node's index for the sending peer. A peer's
+    /// packets need not come from the address recorded for it — a second
+    /// interface, a docker bridge, a NAT whose mapping depends on the
+    /// destination — and dropping them on that alone lost every packet while
+    /// both ends reported `established`. The index only *nominates* a peer;
+    /// the AEAD still decides, and nothing about the peer changes unless it
+    /// opens (see [`Self::roam`]).
+    fn attribute(
+        &self,
+        roster: &Roster,
+        msg: &[u8],
+        from: SocketAddr,
+    ) -> Option<(PeerIndex, bool)> {
+        if let Some(peer) = self.peer_at(from) {
+            return Some((peer, true));
+        }
+        if msg.first() == Some(&0x04) {
+            return Self::peer_by_receiver_index(roster, msg).map(|peer| (peer, false));
+        }
+        None
+    }
+
+    /// Move a peer's endpoint to where an authenticated transport message
+    /// just came from (#667).
+    ///
+    /// The peer has proved it holds the session keys from `from`, so that is
+    /// where it is now — the roaming `WireGuard` does too. Called only after
+    /// the AEAD opened the message: a forged or replayed one from a new
+    /// address opened nothing and moves nothing.
+    fn roam(roster: &Roster, peer: PeerIndex, from: SocketAddr) {
+        if let Some(slot) = roster.peers.get(peer) {
+            *slot
+                .endpoint
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(from);
+        }
+    }
+
+    /// The peer a transport message's `receiver_index` names — this node's
+    /// own session index for that peer, which the peer echoes (§8).
+    ///
+    /// Compared against each session rather than derived from the roster
+    /// position: a slot carried across a netmap change keeps the index it was
+    /// built with. Reached only when the source address matched no peer, so
+    /// the scan is off the hot path.
+    fn peer_by_receiver_index(roster: &Roster, msg: &[u8]) -> Option<PeerIndex> {
+        let index = u32::from_le_bytes(msg.get(4..8)?.try_into().ok()?);
+        if index == 0 {
+            return None;
+        }
+        roster
+            .peers
+            .iter()
+            .position(|slot| Self::lock(&slot.session).index() == index)
     }
 
     /// The peer that owns an address, for diagnostics.
