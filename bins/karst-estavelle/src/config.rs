@@ -685,7 +685,12 @@ tls_key = "/etc/karst/relay.key"
                 );
             }
         }
-        for listen in ["0.0.0.0:9105", "[::]:9105", "203.0.113.7:9105", "10.0.0.5:9105"] {
+        for listen in [
+            "0.0.0.0:9105",
+            "[::]:9105",
+            "203.0.113.7:9105",
+            "10.0.0.5:9105",
+        ] {
             let text = format!("{MINIMAL}\n[metrics]\nlisten = \"{listen}\"\n");
             let c = Config::parse(&text).expect("parses");
             let e = c.validate().expect_err("a network-facing metrics listener");
