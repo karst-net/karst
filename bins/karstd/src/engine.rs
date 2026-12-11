@@ -1573,6 +1573,11 @@ impl Engine {
         }
 
         let Some((peer, by_address)) = self.attribute(&roster, &msg, from) else {
+            if msg.first() == Some(&0x02)
+                && self.deliver_unattributed_response(&roster, &msg, from, now_ms, &mut out)
+            {
+                return out;
+            }
             self.stats
                 .rx_dropped_unknown_source
                 .fetch_add(1, Ordering::Relaxed);
@@ -2285,19 +2290,17 @@ impl Engine {
         if let Some(peer) = self.peer_at(from) {
             return Some((peer, true));
         }
-        if msg.first() == Some(&0x04) {
-            return Self::peer_by_receiver_index(roster, msg).map(|peer| (peer, false));
-        }
-        None
+        Self::peer_by_receiver_index(roster, msg).map(|peer| (peer, false))
     }
 
-    /// Move a peer's endpoint to where an authenticated transport message
-    /// just came from (#667).
+    /// Move a peer's endpoint to where an authenticated message just came
+    /// from (#667): a transport message that opened, or a `HandshakeResponse`
+    /// that completed a handshake (see [`Self::deliver_unattributed_response`]).
     ///
     /// The peer has proved it holds the session keys from `from`, so that is
     /// where it is now — the roaming `WireGuard` does too. Called only after
-    /// the AEAD opened the message: a forged or replayed one from a new
-    /// address opened nothing and moves nothing.
+    /// that proof: a forged or replayed message from a new address proved
+    /// nothing and moves nothing.
     fn roam(roster: &Roster, peer: PeerIndex, from: SocketAddr) {
         if let Some(slot) = roster.peers.get(peer) {
             *slot
@@ -2307,14 +2310,66 @@ impl Engine {
         }
     }
 
+    /// Offer a `HandshakeResponse` that came from no peer's address to each
+    /// peer with a handshake of this node's in flight (#667). True if one
+    /// took it.
+    ///
+    /// The kind job's case: an aven pod, replaced, dials the client at one of
+    /// its candidates, and the client's answer comes back from another address
+    /// (its docker bridge). Matched by address alone it went nowhere, and the
+    /// aven stayed `connecting`. A response names no initiator
+    /// ([`Self::peer_by_receiver_index`]), but only a session it was sealed
+    /// for can finish with it — the rest fail `try_finish` with no state
+    /// changed — so trying each in-flight one is safe. It is also cheap: the
+    /// fragment MAC has already admitted the datagram, and a node seldom has
+    /// more than a few handshakes in flight.
+    ///
+    /// The session that finishes has proved the sender holds the keys, so its
+    /// endpoint moves to `from`, as for an opened transport message.
+    fn deliver_unattributed_response(
+        &self,
+        roster: &Roster,
+        msg: &[u8],
+        from: SocketAddr,
+        now_ms: u64,
+        out: &mut Output,
+    ) -> bool {
+        for (peer, slot) in roster.peers.iter().enumerate() {
+            let actions = {
+                let mut session = Self::lock(&slot.session);
+                if !session.awaiting_response() {
+                    continue;
+                }
+                session.deliver(msg, now_ms)
+            };
+            let completed = actions.iter().any(|a| matches!(a, Action::Established));
+            if completed {
+                Self::roam(roster, peer, from);
+            }
+            if completed || !actions.is_empty() {
+                self.apply(roster, peer, actions, now_ms, out);
+                return true;
+            }
+        }
+        false
+    }
+
     /// The peer a transport message's `receiver_index` names — this node's
     /// own session index for that peer, which the peer echoes (§8).
+    ///
+    /// Transport data only. §6.2 gives a `HandshakeResponse` a
+    /// `receiver_index` too, but `karst-noise` writes it as zero, and it is
+    /// bound into the handshake transcript, so filling it in would break every
+    /// existing node; [`Self::deliver_unattributed_response`] handles those.
     ///
     /// Compared against each session rather than derived from the roster
     /// position: a slot carried across a netmap change keeps the index it was
     /// built with. Reached only when the source address matched no peer, so
     /// the scan is off the hot path.
     fn peer_by_receiver_index(roster: &Roster, msg: &[u8]) -> Option<PeerIndex> {
+        if msg.first() != Some(&0x04) {
+            return None;
+        }
         let index = u32::from_le_bytes(msg.get(4..8)?.try_into().ok()?);
         if index == 0 {
             return None;

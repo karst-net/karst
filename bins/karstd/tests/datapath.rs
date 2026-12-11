@@ -476,6 +476,35 @@ fn transport_from_an_unrecorded_address_is_delivered_and_roams_the_endpoint() {
     assert_eq!(b.stats().rx_dropped_unknown_source, 0);
 }
 
+/// A `HandshakeResponse` from an address other than the one the initiator
+/// dialed completes the handshake: it names the initiator's session by its
+/// `receiver_index` — #667, the half the kind job found after an aven pod was
+/// replaced. The new pod dialed the client at one of its candidates; the
+/// client's answer came back from another address (its docker bridge), was
+/// matched to no peer, and the aven never left `connecting`.
+#[test]
+fn a_handshake_response_from_another_address_completes_and_roams() {
+    let a_cfg = config_for("a12", 0xA1, 0xB1, A_ADDR, Some(B_ADDR));
+    let b_cfg = config_for("b12", 0xB1, 0xA1, B_ADDR, None);
+    let a = Engine::new(&Arc::new(a_cfg));
+    let b = Engine::new(&Arc::new(b_cfg));
+    let mut reasm_a = Reassembler::new(ReasmConfig::default());
+    let mut reasm_b = Reassembler::new(ReasmConfig::default());
+    let a_addr: SocketAddr = A_ADDR.parse().unwrap();
+    let b_other: SocketAddr = "127.0.0.1:51832".parse().unwrap();
+
+    let response = deliver(&b, &mut reasm_b, a_addr, a.connect_all(0, seed), 1);
+    assert_eq!(response.datagrams.len(), 3);
+    let keepalive = deliver(&a, &mut reasm_a, b_other, response, 2);
+    assert!(
+        a.established(0),
+        "the response must complete the handshake whatever address it came from"
+    );
+    assert_eq!(keepalive.datagrams.len(), 1);
+    assert_eq!(a.endpoint(0), Some(b_other), "and the endpoint follows it");
+    assert_eq!(a.stats().rx_dropped_unknown_source, 0);
+}
+
 /// Only an authenticated message moves an endpoint. A replay of a genuine
 /// message from somewhere else opens nothing, so it must not redirect this
 /// node's traffic to the replayer.
