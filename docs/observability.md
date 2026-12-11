@@ -175,6 +175,7 @@ reading both recognizes the same numbers:
 | `karst_mac_failures` | counter | Datagrams discarded by the fragment MAC before any state was touched |
 | `karst_cookie_replies_issued` | counter | `CookieReply` datagrams sent under load (§9.1) |
 | `karst_tx_dropped_no_session` | counter | Packets dropped because no session was established yet |
+| `karst_rx_dropped_unknown_source` | counter | Inbound messages dropped because neither their source address nor their `receiver_index` identified a peer (#667) |
 | `karst_decrypt_failures` | counter | Authenticated-decryption failures on inbound transport data |
 | `karst_malformed` | counter | Inbound datagrams that could not even be parsed as a fragment |
 | `karst_bedrock_head_agreed` | counter | Peer head claims that agreed with this node's verified Bedrock chain |

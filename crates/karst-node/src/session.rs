@@ -411,6 +411,22 @@ impl Session {
         matches!(self.state, State::Established { .. })
     }
 
+    /// Whether a handshake this node started — a first one or a rekey — is
+    /// waiting for its `HandshakeResponse`.
+    ///
+    /// What a daemon may offer a response to when nothing else identifies its
+    /// sender: a response carries no index naming its initiator (`karst-noise`
+    /// writes `receiver_index` as zero), and handing it to a session with
+    /// nothing in flight is a no-op anyway. See [`Self::handle_response`].
+    #[must_use]
+    pub fn awaiting_response(&self) -> bool {
+        match &self.state {
+            State::Handshaking(_) => true,
+            State::Established { rekey, .. } => rekey.is_some(),
+            State::Idle => false,
+        }
+    }
+
     /// Whether **this node** initiated the handshake the live session came
     /// from — `false` for any state that is not yet established.
     ///

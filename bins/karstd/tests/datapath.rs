@@ -441,6 +441,106 @@ fn a_retransmitted_handshake_is_answered_again() {
     );
 }
 
+/// Transport data from an address other than the one recorded for its sender
+/// is still that sender's: the message names its session (`receiver_index`)
+/// and the AEAD proves it — GitHub issue #667.
+///
+/// A peer's packets need not leave from the address the other end recorded:
+/// a docker bridge, a second interface, a NAT whose mapping depends on the
+/// destination. Attributing by address alone dropped every one of them,
+/// uncounted, while both ends reported `established`.
+#[test]
+fn transport_from_an_unrecorded_address_is_delivered_and_roams_the_endpoint() {
+    let a_cfg = config_for("a10", 0xA1, 0xB1, A_ADDR, Some(B_ADDR));
+    let b_cfg = config_for("b10", 0xB1, 0xA1, B_ADDR, None);
+    let a = Engine::new(&Arc::new(a_cfg));
+    let b = Engine::new(&Arc::new(b_cfg));
+    let mut reasm_a = Reassembler::new(ReasmConfig::default());
+    let mut reasm_b = Reassembler::new(ReasmConfig::default());
+    establish(&a, &mut reasm_a, &b, &mut reasm_b);
+    assert_eq!(b.endpoint(0), Some(A_ADDR.parse().unwrap()));
+
+    let a_other: SocketAddr = "127.0.0.1:51830".parse().unwrap();
+    let p = packet([10, 77, 0, 1], [10, 77, 0, 2], b"from a second path");
+    let delivered = deliver(&b, &mut reasm_b, a_other, a.outbound(&p, 4), 5);
+    assert_eq!(
+        delivered.packets,
+        vec![p],
+        "an authenticated message must be delivered whatever its source"
+    );
+    assert_eq!(
+        b.endpoint(0),
+        Some(a_other),
+        "an authenticated message from a new address moves the endpoint"
+    );
+    assert_eq!(b.stats().rx_dropped_unknown_source, 0);
+}
+
+/// A `HandshakeResponse` from an address other than the one the initiator
+/// dialed completes the handshake: it names the initiator's session by its
+/// `receiver_index` — #667, the half the kind job found after an aven pod was
+/// replaced. The new pod dialed the client at one of its candidates; the
+/// client's answer came back from another address (its docker bridge), was
+/// matched to no peer, and the aven never left `connecting`.
+#[test]
+fn a_handshake_response_from_another_address_completes_and_roams() {
+    let a_cfg = config_for("a12", 0xA1, 0xB1, A_ADDR, Some(B_ADDR));
+    let b_cfg = config_for("b12", 0xB1, 0xA1, B_ADDR, None);
+    let a = Engine::new(&Arc::new(a_cfg));
+    let b = Engine::new(&Arc::new(b_cfg));
+    let mut reasm_a = Reassembler::new(ReasmConfig::default());
+    let mut reasm_b = Reassembler::new(ReasmConfig::default());
+    let a_addr: SocketAddr = A_ADDR.parse().unwrap();
+    let b_other: SocketAddr = "127.0.0.1:51832".parse().unwrap();
+
+    let response = deliver(&b, &mut reasm_b, a_addr, a.connect_all(0, seed), 1);
+    assert_eq!(response.datagrams.len(), 3);
+    let keepalive = deliver(&a, &mut reasm_a, b_other, response, 2);
+    assert!(
+        a.established(0),
+        "the response must complete the handshake whatever address it came from"
+    );
+    assert_eq!(keepalive.datagrams.len(), 1);
+    assert_eq!(a.endpoint(0), Some(b_other), "and the endpoint follows it");
+    assert_eq!(a.stats().rx_dropped_unknown_source, 0);
+}
+
+/// Only an authenticated message moves an endpoint. A replay of a genuine
+/// message from somewhere else opens nothing, so it must not redirect this
+/// node's traffic to the replayer.
+#[test]
+fn a_replayed_message_from_a_new_address_does_not_move_the_endpoint() {
+    let a_cfg = config_for("a11", 0xA1, 0xB1, A_ADDR, Some(B_ADDR));
+    let b_cfg = config_for("b11", 0xB1, 0xA1, B_ADDR, None);
+    let a = Engine::new(&Arc::new(a_cfg));
+    let b = Engine::new(&Arc::new(b_cfg));
+    let mut reasm_a = Reassembler::new(ReasmConfig::default());
+    let mut reasm_b = Reassembler::new(ReasmConfig::default());
+    establish(&a, &mut reasm_a, &b, &mut reasm_b);
+    let a_addr: SocketAddr = A_ADDR.parse().unwrap();
+
+    let p = packet([10, 77, 0, 1], [10, 77, 0, 2], b"once only");
+    let sent = a.outbound(&p, 4);
+    let copies: Vec<Vec<u8>> = sent.datagrams.iter().map(|(d, _)| d.clone()).collect();
+    let first = deliver(&b, &mut reasm_b, a_addr, sent, 5);
+    assert_eq!(first.packets, vec![p]);
+
+    let elsewhere: SocketAddr = "127.0.0.1:51831".parse().unwrap();
+    let mut replayed = Output::default();
+    for d in &copies {
+        replayed
+            .packets
+            .extend(b.inbound(&mut reasm_b, d, elsewhere, 6, &rand()).packets);
+    }
+    assert!(replayed.packets.is_empty(), "a replay delivers nothing");
+    assert_eq!(
+        b.endpoint(0),
+        Some(a_addr),
+        "a message that did not open must not move the endpoint"
+    );
+    assert_eq!(b.stats().decrypt_failures_replay, 1);
+}
+
 // ── concurrency (PLAN.md §3.4) ───────────────────────────────────────────────
 
 /// The engine must be shareable across threads **without an external lock**.

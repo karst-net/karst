@@ -4484,6 +4484,11 @@ fn metrics_report(
             stats.tx_dropped_no_session,
         ),
         (
+            "karst_rx_dropped_unknown_source",
+            "Inbound messages dropped because neither their source address nor their receiver index identified a peer.",
+            stats.rx_dropped_unknown_source,
+        ),
+        (
             "karst_decrypt_failures",
             "Authenticated-decryption failures on inbound transport data.",
             stats.decrypt_failures,
@@ -4960,6 +4965,11 @@ fn report(
                 "tx_dropped_no_session = {}",
                 stats.tx_dropped_no_session
             );
+            let _ = writeln!(
+                out,
+                "rx_dropped_unknown_source = {}",
+                stats.rx_dropped_unknown_source
+            );
             let _ = writeln!(out, "malformed = {}", stats.malformed);
             let _ = writeln!(out, "decrypt_failures = {}", stats.decrypt_failures);
             let _ = writeln!(
@@ -5147,6 +5157,7 @@ struct StatsJson {
     source_violations: u64,
     mac_failures: u64,
     tx_dropped_no_session: u64,
+    rx_dropped_unknown_source: u64,
     malformed: u64,
     decrypt_failures: u64,
     decrypt_failures_auth: u64,
@@ -5415,6 +5426,7 @@ fn status_json(
             source_violations: stats.source_violations,
             mac_failures: stats.mac_failures,
             tx_dropped_no_session: stats.tx_dropped_no_session,
+            rx_dropped_unknown_source: stats.rx_dropped_unknown_source,
             malformed: stats.malformed,
             decrypt_failures: stats.decrypt_failures,
             decrypt_failures_auth: stats.decrypt_failures_auth,
@@ -6741,6 +6753,11 @@ fn bug_report(
         out,
         "tx_dropped_no_session = {}",
         stats.tx_dropped_no_session
+    );
+    let _ = writeln!(
+        out,
+        "rx_dropped_unknown_source = {}",
+        stats.rx_dropped_unknown_source
     );
     let _ = writeln!(out, "malformed = {}", stats.malformed);
     let _ = writeln!(out, "decrypt_failures = {}", stats.decrypt_failures);
