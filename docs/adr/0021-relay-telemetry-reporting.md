@@ -197,6 +197,17 @@ needed for this part.
   contributor adding a method there should not assume account scoping is
   universal.
 
+### Addendum: the local metrics endpoint is loopback only (#661)
+
+The operator-only, unauthenticated Prometheus endpoint (`[metrics]`) was
+described as operator-only above, but nothing enforced it, and an estavelle
+is the one Karst component on the public internet by design. `Config::validate`
+now refuses a `metrics.listen` outside `127.0.0.0/8` and `::1`, the same rule
+`karstd` and `karst-scaler` apply. Remote scraping goes through a local agent
+or tunnel. The alternative, loopback by default with an explicit
+`allow_public` opt-in, was rejected: it keeps a single config line between a
+relay and publishing its metrics to the world, and no deployment needed it.
+
 ### Reconsider if
 
 A relay ever needs to prove something the control server cannot otherwise

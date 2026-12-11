@@ -60,6 +60,7 @@ type BaseServer struct {
 	userDeleteFromIDPEnabled    bool
 	mgmtSingleAccModeDomain     string
 	mgmtMetricsPort             int
+	mgmtMetricsAddress          string
 	mgmtPort                    int
 	disableLegacyManagementPort bool
 	autoResolveDomains          bool
@@ -92,6 +93,7 @@ type Config struct {
 	MgmtSingleAccModeDomain     string
 	MgmtPort                    int
 	MgmtMetricsPort             int
+	MgmtMetricsAddress          string // host only; empty means loopback (GitHub issue #660)
 	DisableLegacyManagementPort bool
 	DisableGeoliteUpdate        bool
 	UserDeleteFromIDPEnabled    bool
@@ -110,6 +112,7 @@ func NewServer(cfg *Config) *BaseServer {
 		mgmtPort:                    cfg.MgmtPort,
 		disableLegacyManagementPort: cfg.DisableLegacyManagementPort,
 		mgmtMetricsPort:             cfg.MgmtMetricsPort,
+		mgmtMetricsAddress:          cfg.MgmtMetricsAddress,
 		autoResolveDomains:          cfg.AutoResolveDomains,
 	}
 	s.container[ContainerKeyBaseServer] = s
@@ -134,7 +137,7 @@ func (s *BaseServer) Start(ctx context.Context) error {
 	s.PeersManager()
 	s.GeoLocationManager()
 
-	err := s.Metrics().Expose(srvCtx, s.mgmtMetricsPort, "/metrics")
+	err := s.Metrics().Expose(srvCtx, metricsListenAddress(s.mgmtMetricsAddress, s.mgmtMetricsPort), "/metrics")
 	if err != nil {
 		return fmt.Errorf("failed to expose metrics: %v", err)
 	}

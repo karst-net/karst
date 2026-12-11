@@ -142,8 +142,10 @@ before changing firewall rules.
 
 ## 3. Observability and diagnostics
 
-Scrape `karst-control` at `:9090/metrics` and each opted-in node at its
-loopback-only metrics listener. The canonical metric names, labels, queries,
+Scrape `karst-control` at `127.0.0.1:9090/metrics` and each opted-in node at
+its loopback-only metrics listener. Control's listener is loopback by default;
+a scraper on another host or container needs `--metrics-address` set to an
+address it can reach, behind a firewall or authenticating proxy. The canonical metric names, labels, queries,
 OTel spans, and alert meanings are in [Observability](observability.md). Set
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` on control replicas to export traces.
 
