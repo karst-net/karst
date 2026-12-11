@@ -714,6 +714,15 @@ fn run_engine(
             .as_ref()
             .is_some_and(crate::control::Client::has_live_connection),
     );
+    // When a control sync last succeeded, in Unix seconds; 0 for never.
+    // Reported beside `control_synchronized` so a client can say how long a
+    // device has been out of sync, not only that it is (GitHub issue #657).
+    let last_synchronized =
+        std::sync::atomic::AtomicU64::new(if control_synchronized.load(Ordering::Relaxed) {
+            unix_now_secs()
+        } else {
+            0
+        });
     // When `refresh_netmap`'s loop last went round, in `now_ms(started)`; 0
     // until it first does (and forever on a node with no control client).
     // The main loop below watches it: GitHub issue #635 found that loop
@@ -1112,6 +1121,7 @@ fn run_engine(
         let gateway_error_ctl = &gateway_error;
         let last_push_ctl = &last_push;
         let control_synchronized_ctl = &control_synchronized;
+        let last_synchronized_ctl = &last_synchronized;
         let disco_ctl = &disco;
         let relay_health_ctl = &relay_health;
         let home_sweeps_started_ctl = &home_sweeps_started;
@@ -1301,6 +1311,12 @@ fn run_engine(
                                     Some(ControlJson {
                                         control_synchronized: control_synchronized_ctl
                                             .load(Ordering::Relaxed),
+                                        last_synchronized_unix: match last_synchronized_ctl
+                                            .load(Ordering::Relaxed)
+                                        {
+                                            0 => None,
+                                            secs => Some(secs),
+                                        },
                                         control_peers: current.peers.len(),
                                         routing: routing_json(
                                             &current,
@@ -1525,6 +1541,7 @@ fn run_engine(
             let control_endpoint_refresh = control_endpoint.as_deref();
             let last_push_refresh = &last_push;
             let control_synchronized_refresh = &control_synchronized;
+            let last_synchronized_refresh = &last_synchronized;
             let netmap_progress_refresh = &netmap_progress;
             let allowed_regions_refresh = &allowed_regions;
             let anchor_rtt_refresh = &anchor_rtt_pending;
@@ -1553,6 +1570,7 @@ fn run_engine(
                     relay_out,
                     last_push_refresh,
                     control_synchronized_refresh,
+                    last_synchronized_refresh,
                     netmap_progress_refresh,
                     allowed_regions_refresh,
                     anchor_rtt_refresh,
@@ -5222,6 +5240,11 @@ struct PeerJson {
 #[derive(serde::Serialize)]
 struct ControlJson {
     control_synchronized: bool,
+    /// When a control sync last succeeded, in Unix seconds; `null` if none
+    /// has since start (GitHub issue #657). Stays at the last success while
+    /// `control_synchronized` is false, which is the point: it is how long
+    /// the device has been out of sync.
+    last_synchronized_unix: Option<u64>,
     control_peers: usize,
     routing: RoutingJson,
     discovery: DiscoveryJson,
@@ -5927,6 +5950,14 @@ fn tunnel_to_host_worker(
 /// before the main loop reports it stuck. A round normally takes `TICK`, and
 /// at most one `control::SYNC_TIMEOUT` (30 s) sync plus local work, so this
 /// is far beyond anything a healthy loop does.
+/// Wall-clock seconds since the Unix epoch; 0 if the clock reads before it,
+/// which every caller treats as "unknown".
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 const NETMAP_STALL: Duration = Duration::from_secs(180);
 
 /// The main loop's watchdog over `refresh_netmap` (GitHub issue #635): given
@@ -6060,6 +6091,7 @@ fn refresh_netmap(
     relayed: Option<&RelaySender>,
     last_push: &Mutex<Option<Instant>>,
     control_synchronized: &std::sync::atomic::AtomicBool,
+    last_synchronized: &std::sync::atomic::AtomicU64,
     netmap_progress: &std::sync::atomic::AtomicU64,
     allowed_regions: &Mutex<crate::netmap::AllowedRegions>,
     anchor_rtt: &Mutex<Vec<pb::KarstAnchorRtt>>,
@@ -6340,6 +6372,9 @@ fn refresh_netmap(
             next = Instant::now() + client.refresh_interval();
         }
         control_synchronized.store(synced.is_ok(), Ordering::Relaxed);
+        if synced.is_ok() {
+            last_synchronized.store(unix_now_secs(), Ordering::Relaxed);
+        }
         // Publish the verified log before the `Unchanged` early return below.
         // The Bedrock fetch runs on every sync regardless of whether the netmap
         // moved, and the two advance independently — a log that grew while the
@@ -7406,6 +7441,7 @@ mod route_tests {
         cfg_with_offer.route_offers.push(exit_offer("exit-eu"));
         let control = super::ControlJson {
             control_synchronized: true,
+            last_synchronized_unix: Some(1_796_000_000),
             control_peers: 3,
             routing: super::routing_json(
                 &cfg_with_offer,
@@ -7432,6 +7468,10 @@ mod route_tests {
         let with_control: serde_json::Value =
             serde_json::from_str(&text_with_control).expect("valid json");
         assert_eq!(with_control["control"]["control_synchronized"], true);
+        assert_eq!(
+            with_control["control"]["last_synchronized_unix"],
+            1_796_000_000
+        );
         assert_eq!(with_control["control"]["control_peers"], 3);
         assert_eq!(with_control["control"]["discovery"]["reflectors"], 1);
         assert_eq!(
@@ -7476,6 +7516,7 @@ mod route_tests {
         };
         let control = super::ControlJson {
             control_synchronized: true,
+            last_synchronized_unix: None,
             control_peers: 1,
             routing: json,
             discovery: super::DiscoveryJson {

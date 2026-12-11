@@ -466,7 +466,7 @@ enum NetworkExtensionEnrollment {
         observer = NotificationCenter.default.addObserver(
             forName: .NEVPNStatusDidChange, object: session, queue: .main
         ) { _ in startIfDown() }
-        os_log("KARST-TRACE host: restarting the tunnel for the new enrollment", log: Self.log, type: .default)
+        os_log("KARST-TRACE host: restarting the tunnel", log: Self.log, type: .default)
         session.stopVPNTunnel()
         DispatchQueue.main.async(execute: startIfDown)
         DispatchQueue.main.asyncAfter(deadline: .now() + restartTimeout) {

@@ -63,6 +63,12 @@ struct DaemonStatus {
     /// guess — see #481: a confirmed-empty exit-offer list must read
     /// differently from one this app cannot yet vouch for.
     var controlSynchronized = true
+    /// When control sync last succeeded — `control.last_synchronized_unix`
+    /// (#657). `nil` when the agent has not synced since it started, and
+    /// when it is too old to report the field at all. Kept at the last
+    /// success while `controlSynchronized` is false: that is how long the
+    /// device has been out of sync.
+    var lastSynchronized: Date?
 }
 
 /// One exit route offered to this device.
@@ -158,6 +164,9 @@ enum StatusParser {
 
         let control = object["control"] as? [String: Any]
         status.controlSynchronized = control?["control_synchronized"] as? Bool ?? true
+        if let secs = control?["last_synchronized_unix"] as? NSNumber {
+            status.lastSynchronized = Date(timeIntervalSince1970: secs.doubleValue)
+        }
         let routing = control?["routing"] as? [String: Any]
         status.selectedExit = routing?["selected_exit"] as? String
         for case let route as [String: Any] in routing?["routes"] as? [Any] ?? [] {
