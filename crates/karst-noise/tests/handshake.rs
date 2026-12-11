@@ -11,8 +11,8 @@
 use std::sync::Arc;
 
 use karst_noise::handshake::{
-    initiate, respond, HandshakeError, InitiatorRandomness, PeerPublic, ResponderRandomness,
-    SessionParams, StaticKeys, TIMESTAMP_LEN,
+    initiate, respond, respond_indexed, HandshakeError, InitiatorRandomness, PeerPublic,
+    ResponderRandomness, SessionParams, StaticKeys, TIMESTAMP_LEN,
 };
 
 const PSK: [u8; 32] = [0x42; 32];
@@ -95,6 +95,39 @@ fn run(
         rk.initiator_to_responder.to_vec(),
         rk.responder_to_initiator.to_vec(),
     ))
+}
+
+/// **Each message names the other end's index** — §6.2, GitHub issue #674.
+/// The response's `sender_index` is the slot the responder's lookup chose for
+/// this peer, and its `receiver_index` echoes the initiator's own announced
+/// index (it was written as zero). The initiator completes either way: it
+/// binds the header bytes it received.
+#[test]
+fn a_response_announces_the_responders_slot_and_echoes_the_initiators() {
+    let (a, b) = (alice(), bob());
+    let b_pub = peer_of(&b, PSK);
+    let mut p = params(EPOCH);
+    p.sender_index = 0x0102_0304;
+    let (init, msg1) = initiate(Arc::clone(&a), arc_peer(&b_pub), p, &irand()).unwrap();
+    let a_hint = a.hint();
+    let (msg2, _) = respond_indexed(
+        &b,
+        &msg1,
+        |h, _e| (*h == a_hint).then(|| (peer_of(&a, PSK), 9)),
+        &rrand(),
+    )
+    .unwrap();
+    assert_eq!(
+        msg2.get(4..8),
+        Some(&9u32.to_le_bytes()[..]),
+        "sender_index"
+    );
+    assert_eq!(
+        msg2.get(8..12),
+        Some(&0x0102_0304u32.to_le_bytes()[..]),
+        "receiver_index echoes the initiator's index"
+    );
+    init.finish(&msg2).expect("the initiator completes");
 }
 
 // ── the headline property ───────────────────────────────────────────────────
