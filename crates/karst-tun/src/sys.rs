@@ -735,6 +735,106 @@ fn send_netlink_request(sock: BorrowedFd<'_>, msg: &[u8], seq: u32) -> io::Resul
     route_ack(reply.get(..got).unwrap_or_default(), seq)
 }
 
+// ── per-interface IPv4 forwarding ──────────────────────────────────────────
+//
+// An aven in a container usually cannot write `/proc/sys/net/ipv4/ip_forward`:
+// the runtime mounts `/proc/sys` read-only unless the container is
+// privileged. IPv4's forwarding decision is made per *ingress* interface
+// (`IN_DEV_FORWARD` in the input route lookup), and rtnetlink can set that
+// per-interface flag with `RTM_SETLINK` and `IFLA_AF_SPEC` → `AF_INET` →
+// `IFLA_INET_CONF`, which needs only `CAP_NET_ADMIN` in the network
+// namespace. IPv6 has no equivalent: its link attributes cannot set
+// `forwarding`.
+
+const RTM_SETLINK: u16 = 19;
+const AF_UNSPEC_U8: u8 = 0;
+/// `sizeof(struct ifinfomsg)`.
+const IFINFOMSG_LEN: usize = 16;
+const IFLA_AF_SPEC: u16 = 26;
+const IFLA_INET_CONF: u16 = 1;
+/// `IPV4_DEVCONF_FORWARDING`, the first entry of the kernel's devconf enum.
+const IPV4_DEVCONF_FORWARDING: u16 = 1;
+const NLA_F_NESTED: u16 = 0x8000;
+
+/// Wrap already-encoded attributes in one nested attribute.
+fn nested(kind: u16, inner: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(RTATTR_LEN + inner.len());
+    push_attr(&mut out, kind | NLA_F_NESTED, inner);
+    out
+}
+
+/// Build the `RTM_SETLINK` request that turns IPv4 forwarding on or off for
+/// one interface.
+pub(crate) fn ipv4_forwarding_message(seq: u32, if_index: u32, enabled: bool) -> Vec<u8> {
+    let mut conf = Vec::with_capacity(8);
+    push_attr(
+        &mut conf,
+        IPV4_DEVCONF_FORWARDING,
+        &u32::from(enabled).to_ne_bytes(),
+    );
+    let inet = nested(IFLA_INET_CONF, &conf);
+    let af = nested(u16::from(AF_INET_U8), &inet);
+    let spec = nested(IFLA_AF_SPEC, &af);
+
+    let mut msg = Vec::with_capacity(NLMSG_HDR_LEN + IFINFOMSG_LEN + spec.len());
+    msg.extend_from_slice(&0u32.to_ne_bytes());
+    msg.extend_from_slice(&RTM_SETLINK.to_ne_bytes());
+    msg.extend_from_slice(&(NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
+    msg.extend_from_slice(&seq.to_ne_bytes());
+    msg.extend_from_slice(&0u32.to_ne_bytes());
+
+    // ifinfomsg: family, padding, type, index, flags, change. A zero `change`
+    // mask leaves the interface's own flags alone.
+    msg.push(AF_UNSPEC_U8);
+    msg.push(0);
+    msg.extend_from_slice(&0u16.to_ne_bytes());
+    msg.extend_from_slice(&if_index.to_ne_bytes());
+    msg.extend_from_slice(&0u32.to_ne_bytes());
+    msg.extend_from_slice(&0u32.to_ne_bytes());
+
+    msg.extend_from_slice(&spec);
+    let len = u32::try_from(msg.len()).unwrap_or(u32::MAX);
+    if let Some(head) = msg.get_mut(..4) {
+        head.copy_from_slice(&len.to_ne_bytes());
+    }
+    msg
+}
+
+/// Send an IPv4 forwarding request and wait for its acknowledgment.
+pub(crate) fn set_ipv4_forwarding(
+    sock: BorrowedFd<'_>,
+    seq: u32,
+    if_index: u32,
+    enabled: bool,
+) -> io::Result<()> {
+    let msg = ipv4_forwarding_message(seq, if_index, enabled);
+    send_netlink_request(sock, &msg, seq)
+}
+
+// ── creating the TUN device node ───────────────────────────────────────────
+
+/// The TUN clone device's character-device numbers (`MISC_MAJOR`,
+/// `TUN_MINOR`).
+const TUN_MAJOR: u32 = 10;
+const TUN_MINOR: u32 = 200;
+
+/// Create `path` as the TUN clone device, mode 0666 like the host's own.
+///
+/// A container has its own `/dev`, without `/dev/net/tun` unless the node's
+/// is mounted in. Creating the node needs `CAP_MKNOD`, and opening it needs
+/// the container's device cgroup to allow `c 10:200`, which containerd's
+/// default allows.
+pub(crate) fn make_tun_node(path: &std::ffi::CStr) -> io::Result<()> {
+    let dev = libc::makedev(TUN_MAJOR, TUN_MINOR);
+    // SAFETY: `path` is a live, NUL-terminated string for the duration of the
+    // call; `mknod` reads it and writes nothing through it.
+    let rc = unsafe { libc::mknod(path.as_ptr(), libc::S_IFCHR | 0o666, dev) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// The kernel's index for a named interface.
 pub(crate) fn interface_index(sock: BorrowedFd<'_>, name: [u8; IF_NAME_SIZE]) -> io::Result<u32> {
     if_index(sock, name).map(|i| u32::try_from(i).unwrap_or(0))
@@ -1130,6 +1230,58 @@ pub(crate) fn default_gateway(sock: BorrowedFd<'_>, seq: u32) -> io::Result<Opti
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod forwarding_tests {
+    #![allow(clippy::indexing_slicing)]
+
+    use super::*;
+
+    fn u16_at(msg: &[u8], at: usize) -> u16 {
+        u16::from_ne_bytes([msg[at], msg[at + 1]])
+    }
+    fn u32_at(msg: &[u8], at: usize) -> u32 {
+        u32::from_ne_bytes([msg[at], msg[at + 1], msg[at + 2], msg[at + 3]])
+    }
+
+    /// The request is `ifinfomsg` for the interface, then
+    /// `IFLA_AF_SPEC { AF_INET { IFLA_INET_CONF { FORWARDING = on } } }`,
+    /// every length counting its own header.
+    #[test]
+    fn the_forwarding_request_nests_the_devconf_entry_under_af_inet() {
+        let msg = ipv4_forwarding_message(9, 42, true);
+        assert_eq!(u32_at(&msg, 0) as usize, msg.len());
+        assert_eq!(u16_at(&msg, 4), RTM_SETLINK);
+        assert_eq!(u16_at(&msg, 6), NLM_F_REQUEST | NLM_F_ACK);
+        assert_eq!(u32_at(&msg, 8), 9);
+        let info = NLMSG_HDR_LEN;
+        assert_eq!(msg[info], AF_UNSPEC_U8);
+        assert_eq!(u32_at(&msg, info + 4), 42);
+        assert_eq!(
+            u32_at(&msg, info + 12),
+            0,
+            "a zero change mask leaves link flags alone"
+        );
+
+        let spec = info + IFINFOMSG_LEN;
+        assert_eq!(u16_at(&msg, spec) as usize, msg.len() - spec);
+        assert_eq!(u16_at(&msg, spec + 2), IFLA_AF_SPEC | NLA_F_NESTED);
+        let af = spec + RTATTR_LEN;
+        assert_eq!(u16_at(&msg, af) as usize, msg.len() - af);
+        assert_eq!(u16_at(&msg, af + 2), u16::from(AF_INET_U8) | NLA_F_NESTED);
+        let conf = af + RTATTR_LEN;
+        assert_eq!(u16_at(&msg, conf) as usize, msg.len() - conf);
+        assert_eq!(u16_at(&msg, conf + 2), IFLA_INET_CONF | NLA_F_NESTED);
+        let entry = conf + RTATTR_LEN;
+        assert_eq!(u16_at(&msg, entry), 8);
+        assert_eq!(u16_at(&msg, entry + 2), IPV4_DEVCONF_FORWARDING);
+        assert_eq!(u32_at(&msg, entry + 4), 1);
+        assert_eq!(entry + 8, msg.len());
+
+        let off = ipv4_forwarding_message(9, 42, false);
+        assert_eq!(u32_at(&off, off.len() - 4), 0);
+    }
 }
 
 #[cfg(test)]

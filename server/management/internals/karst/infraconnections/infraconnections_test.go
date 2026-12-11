@@ -534,7 +534,7 @@ func TestActuationDriverRequiresAKubernetesNamespace(t *testing.T) {
 		t.Fatal("aven_capable = false with a namespace")
 	}
 
-	updated, err = s.UpdateKubernetesLaunchDefaults(ctx, rw.ID, UpdateKubernetesLaunchDefaultsRequest{Namespace: "karst", StorageClass: "fast-ssd"})
+	updated, err = s.UpdateKubernetesLaunchDefaults(ctx, rw.ID, UpdateKubernetesLaunchDefaultsRequest{Namespace: "karst", StorageClass: "fast-ssd", PrivilegedAven: true})
 	if err != nil {
 		t.Fatalf("update kubernetes launch defaults: %v", err)
 	}
@@ -544,6 +544,9 @@ func TestActuationDriverRequiresAKubernetesNamespace(t *testing.T) {
 	}
 	if updated.ToResponse().LaunchKubernetesStorageClass != "fast-ssd" || stored.LaunchKubernetesStorageClass != "fast-ssd" {
 		t.Fatalf("storage class = %q in the response, %q stored; want fast-ssd", updated.LaunchKubernetesStorageClass, stored.LaunchKubernetesStorageClass)
+	}
+	if !updated.ToResponse().LaunchKubernetesPrivilegedAven || !stored.LaunchKubernetesPrivilegedAven {
+		t.Fatal("privileged_aven was not stored and returned")
 	}
 }
 

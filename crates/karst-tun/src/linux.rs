@@ -25,6 +25,27 @@ const MAX_SEGMENTS: usize = 128;
 
 const DEV_NET_TUN: &str = "/dev/net/tun";
 
+/// Open the TUN clone device, creating its node first if this process's
+/// `/dev` lacks one -- a container that was given `CAP_NET_ADMIN` and
+/// `CAP_MKNOD` but not the host's `/dev/net/tun`. If the node cannot be
+/// created, the original "not found" is what the caller sees, since that is
+/// the fact an operator can act on.
+fn open_tun_device(opts: &OpenOptions) -> Result<File, TunError> {
+    match opts.open(DEV_NET_TUN) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let created = std::fs::create_dir_all("/dev/net")
+                .and_then(|()| sys::make_tun_node(c"/dev/net/tun"));
+            match created {
+                Ok(()) => {}
+                Err(made) if made.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err(TunError::OpenDevice(error)),
+            }
+            opts.open(DEV_NET_TUN).map_err(TunError::OpenDevice)
+        }
+        result => result.map_err(TunError::OpenDevice),
+    }
+}
+
 /// An open TUN interface.
 ///
 /// Dropping this closes the descriptor, and the kernel removes the interface —
@@ -77,7 +98,7 @@ impl Tun {
         if cfg.nonblocking {
             opts.custom_flags(libc::O_NONBLOCK);
         }
-        let dev = opts.open(DEV_NET_TUN).map_err(TunError::OpenDevice)?;
+        let dev = open_tun_device(&opts)?;
 
         // IFF_NO_PI: no 4-byte packet-information prefix, so one read is
         // exactly one IP packet with nothing to strip.

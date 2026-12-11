@@ -72,12 +72,17 @@ const (
 //
 // StorageClass names the StorageClass of an aven's state volume (see
 // buildAvenStatefulSet); empty uses the cluster's default StorageClass.
+// PrivilegedAven runs an aven the way this driver first did: a privileged
+// init container that turns on IPv4 and IPv6 forwarding, and the node's
+// /dev/net/tun mounted in. Off, the aven pod has no privileged container and
+// no hostPath volume (see buildAvenStatefulSet).
 type LaunchDefaults struct {
 	Image          string
 	CPU            string
 	Memory         string
 	ServiceAccount string
 	StorageClass   string
+	PrivilegedAven bool
 }
 
 // podsAPI is the handful of Pods calls this driver makes, narrowed so
@@ -186,13 +191,23 @@ const avenListenPort = 51820
 
 // buildAvenStatefulSet is buildPod for WorkloadAven: a one-replica
 // StatefulSet running karstd, enrolling from KARST_INVITATION on first
-// start, with what an aven needs to forward traffic -- CAP_NET_ADMIN for its
-// TUN device, routes and nftables rules, the host's /dev/net/tun, and IP
-// forwarding switched on in the pod's own network namespace.
-// net.ipv4.ip_forward is not on Kubernetes's safe-sysctl list, so rather
-// than requiring every cluster to allow it as an unsafe sysctl, a privileged
-// init container sets it inside the pod's namespace (the pattern other VPN
-// gateways document); the long-running container itself is not privileged.
+// start, with what an aven needs to forward traffic: CAP_NET_ADMIN for its
+// TUN device, routes and nftables rules, a TUN device, and IP forwarding in
+// the pod's own network namespace.
+//
+// By default nothing in the pod is privileged and nothing comes from the
+// node. karstd creates /dev/net/tun in the container itself (hence
+// CAP_MKNOD, which CRI-O drops by default), and, finding /proc/sys
+// read-only, turns IPv4 forwarding on for each interface through rtnetlink.
+// IPv6 forwarding has no such route, so an IPv6 grant isn't forwarded and
+// karstd reports why. That leaves CAP_NET_ADMIN as the one addition beyond
+// the Pod Security "baseline" level.
+//
+// With PrivilegedAven, the pod is built as before that: a privileged init
+// container sets both forwarding sysctls (net.ipv4.ip_forward is not on
+// Kubernetes's safe-sysctl list), and the node's /dev/net/tun is mounted in,
+// for IPv6 forwarding or a runtime whose device policy refuses the
+// container's own TUN node. The long-running container is never privileged.
 //
 // A StatefulSet, not a bare pod, so that an aven survives losing its pod: a
 // node drain, an eviction or a node upgrade. The controller recreates the
@@ -222,8 +237,29 @@ func (d *Driver) buildAvenStatefulSet(name, allocationID string, req infraprovis
 	}
 	labels := map[string]string{poolLabelKey: allocationID, workloadLabelKey: "aven"}
 	replicas := int32(1)
-	privileged := true
-	charDevice := corev1.HostPathCharDev
+	capabilities := []corev1.Capability{"NET_ADMIN", "MKNOD"}
+	mounts := []corev1.VolumeMount{{Name: avenStateVolume, MountPath: avenVolumePath}}
+	var initContainers []corev1.Container
+	var volumes []corev1.Volume
+	if d.defaults.PrivilegedAven {
+		privileged := true
+		charDevice := corev1.HostPathCharDev
+		capabilities = []corev1.Capability{"NET_ADMIN"}
+		initContainers = []corev1.Container{{
+			Name:  "ip-forward",
+			Image: req.Image,
+			// IPv6 forwarding is best effort: a node without IPv6 has
+			// no such sysctl, and that must not keep an IPv4 aven down.
+			Command: []string{"sh", "-c", "echo 1 > /proc/sys/net/ipv4/ip_forward && { echo 1 > /proc/sys/net/ipv6/conf/all/forwarding || true; }"},
+			SecurityContext: &corev1.SecurityContext{
+				Privileged: &privileged,
+			},
+		}}
+		volumes = []corev1.Volume{
+			{Name: "tun", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/dev/net/tun", Type: &charDevice}}},
+		}
+		mounts = append([]corev1.VolumeMount{{Name: "tun", MountPath: "/dev/net/tun"}}, mounts...)
+	}
 	return &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
 		Spec: appsv1.StatefulSetSpec{
@@ -246,16 +282,7 @@ func (d *Driver) buildAvenStatefulSet(name, allocationID string, req infraprovis
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
 					ServiceAccountName: d.defaults.ServiceAccount,
-					InitContainers: []corev1.Container{{
-						Name:  "ip-forward",
-						Image: req.Image,
-						// IPv6 forwarding is best effort: a node without IPv6 has
-						// no such sysctl, and that must not keep an IPv4 aven down.
-						Command: []string{"sh", "-c", "echo 1 > /proc/sys/net/ipv4/ip_forward && { echo 1 > /proc/sys/net/ipv6/conf/all/forwarding || true; }"},
-						SecurityContext: &corev1.SecurityContext{
-							Privileged: &privileged,
-						},
-					}},
+					InitContainers:     initContainers,
 					Containers: []corev1.Container{{
 						Name:  "karstd",
 						Image: req.Image,
@@ -270,19 +297,14 @@ func (d *Driver) buildAvenStatefulSet(name, allocationID string, req infraprovis
 						},
 						Resources: resources,
 						SecurityContext: &corev1.SecurityContext{
-							Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}},
+							Capabilities: &corev1.Capabilities{Add: capabilities},
 						},
 						Ports: []corev1.ContainerPort{
 							{Name: "wireguard", ContainerPort: avenListenPort, Protocol: corev1.ProtocolUDP},
 						},
-						VolumeMounts: []corev1.VolumeMount{
-							{Name: "tun", MountPath: "/dev/net/tun"},
-							{Name: avenStateVolume, MountPath: avenVolumePath},
-						},
+						VolumeMounts: mounts,
 					}},
-					Volumes: []corev1.Volume{
-						{Name: "tun", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/dev/net/tun", Type: &charDevice}}},
-					},
+					Volumes: volumes,
 				},
 			},
 			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{{

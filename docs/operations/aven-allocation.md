@@ -203,10 +203,29 @@ the API port (4646 by default).
 Set the connection's namespace in its launch defaults. The estavelle image
 isn't needed: an aven's image comes from its allocation. Control creates one
 StatefulSet per aven, named `karst-aven-<id>`, in the connection's namespace,
-with one pod, `karst-aven-<id>-0`. The pod gets `NET_ADMIN`, the host's
-`/dev/net/tun`, and a privileged init container that turns on forwarding
-inside the pod. The namespace's admission policy must allow both: the
-`baseline` and `restricted` Pod Security levels refuse it.
+with one pod, `karst-aven-<id>-0`.
+
+By default the pod has no privileged container and no hostPath volume. karstd
+gets two capabilities beyond the runtime's defaults, `NET_ADMIN` and `MKNOD`:
+it creates `/dev/net/tun` inside the container, and because `/proc/sys` is
+read-only there, it turns IPv4 forwarding on for each interface through
+rtnetlink. Kubernetes nodes usually have forwarding on already, and a pod
+usually inherits it, in which case karstd changes nothing. `NET_ADMIN` is
+still beyond the Pod Security `baseline` level, so the namespace needs the
+`privileged` level or an exemption for these pods; policies that only forbid
+privileged containers or hostPath volumes accept it.
+
+An unprivileged aven can't forward IPv6: the kernel offers no way to enable
+IPv6 forwarding without writing `/proc/sys`. karstd forwards IPv4 anyway and
+`karst status` shows `gateway_error` saying IPv6 isn't forwarded.
+
+Turn on **Privileged aven setup** in the connection's launch defaults
+(`privileged_aven`) when you need IPv6 forwarding, or when karstd can't open
+the TUN device it created. containerd allows that device by default; a
+runtime whose device policy doesn't (some CRI-O configurations) does need
+this setting. It adds a privileged init container that turns on IPv4 and IPv6
+forwarding and mounts the node's `/dev/net/tun`; the karstd container itself
+is never privileged. A change applies to avens launched or re-keyed after it.
 
 karstd keeps its enrollment on a 1Gi PersistentVolumeClaim,
 `state-karst-aven-<id>-0`. If the pod is evicted, or its node is drained or

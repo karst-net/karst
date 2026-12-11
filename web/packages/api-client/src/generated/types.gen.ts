@@ -1206,6 +1206,10 @@ export type InfrastructureConnection = {
      */
     launch_kubernetes_storage_class?: string;
     /**
+     * True if avens on this connection run with a privileged init container that enables IPv4 and IPv6 forwarding, and the node's /dev/net/tun mounted in. Absent or false: no privileged container and no hostPath volume.
+     */
+    launch_kubernetes_privileged_aven?: boolean;
+    /**
      * GitHub issue #527. The Azure VM shape estavelle and aven allocations launch with -- meaningful only for a read-write Azure connection, set via PUT .../azure-launch-defaults.
      */
     launch_azure_resource_group?: string;
@@ -1330,7 +1334,7 @@ export type InfrastructureConnectionNomadLaunchDefaults = {
 };
 
 /**
- * ADR-0067. The Kubernetes analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Kubernetes connection; refused otherwise. Unlike Nomad, there is no pre-registered job: this connection's own driver builds the Pod itself from these fields. cpu/memory use Kubernetes's own resource.Quantity syntax (e.g. "250m", "256Mi") and are used as both the container's request and its limit. An aven runs as a one-replica StatefulSet whose karstd state is on a 1Gi PersistentVolumeClaim, so it survives losing its pod; storage_class picks that claim's StorageClass (empty: the cluster's default).
+ * ADR-0067. The Kubernetes analog of InfrastructureConnectionLaunchDefaults -- every field replaces the stored value, including to empty. Only meaningful for a read-write Kubernetes connection; refused otherwise. Unlike Nomad, there is no pre-registered job: this connection's own driver builds the Pod itself from these fields. cpu/memory use Kubernetes's own resource.Quantity syntax (e.g. "250m", "256Mi") and are used as both the container's request and its limit. An aven runs as a one-replica StatefulSet whose karstd state is on a 1Gi PersistentVolumeClaim, so it survives losing its pod; storage_class picks that claim's StorageClass (empty: the cluster's default). By default an aven's pod has no privileged container and no hostPath volume: karstd gets CAP_NET_ADMIN and CAP_MKNOD, creates its own TUN device and enables IPv4 forwarding itself, and cannot forward IPv6. privileged_aven adds a privileged init container that enables IPv4 and IPv6 forwarding and mounts the node's /dev/net/tun, for IPv6 forwarding or a container runtime that refuses the container's own TUN device. It applies to avens launched or re-keyed after it changes.
  */
 export type InfrastructureConnectionKubernetesLaunchDefaults = {
     namespace?: string;
@@ -1339,6 +1343,7 @@ export type InfrastructureConnectionKubernetesLaunchDefaults = {
     memory?: string;
     service_account?: string;
     storage_class?: string;
+    privileged_aven?: boolean;
 };
 
 /**
@@ -1760,6 +1765,10 @@ export type InfrastructureConnectionWritable = {
      * StorageClass of an aven's state volume; absent means the cluster's default StorageClass.
      */
     launch_kubernetes_storage_class?: string;
+    /**
+     * True if avens on this connection run with a privileged init container that enables IPv4 and IPv6 forwarding, and the node's /dev/net/tun mounted in. Absent or false: no privileged container and no hostPath volume.
+     */
+    launch_kubernetes_privileged_aven?: boolean;
     /**
      * GitHub issue #527. The Azure VM shape estavelle and aven allocations launch with -- meaningful only for a read-write Azure connection, set via PUT .../azure-launch-defaults.
      */

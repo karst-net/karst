@@ -348,26 +348,19 @@ func TestCreateAven_LaunchesAForwardingCapableKarstdStatefulSet(t *testing.T) {
 	if main.Env[1].Value == avenVolumePath || len(main.Args) != 2 || main.Args[1] != main.Env[1].Value+"/karstd.toml" {
 		t.Fatalf("state dir %q, args %v: config and state must sit in a subdirectory of the volume", main.Env[1].Value, main.Args)
 	}
-	if main.SecurityContext == nil || main.SecurityContext.Capabilities == nil || len(main.SecurityContext.Capabilities.Add) != 1 || main.SecurityContext.Capabilities.Add[0] != "NET_ADMIN" {
-		t.Fatalf("security context = %+v, want NET_ADMIN only", main.SecurityContext)
+	// Unprivileged by default: karstd makes its own TUN node (MKNOD) and
+	// enables IPv4 forwarding through rtnetlink (NET_ADMIN).
+	if main.SecurityContext == nil || main.SecurityContext.Capabilities == nil || fmt.Sprint(main.SecurityContext.Capabilities.Add) != "[NET_ADMIN MKNOD]" {
+		t.Fatalf("security context = %+v, want NET_ADMIN and MKNOD", main.SecurityContext)
 	}
 	if main.SecurityContext.Privileged != nil && *main.SecurityContext.Privileged {
 		t.Fatal("the long-running karstd container must not be privileged")
 	}
-	if len(spec.InitContainers) != 1 {
-		t.Fatalf("want one init container enabling forwarding, got %d", len(spec.InitContainers))
+	if len(spec.InitContainers) != 0 {
+		t.Fatalf("want no init container by default, got %d", len(spec.InitContainers))
 	}
-	var tun bool
-	for _, v := range spec.Volumes {
-		if v.HostPath != nil && v.HostPath.Path == "/dev/net/tun" {
-			tun = true
-		}
-		if v.Name == avenStateVolume {
-			t.Fatal("the state volume must come from the claim template, not a pod volume that dies with the pod")
-		}
-	}
-	if !tun {
-		t.Fatal("aven pod has no /dev/net/tun")
+	if len(spec.Volumes) != 0 {
+		t.Fatalf("volumes = %+v; want none: no hostPath, and the state volume comes from the claim template", spec.Volumes)
 	}
 	var mounted bool
 	for _, m := range main.VolumeMounts {
@@ -385,6 +378,39 @@ func TestCreateAven_LaunchesAForwardingCapableKarstdStatefulSet(t *testing.T) {
 
 	if _, err := d.Create(context.Background(), "alloc1", avenRequest("karst-invite-v1:secret")); err != nil || cluster.sets.createCalls != 1 {
 		t.Fatalf("retry: %v after %d creates; want the existing StatefulSet found", err, cluster.sets.createCalls)
+	}
+}
+
+// PrivilegedAven brings back the privileged forwarding init container and
+// the node's /dev/net/tun, for IPv6 forwarding or a runtime that refuses
+// the container's own TUN node.
+func TestCreateAven_PrivilegedAvenAddsTheForwardingInitContainerAndHostTun(t *testing.T) {
+	cluster := newAvenCluster()
+	d := cluster.driver(LaunchDefaults{PrivilegedAven: true})
+	if _, err := d.Create(context.Background(), "alloc1", avenRequest("karst-invite-v1:x")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	spec := cluster.sets.sets["karst-aven-alloc1"].Spec.Template.Spec
+	if len(spec.InitContainers) != 1 || spec.InitContainers[0].SecurityContext == nil || spec.InitContainers[0].SecurityContext.Privileged == nil || !*spec.InitContainers[0].SecurityContext.Privileged {
+		t.Fatalf("init containers = %+v, want one privileged forwarding init container", spec.InitContainers)
+	}
+	main := spec.Containers[0]
+	if main.SecurityContext.Privileged != nil && *main.SecurityContext.Privileged {
+		t.Fatal("the long-running karstd container must not be privileged")
+	}
+	if fmt.Sprint(main.SecurityContext.Capabilities.Add) != "[NET_ADMIN]" {
+		t.Fatalf("capabilities = %v, want NET_ADMIN only when the node's TUN device is mounted", main.SecurityContext.Capabilities.Add)
+	}
+	var tunVolume, tunMount, stateMount bool
+	for _, v := range spec.Volumes {
+		tunVolume = tunVolume || (v.HostPath != nil && v.HostPath.Path == "/dev/net/tun")
+	}
+	for _, m := range main.VolumeMounts {
+		tunMount = tunMount || m.MountPath == "/dev/net/tun"
+		stateMount = stateMount || m.Name == avenStateVolume
+	}
+	if !tunVolume || !tunMount || !stateMount {
+		t.Fatalf("volumes %+v, mounts %+v: want the node's /dev/net/tun and the state volume", spec.Volumes, main.VolumeMounts)
 	}
 }
 

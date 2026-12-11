@@ -242,3 +242,34 @@ default.
 Estavelles on Kubernetes are unchanged: they remain bare pods, and running
 them on Kubernetes stays an advanced option, since a relay needs inbound
 TCP/UDP 443 and UDP 3478 on a stable public address.
+
+## Addendum (2026-12-10): unprivileged Kubernetes avens
+
+A Kubernetes aven ran a privileged init container, to set the forwarding
+sysctls, and mounted the node's `/dev/net/tun` as a hostPath volume. A
+privileged container is root on the node, and many clusters forbid both.
+
+- **Forwarding.** karstd still writes `/proc/sys` first. When that fails
+  because `/proc/sys` is read-only or not writable, it turns IPv4 forwarding
+  on for every interface with `RTM_SETLINK` (`IFLA_AF_SPEC` → `AF_INET` →
+  `IFLA_INET_CONF`), which needs only `CAP_NET_ADMIN`: IPv4 decides whether
+  to forward by the ingress interface's own flag. It restores only the
+  interfaces it changed. IPv6 has no equivalent, so when IPv6 forwarding
+  can't be enabled karstd applies its grants anyway, reports the problem as a
+  gateway warning, and the kernel doesn't forward IPv6, which fails closed.
+  Before this, any forwarding failure stopped every grant.
+- **TUN device.** karst-tun creates `/dev/net/tun` (`c 10:200`, mode 0666)
+  with `mknod` when it is missing, then opens it. That needs `CAP_MKNOD` and
+  a device cgroup that allows the device, which containerd's default does.
+- **Pod.** The default aven pod has no init container and no hostPath volume,
+  and adds `NET_ADMIN` and `MKNOD` to the runtime's capabilities. The
+  launch default `privileged_aven` restores the earlier shape, for IPv6
+  forwarding or a runtime that refuses the container's own TUN node.
+- **Not reached:** the Pod Security `baseline` level, which forbids
+  `NET_ADMIN`. An aven needs it for its TUN device, routes and nftables
+  rules. Getting below it would take subnet forwarding in karstd's userspace
+  network stack (ADR-0012), which today offers only SOCKS5 and per-port
+  publishing.
+- Not yet verified on a live cluster: the rtnetlink request and the device
+  node are covered by unit tests of their encoding and of the fallback
+  logic, not by a kernel.

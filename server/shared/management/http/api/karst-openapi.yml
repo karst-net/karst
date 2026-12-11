@@ -2653,6 +2653,7 @@ components:
         launch_kubernetes_memory: {type: string}
         launch_kubernetes_service_account: {type: string}
         launch_kubernetes_storage_class: {type: string, description: 'StorageClass of an aven''s state volume; absent means the cluster''s default StorageClass.'}
+        launch_kubernetes_privileged_aven: {type: boolean, description: 'True if avens on this connection run with a privileged init container that enables IPv4 and IPv6 forwarding, and the node''s /dev/net/tun mounted in. Absent or false: no privileged container and no hostPath volume.'}
         launch_azure_resource_group: {type: string, description: 'GitHub issue #527. The Azure VM shape estavelle and aven allocations launch with -- meaningful only for a read-write Azure connection, set via PUT .../azure-launch-defaults.'}
         launch_azure_location: {type: string, description: The one Azure region this connection launches in; an allocation against it must request this location.}
         launch_azure_vm_size: {type: string}
@@ -2757,7 +2758,14 @@ components:
         An aven runs as a one-replica StatefulSet whose karstd state is on
         a 1Gi PersistentVolumeClaim, so it survives losing its pod;
         storage_class picks that claim's StorageClass (empty: the
-        cluster's default).
+        cluster's default). By default an aven's pod has no privileged
+        container and no hostPath volume: karstd gets CAP_NET_ADMIN and
+        CAP_MKNOD, creates its own TUN device and enables IPv4 forwarding
+        itself, and cannot forward IPv6. privileged_aven adds a privileged
+        init container that enables IPv4 and IPv6 forwarding and mounts the
+        node's /dev/net/tun, for IPv6 forwarding or a container runtime that
+        refuses the container's own TUN device. It applies to avens launched
+        or re-keyed after it changes.
       properties:
         namespace: {type: string}
         image: {type: string}
@@ -2765,6 +2773,7 @@ components:
         memory: {type: string}
         service_account: {type: string}
         storage_class: {type: string}
+        privileged_aven: {type: boolean}
     InfrastructureConnectionAzureLaunchDefaults:
       type: object
       additionalProperties: false

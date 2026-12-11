@@ -3410,6 +3410,7 @@ fn apply_gateway(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let result = manager.reconcile(config);
+    let warning = manager.warning().map(str::to_owned);
     config
         .filter
         .require_kernel_guard(manager.input_guard_required());
@@ -3418,7 +3419,9 @@ fn apply_gateway(
         .set_scoped_ready(result.is_ok() && cfg!(target_os = "linux") && config.aven_forwarding);
     drop(manager);
     let error = match result {
-        Ok(_) => None,
+        // Forwarding runs, but not completely (IPv6 off): say so where an
+        // operator looks for gateway problems.
+        Ok(_) => warning,
         Err(error) => {
             tracing::warn!(%error, "gateway forwarding is not ready");
             Some(error.to_string())
