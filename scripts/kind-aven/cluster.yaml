@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the Karst contributors.
+#
+# Pod and Service ranges are deliberately not kind's defaults (10.244.0.0/16,
+# 10.96.0.0/12): the test asserts the driver's detection finds exactly these,
+# and a detector that guessed the usual defaults must not pass by luck.
+# kind-aven-verify.sh reads them back from this file, so change them here only.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  podSubnet: 10.212.0.0/16
+  serviceSubnet: 10.213.0.0/20
+nodes:
+  - role: control-plane
