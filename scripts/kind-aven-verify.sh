@@ -39,8 +39,10 @@ mkdir -p "$artifacts"
 cluster=karst-aven
 image=karst-aven-kind:test
 # A small HTTP server whose /hostname answers with its pod's name: what the
-# client reaches through the aven. Pulled once on the runner and loaded into
-# the cluster.
+# client reaches through the aven. The cluster pulls it itself. It is not
+# preloaded with `kind load`, which fails on multi-platform images when the
+# runner's Docker has only the local platform's layers ("content digest ...
+# not found").
 web_image=registry.k8s.io/e2e-test-images/agnhost:2.52
 work=$(mktemp -d)
 
@@ -94,8 +96,6 @@ kind create cluster --name "$cluster" --config "$root/scripts/kind-aven/cluster.
     --kubeconfig "$work/kubeconfig" --wait 120s
 export KUBECONFIG="$work/kubeconfig"
 kind load docker-image "$image" --name "$cluster"
-docker pull -q "$web_image"
-kind load docker-image "$web_image" --name "$cluster"
 kubectl version
 read -r pod_cidr service_cidr < <(python3 - "$root/scripts/kind-aven/cluster.yaml" <<'PY'
 import re, sys
