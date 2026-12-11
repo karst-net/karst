@@ -1892,15 +1892,17 @@ impl Engine {
             return;
         }
 
-        let index = self
-            .peer_at(from)
-            .map_or(0, |i| u32::try_from(i).unwrap_or(u32::MAX).wrapping_add(1));
         let by_hint = &roster.by_hint;
         let peers = &roster.config.peers;
         let current_epoch = roster.config.psk_epoch;
         let mut matched: Option<PeerIndex> = None;
 
-        let result = karst_noise::handshake::respond(
+        // The index announced in the response is this node's slot for the
+        // peer the hint resolves to — known only once it resolves, so it
+        // comes back from the lookup. Taking it from `peer_at(from)` instead
+        // announced 0 for any sender at an unrecorded address, and the peer
+        // then echoed a `receiver_index` no slot holds (#674).
+        let result = karst_noise::handshake::respond_indexed(
             &roster.config.keys,
             msg,
             |hint, epoch| {
@@ -1912,10 +1914,12 @@ impl Engine {
                 // substituted in when it's n-1 (`peer_public_at_epoch`).
                 let public = Self::peer_public_at_epoch(peer, current_epoch, epoch)?;
                 matched = Some(index);
-                Some(public)
+                Some((
+                    public,
+                    u32::try_from(index).unwrap_or(u32::MAX).wrapping_add(1),
+                ))
             },
             rand,
-            index,
         );
 
         // §11: an unresolvable hint, a refused suite and a failed AEAD are all

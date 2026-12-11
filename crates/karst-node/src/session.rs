@@ -940,7 +940,7 @@ impl Session {
                         session: Arc::new(TransportSession::new(
                             &keys,
                             Role::Initiator,
-                            self.index,
+                            announced_index(datagram),
                             now_ms,
                         )),
                         deadline_ms: now_ms.saturating_add(YIELD_PROOF_MS),
@@ -989,7 +989,7 @@ impl Session {
             session: Arc::new(TransportSession::new(
                 &keys,
                 Role::Initiator,
-                self.index,
+                announced_index(datagram),
                 now_ms,
             )),
             rekey: None,
@@ -1130,11 +1130,12 @@ impl Session {
         let keys = pending.confirm();
         Ok((
             msg2,
-            TransportSession::new(&keys, Role::Responder, index, now_ms),
+            TransportSession::new(&keys, Role::Responder, announced_index(datagram), now_ms),
         ))
     }
 
-    /// This session's local index, which the peer echoes as `receiver_index`.
+    /// This session's local index: announced as `sender_index` in its
+    /// handshake messages, and echoed by the peer as `receiver_index`.
     #[must_use]
     pub fn index(&self) -> u32 {
         self.index
@@ -1168,7 +1169,7 @@ impl Session {
         let derived = Arc::new(TransportSession::new(
             keys,
             Role::Responder,
-            self.index,
+            announced_index(init),
             now_ms,
         ));
         // §12.6: a working session is not torn down on the strength of a
@@ -1476,6 +1477,22 @@ impl Session {
             _ => Vec::new(),
         }
     }
+}
+
+/// The index the peer announced in its handshake message — the
+/// `sender_index` at bytes 4..8 of a `HandshakeInit` or `HandshakeResponse`
+/// (§6.1, §6.2) — which this end writes as `receiver_index` in every
+/// transport message it seals for that peer (§8).
+///
+/// GitHub issue #674: this end used to write its **own** index there, so the
+/// field named the sender's slot for the receiver rather than the receiver's
+/// slot for the sender, and a receiver attributing a message by it (#669)
+/// matched only where both ends happened to use the same slot. Read from the
+/// message the keys came from, which the transcript authenticates.
+fn announced_index(msg: &[u8]) -> u32 {
+    msg.get(4..8)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, u32::from_le_bytes)
 }
 
 /// Whether anything has authenticated under `session` since `since_ms` —

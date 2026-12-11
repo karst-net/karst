@@ -403,6 +403,9 @@ struct Init<'a> {
     /// The 14 header bytes, bound verbatim (§13.4) — reserved bytes included,
     /// so tampering with any of them invalidates the transcript.
     prefix: &'a [u8],
+    /// The initiator's announced index, which the response echoes as its
+    /// `receiver_index` — §6.2, GitHub issue #674.
+    sender_index: u32,
     kem: KemKind,
     psk_epoch: u32,
     e_kem_pk_bytes: &'a [u8],
@@ -419,7 +422,7 @@ impl<'a> Init<'a> {
             return Err(HandshakeError::Malformed);
         }
         let _reserved = r.take(3)?;
-        let _sender_index = r.take(4)?;
+        let sender_index = r.take(4)?;
         let suite_bytes = r.take(2)?;
         let psk_epoch_bytes = r.take(4)?;
 
@@ -442,6 +445,11 @@ impl<'a> Init<'a> {
 
         Ok(Self {
             prefix,
+            sender_index: u32::from_le_bytes(
+                sender_index
+                    .try_into()
+                    .map_err(|_| HandshakeError::Malformed)?,
+            ),
             kem,
             psk_epoch: u32::from_le_bytes(
                 psk_epoch_bytes
@@ -476,8 +484,38 @@ pub fn respond<F>(
 where
     F: FnOnce(&[u8; HINT_LEN], u32) -> Option<PeerPublic>,
 {
+    respond_indexed(
+        keys,
+        msg,
+        |hint, epoch| lookup(hint, epoch).map(|peer| (peer, sender_index)),
+        rand,
+    )
+}
+
+/// [`respond`], with `lookup` also naming the index this end announces as the
+/// response's `sender_index` — GitHub issue #674.
+///
+/// The index is the responder's slot for *this* peer, which the initiator
+/// echoes as `receiver_index` in every transport message so the responder can
+/// attribute one that arrives from an address it has not recorded. A
+/// responder that resolves the peer only inside `lookup` — by `peer_id_hint`,
+/// before it knows anything else about the sender — can only name its slot
+/// there; asking for the index beforehand left it announcing a placeholder.
+///
+/// # Errors
+/// As [`respond`].
+pub fn respond_indexed<F>(
+    keys: &StaticKeys,
+    msg: &[u8],
+    lookup: F,
+    rand: &ResponderRandomness,
+) -> Result<(Vec<u8>, Unconfirmed<TransportKeys>), HandshakeError>
+where
+    F: FnOnce(&[u8; HINT_LEN], u32) -> Option<(PeerPublic, u32)>,
+{
     let Init {
         prefix,
+        sender_index: initiator_index,
         kem,
         psk_epoch,
         e_kem_pk_bytes,
@@ -508,7 +546,7 @@ where
     let mut hint = [0u8; HINT_LEN];
     hint.copy_from_slice(hint_slice);
 
-    let peer = lookup(&hint, psk_epoch).ok_or(HandshakeError::UnknownPeer)?;
+    let (peer, sender_index) = lookup(&hint, psk_epoch).ok_or(HandshakeError::UnknownPeer)?;
     // Steps 7–9 from the responder's side.
 
     let (ct_e, ss_e) = e_kem_pk.encapsulate(&rand.encap_rand_e);
@@ -525,7 +563,10 @@ where
     out_prefix.push(0x02);
     out_prefix.extend_from_slice(&[0, 0, 0]);
     out_prefix.extend_from_slice(&sender_index.to_le_bytes());
-    out_prefix.extend_from_slice(&0u32.to_le_bytes());
+    // §6.2: the initiator's own announced index, echoed. It was written as
+    // zero until #674; an initiator hashes whatever these bytes hold, so
+    // either value interoperates.
+    out_prefix.extend_from_slice(&initiator_index.to_le_bytes());
     state.mix_hash(&out_prefix);
 
     let enc_empty = state

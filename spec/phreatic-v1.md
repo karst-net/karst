@@ -228,6 +228,12 @@ DF bit.
 | 3148 | 16 | `enc_empty` — AEAD tag over empty plaintext, confirming key agreement |
 | **3164** | | **total** |
 
+`sender_index` is the responder's local index for this peer. `receiver_index`
+echoes the `HandshakeInit`'s `sender_index`. Both are bound into the
+transcript with the rest of the 12-byte header (§13.4), so an initiator
+completes whatever they hold; responders before §13.16 wrote zero in
+`receiver_index`.
+
 ### 6.3 CookieReply (`type = 0x03`) — 64 bytes
 
 | Offset | Size | Field |
@@ -344,6 +350,12 @@ packet-beta
 The variable-length AEAD ciphertext and its 16-byte tag follow the header at
 bit 128.
 
+- `receiver_index` is the index the **receiver** announced as `sender_index`
+  in its handshake message for this session — its `HandshakeInit` if it
+  initiated, its `HandshakeResponse` if it responded — never the sender's own
+  index. A receiver MAY use it to attribute a message whose source address it
+  has not recorded (the AEAD still decides); that only works if it names the
+  receiver's slot (§13.16).
 - `counter` is a 64-bit little-endian nonce counter, never reused under a key.
 - AEAD nonce is `LE32(0) ‖ LE64(counter)`.
 - The full 16-byte header (`type ‖ reserved ‖ receiver_index ‖ counter`) is
@@ -1276,6 +1288,23 @@ from the dead process can land in either slot late. None of these weakens
 `HandshakeInit` — the swap restores keys a transport message authenticated
 under, and the responder's dial completes or loses its own handshake. The
 explorer passes all 40,000 schedules with the fix.
+
+### 13.16 `receiver_index` names the receiver's slot — GitHub issue #674
+
+Both ends had written their **own** local index into `receiver_index`: the
+transport session was built with the local index rather than the one the
+peer announced. Nothing read the field until #669 began attributing
+transport data from unrecorded source addresses by it, and every test had
+two nodes holding each other in the same slot, so the two readings
+coincided. With different slots a message from a new address was tried
+under another peer's keys and dropped. §8 now states which index the field
+carries, and §6.2 the meaning of the response's two index fields; the
+response's `receiver_index`, previously always zero, echoes the initiator's.
+The change is compatible in both directions: header bytes are bound into
+the transcript and the AEAD as received, and no receiver required a
+particular value. `bins/karstd/tests/datapath.rs`'s
+`receiver_index_names_the_receivers_slot_when_the_two_ends_differ` covers
+it with the slots deliberately different.
 
 ---
 

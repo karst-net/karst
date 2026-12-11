@@ -476,6 +476,88 @@ fn transport_from_an_unrecorded_address_is_delivered_and_roams_the_endpoint() {
     assert_eq!(b.stats().rx_dropped_unknown_source, 0);
 }
 
+/// A node whose only peer is the two-peer roster's A — `config_for_two_peers`'s
+/// peer "two", its seed `0xC1` — so the two ends hold each other in
+/// **different** slots: C holds A in slot 1, A holds C in slot 2.
+fn config_for_spoke(tag: &str) -> Config {
+    let dir = Scratch::new(tag);
+    let key = dir.join("node.key");
+    write600(&key, &private_of(0xC1));
+    let kem = public_of(0xA1);
+    let toml = format!(
+        r#"
+[node]
+listen = "127.0.0.1:51823"
+interface = "karst0"
+addresses = ["10.77.0.3/24"]
+private_key_file = "node.key"
+
+[[peer]]
+name = "hub"
+kem_public_key = "{kem}"
+endpoint = "{A_ADDR}"
+allowed_ips = ["10.77.0.1/32"]
+"#
+    );
+    let path = dir.join("karstd.toml");
+    write600(&path, &toml);
+    Config::load(&path).expect("config must load")
+}
+
+/// **`receiver_index` names the receiver's slot, not the sender's** — GitHub
+/// issue #674.
+///
+/// #669 attributes transport data from an unrecorded address by its
+/// `receiver_index`. Each end used to write its *own* slot for the peer
+/// there, so attribution worked only where both ends used the same slot —
+/// every two-node test, which is why the tests above passed. Here they
+/// differ: C holds the hub in slot 1, the hub holds C in slot 2 and B in
+/// slot 1. Before the fix C's packets named slot 1 and were tried under B's
+/// keys; the hub's named slot 2, which C does not have. Every message,
+/// C's `HandshakeInit` included, arrives from an address its receiver has
+/// not recorded, so nothing but the index can attribute it.
+#[test]
+fn receiver_index_names_the_receivers_slot_when_the_two_ends_differ() {
+    let hub = Engine::new(&Arc::new(config_for_two_peers("h13")));
+    let c = Engine::new(&Arc::new(config_for_spoke("c13")));
+    let mut reasm_hub = Reassembler::new(ReasmConfig::default());
+    let mut reasm_c = Reassembler::new(ReasmConfig::default());
+    let hub_other: SocketAddr = "127.0.0.1:51840".parse().unwrap();
+    let c_first: SocketAddr = "127.0.0.1:51841".parse().unwrap();
+    let c_second: SocketAddr = "127.0.0.1:51842".parse().unwrap();
+
+    let response = deliver(&hub, &mut reasm_hub, c_first, c.connect_all(0, seed), 1);
+    assert_eq!(response.datagrams.len(), 3, "the hub answers C");
+    let keepalive = deliver(&c, &mut reasm_c, hub_other, response, 2);
+    assert!(c.established(0), "C completes its handshake");
+    deliver(&hub, &mut reasm_hub, c_first, keepalive, 3);
+    assert!(
+        hub.established(1),
+        "and the hub's session for C is confirmed"
+    );
+    assert!(
+        !hub.established(0),
+        "B, in the hub's slot 1, was never involved"
+    );
+
+    // C → hub, from an address the hub has not seen.
+    let up = packet([10, 77, 0, 3], [10, 77, 0, 1], b"spoke to hub");
+    let at_hub = deliver(&hub, &mut reasm_hub, c_second, c.outbound(&up, 4), 5);
+    assert_eq!(
+        at_hub.packets,
+        vec![up],
+        "attributed to C, not to slot 1's B"
+    );
+    assert_eq!(hub.endpoint(1), Some(c_second), "and C's endpoint roams");
+    assert_eq!(hub.stats().rx_dropped_unknown_source, 0);
+
+    // hub → C, from an address C has not seen.
+    let down = packet([10, 77, 0, 1], [10, 77, 0, 3], b"hub to spoke");
+    let at_c = deliver(&c, &mut reasm_c, hub_other, hub.outbound(&down, 6), 7);
+    assert_eq!(at_c.packets, vec![down], "C attributes the hub's packet");
+    assert_eq!(c.stats().rx_dropped_unknown_source, 0);
+}
+
 /// A `HandshakeResponse` from an address other than the one the initiator
 /// dialed completes the handshake: it names the initiator's session by its
 /// `receiver_index` — #667, the half the kind job found after an aven pod was
