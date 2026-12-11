@@ -24,9 +24,12 @@
 #      makes the test exercise karstd's per-interface netlink fallback. The
 #      previous value is restored on exit;
 #   5. runs a second karstd on this host as the client, enrolled from the same
-#      invitation, and routes the cluster's pod range to the kind node so the
-#      client can reach the aven pod directly, like a client on the cluster's
-#      LAN. Service ClusterIPs stay reachable only through the aven: kube-proxy
+#      invitation. The client gets no route to the pod range: like a client
+#      outside the cluster, it sees the aven only at the node's masqueraded
+#      address. (A direct route made the path asymmetric — requests went to
+#      the pod IP, replies came back masqueraded — and conntrack remapped the
+#      client's port, so neither side's learned endpoint matched the other's.)
+#      Service ClusterIPs stay reachable only through the aven: kube-proxy
 #      answers them inside the cluster, never on this host.
 #
 # Needs docker, kind, kubectl, cargo, go and sudo. Leaves no cluster behind
@@ -56,7 +59,6 @@ done
 server_pid=
 relay_pid=
 inherit_before=
-pod_route=
 cleanup() {
     status=$?
     if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; fi
@@ -72,7 +74,6 @@ cleanup() {
         sleep 1
     fi
     sudo cp "$work/client.log" "$artifacts/client.log" 2>/dev/null || true
-    if [[ -n "$pod_route" ]]; then sudo ip route del $pod_route 2>/dev/null || true; fi
     if [[ -n "$inherit_before" ]]; then
         sudo sysctl -q -w "net.core.devconf_inherit_init_net=$inherit_before" || true
     fi
@@ -191,9 +192,6 @@ inherit_before=$(sysctl -n net.core.devconf_inherit_init_net)
 sudo sysctl -q -w net.core.devconf_inherit_init_net=2
 
 echo "== client karstd on this host"
-node_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$cluster-control-plane")
-pod_route="$pod_cidr via $node_ip"
-sudo ip route replace $pod_route
 mkdir -p "$work/client"
 # `exec` so the recorded PID is karstd's own, not a shell's.
 sudo sh -c 'echo $$ > "$1"; exec env KARST_INVITATION="$2" KARST_STATE_DIR="$3" \
