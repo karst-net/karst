@@ -41,6 +41,9 @@ struct DaemonStatus {
     /// has completed at least once since start — `control.control_synchronized`.
     /// `true` when the field is absent, so neither reads as "stale" on a guess.
     var controlSynchronized = true
+    /// When control sync last succeeded — `control.last_synchronized_unix`
+    /// (#657); `nil` if never, or from an agent too old to report it.
+    var lastSynchronized: Date?
 }
 
 /// One exit route offered to this device.
@@ -112,6 +115,9 @@ enum StatusParser {
 
         let control = object["control"] as? [String: Any]
         status.controlSynchronized = control?["control_synchronized"] as? Bool ?? true
+        if let secs = control?["last_synchronized_unix"] as? NSNumber {
+            status.lastSynchronized = Date(timeIntervalSince1970: secs.doubleValue)
+        }
         let routing = control?["routing"] as? [String: Any]
         status.selectedExit = routing?["selected_exit"] as? String
         for case let route as [String: Any] in routing?["routes"] as? [Any] ?? [] {

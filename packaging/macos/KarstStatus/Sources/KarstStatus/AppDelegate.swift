@@ -167,43 +167,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        let (markState, establishedCount) = Self.connectivitySummary(for: status.peers)
-        let label: String
-        if status.peers.isEmpty {
-            label = "no peers configured"
-        } else if establishedCount == 0 {
-            label = "no peers"
-        } else {
-            label = "\(establishedCount) connected"
-        }
-
+        let summary = MenuBarSummary.make(status)
         let rate = throughputRate(for: status.peers)
-        statusItem.button?.image = Self.karstMarkIcon(markState, accessibilityDescription: label)
-        statusItem.button?.title = "karst: \(label)\(rate)"
+        statusItem.button?.image = Self.karstMarkIcon(summary.mark, accessibilityDescription: summary.label)
+        statusItem.button?.title = "karst: \(summary.label)\(rate)"
         statusItem.menu = menu(for: status)
-    }
-
-    /// This device's own connectivity, classified from every peer's state —
-    /// the status bar icon/title's own classification, factored out so the
-    /// menu's aggregate summary line (#207) computes the identical thing
-    /// rather than a second, driftable copy of it.
-    ///
-    /// Transport (direct vs. relay/TURN) no longer affects this
-    /// classification — the menu bar mark now only distinguishes "at least
-    /// one peer established, or none configured to begin with" from "peers
-    /// are configured but unreachable," dropping the separate relayed state
-    /// the mark used to carry (per-peer transport is still in
-    /// `PeerStatus.transport` for anything that wants it).
-    ///
-    /// No peers *configured* is not a failure — a lone device on the mesh
-    /// is a perfectly normal topology, not "disconnected," so it reads as
-    /// `.direct` too. Peers configured but none *established* is the real
-    /// problem case and keeps the `.notRunning` look.
-    private static func connectivitySummary(for peers: [PeerStatus]) -> (state: MarkState, established: Int) {
-        guard !peers.isEmpty else { return (.direct, 0) }
-        let established = peers.filter { $0.state.hasPrefix("established") }
-        guard !established.isEmpty else { return (.notRunning, 0) }
-        return (.direct, established.count)
     }
 
     /// Template images so AppKit re-tints them for light/dark menu bars and
@@ -214,29 +182,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let image = NSImage(systemSymbolName: name, accessibilityDescription: accessibilityDescription)
         image?.isTemplate = true
         return image
-    }
-
-    /// The three menu-bar states. Each names a bundled
-    /// `Contents/Resources/menu-<state>.png` (`scripts/build-macos-pkg.sh`
-    /// stages them — not a SwiftPM `resources:` entry, since
-    /// `Bundle.module`'s lookup differs depending on whether this is
-    /// running from inside an .app bundle or a bare `swift build` binary,
-    /// and this way sidesteps that entirely). A code-drawn version of these
-    /// (composited SF Symbols, then hand-built vector shapes) was tried and
-    /// rejected on real hardware — neither read cleanly at menu bar size —
-    /// so this is deliberately dumb: three flat image files, each a
-    /// hand-designed asset rather than something this code generates.
-    ///
-    /// `.notRunning` doubles as "the tunnel is up but no peer is
-    /// established" (`connectivitySummary`'s fallback) as well as its
-    /// literal name — the dedicated no-peers mark was dropped, and from a
-    /// glance at the menu bar, "connected to nothing" and "not running"
-    /// look the same; the text next to it (`render`'s `label`) still tells
-    /// them apart.
-    private enum MarkState: String {
-        case loading = "menu-loading"
-        case notRunning = "menu-not-running"
-        case direct = "menu-direct"
     }
 
     /// The height every menu-bar icon renders at, in points. Deliberately
@@ -324,7 +269,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(withTitle: "Interface: \(status.interface) (MTU \(status.mtu))", action: nil, keyEquivalent: "")
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(peerSummaryItem(for: status.peers))
+        let summary = MenuBarSummary.make(status)
+        menu.addItem(peerSummaryItem(summary))
+        addSyncWarning(to: menu, summary: summary)
         addExitNodeItem(to: menu, status: status)
         menu.addItem(NSMenuItem.separator())
         addIdentityAndEnrollItems(to: menu)
@@ -340,31 +287,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// every peer's name and connection state to anyone at this Mac, not
     /// just an administrator. `web/console`'s machines view is the real
     /// per-device listing; this line answers only "is *this* device okay."
-    private func peerSummaryItem(for peers: [PeerStatus]) -> NSMenuItem {
-        guard !peers.isEmpty else {
-            return NSMenuItem(title: "No peers configured", action: nil, keyEquivalent: "")
-        }
-        let (markState, establishedCount) = Self.connectivitySummary(for: peers)
-        let title: String
-        switch markState {
-        case .notRunning:
-            title = peers.count == 1 ? "1 peer configured, not connected" : "\(peers.count) peers configured, none connected"
-        case .direct:
-            title = establishedCount == peers.count
-                ? "\(establishedCount) peers connected"
-                : "\(establishedCount) of \(peers.count) peers connected"
-        default:
-            // Unreachable: connectivitySummary only ever returns .notRunning
-            // or .direct — .loading exists only for the status bar icon
-            // before a status has ever been fetched.
-            title = "\(peers.count) peers configured"
-        }
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+    private func peerSummaryItem(_ summary: MenuBarSummary) -> NSMenuItem {
+        let item = NSMenuItem(title: summary.peerLine, action: nil, keyEquivalent: "")
         item.image = Self.symbolImage(
-            markState == .direct ? "circle.fill" : "circle",
-            accessibilityDescription: title
+            summary.connected ? "circle.fill" : "circle",
+            accessibilityDescription: summary.peerLine
         )
         return item
+    }
+
+    /// Lost control sync (#657): what it means, and a way out. Shown whenever
+    /// sync is lost, peers working or not, because while they still work is
+    /// exactly when it is worth acting on — after the next key rotation they
+    /// will not.
+    private func addSyncWarning(to menu: NSMenu, summary: MenuBarSummary) {
+        guard let lines = summary.syncLines else { return }
+        for (index, line) in lines.enumerated() {
+            let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+            if index == 0 {
+                item.image = Self.symbolImage("exclamationmark.triangle", accessibilityDescription: line)
+            }
+            menu.addItem(item)
+        }
+        let reconnect = NSMenuItem(title: "Reconnect", action: #selector(runReconnect), keyEquivalent: "")
+        reconnect.target = self
+        menu.addItem(reconnect)
+    }
+
+    /// Stop and start the tunnel, which starts a fresh control session. Safe
+    /// even when the engine's sync loop is wedged, since #637 bounds how long
+    /// stopping it can take.
+    @objc private func runReconnect() {
+        client.restartTunnel { [weak self] error in
+            guard let self else { return }
+            if let error {
+                self.showAlert(title: "Could Not Reconnect", message: error.localizedDescription)
+            }
+            self.refresh()
+        }
     }
 
     /// The Exit node submenu (ADR-0036 §3) — see `ExitNodeMenu`. Changing

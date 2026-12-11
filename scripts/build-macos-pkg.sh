@@ -292,11 +292,14 @@ rm -rf "$iconset"
 # plain bundled resource, not a SwiftPM `resources:` entry: `Bundle.module`'s
 # lookup differs depending on whether this is running from inside an .app
 # bundle or a bare `swift build` binary, and this sidesteps that entirely.
-# Hand-designed assets, not something this script or AppDelegate.swift
-# generates: a composited/vector-drawn menu bar icon was tried and
-# rejected on real hardware for reading poorly at menu bar size.
+# Flat assets, not something this script or AppDelegate.swift generates at
+# runtime: a composited/vector-drawn menu bar icon was tried and rejected on
+# real hardware for reading poorly at menu bar size. The first three are
+# hand-drawn; the other four are derived from them, once, by
+# scripts/macos-menu-marks.swift (#657). Keep this list in step with
+# `MarkState.all` (MenuBarState.swift).
 echo "==> staging menu bar state icons"
-for state in loading not-running direct; do
+for state in loading not-running no-peers unreachable direct out-of-sync out-of-sync-unreachable; do
   cp "$root/packaging/macos/KarstStatus/Resources/menu-$state.png" \
     "$app/Contents/Resources/menu-$state.png"
 done

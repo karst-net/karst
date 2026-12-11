@@ -24,6 +24,9 @@ on:
       - 'packaging/macos/tests/software-menu/**'
       - 'packaging/macos/tests/identity-menu/**'
       - 'packaging/macos/tests/exit-node-menu/**'
+      - 'packaging/macos/tests/menu-bar-state/**'
+      - 'scripts/build-macos-pkg.sh'
+      - 'scripts/macos-menu-marks.swift'
       - '.github/workflows/macos-status-swift-build.yml'
       - 'scripts/*macos*version.sh'
       - 'scripts/release-version.sh'
@@ -64,6 +67,17 @@ jobs:
           for target in KarstStatus KarstAppStore; do
             swiftc "packaging/macos/$target/Sources/$target/StatusParser.swift" "packaging/macos/$target/Sources/$target/ExitNodeMenu.swift" packaging/macos/tests/exit-node-menu/main.swift -o "$RUNNER_TEMP/exit-node-menu"
             "$RUNNER_TEMP/exit-node-menu"
+          done
+      # #657 — KarstStatus only: KarstAppStore has no custom menu-bar marks.
+      - name: Verify the menu bar distinguishes not running, no peers, unreachable, connected, and lost sync
+        run: |
+          swiftc packaging/macos/KarstStatus/Sources/KarstStatus/StatusParser.swift packaging/macos/KarstStatus/Sources/KarstStatus/MenuBarState.swift packaging/macos/tests/menu-bar-state/main.swift -o "$RUNNER_TEMP/menu-bar-state"
+          "$RUNNER_TEMP/menu-bar-state"
+      - name: Every menu-bar state has a bundled mark and is staged into the app
+        run: |
+          for state in $(sed -n 's/.*case [a-zA-Z]* = "menu-\([a-z-]*\)".*/\1/p' packaging/macos/KarstStatus/Sources/KarstStatus/MenuBarState.swift); do
+            test -f "packaging/macos/KarstStatus/Resources/menu-$state.png" || { echo "missing menu-$state.png"; exit 1; }
+            grep -Eq "for state in .*(^| )$state( |;)" scripts/build-macos-pkg.sh || { echo "build-macos-pkg.sh does not stage menu-$state.png"; exit 1; }
           done
       - run: swift build --product KarstStatus
         working-directory: packaging/macos/KarstStatus

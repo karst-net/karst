@@ -17,7 +17,7 @@ import os.log
 ///   `NetworkExtensionEnrollment.currentOwnership` in the Developer-ID
 ///   build) — ADR-0040 item 4 is explicit that the App Store build does not
 ///   need managed-device/MDM coexistence at all.
-/// - No custom menu-bar icon assets (`KarstStatus`'s five `menu-*.png`
+/// - No custom menu-bar icon assets (`KarstStatus`'s `menu-*.png`
 ///   states) — a plain text status item is enough to prove enroll/status
 ///   works; the polished menu-bar presentation is feature-parity work for a
 ///   later pass, not foundational.

@@ -104,6 +104,34 @@ struct NetworkExtensionStatusClient {
         }
     }
 
+    /// Stop the tunnel and start it again (#657's "Reconnect"), calling
+    /// `completion` once on the main queue. The wait between the two is
+    /// `NetworkExtensionEnrollment.restart`'s.
+    func restartTunnel(completion: @escaping (Error?) -> Void) {
+        NETunnelProviderManager.loadAllFromPreferences { [providerBundleIdentifier] managers, error in
+            DispatchQueue.main.async {
+                if let error {
+                    completion(error)
+                    return
+                }
+                guard
+                    let manager = managers?.first(where: {
+                        ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
+                            == providerBundleIdentifier
+                    })
+                else {
+                    completion(NetworkExtensionStatusError.noManagerConfigured)
+                    return
+                }
+                guard let session = manager.connection as? NETunnelProviderSession else {
+                    completion(NetworkExtensionStatusError.sessionUnavailable)
+                    return
+                }
+                NetworkExtensionEnrollment.restart(session, completion: completion)
+            }
+        }
+    }
+
     /// Common plumbing every verb over this channel needs: find the saved
     /// manager, get its session, send the (already-JSON) payload, decode
     /// the reply as UTF-8 text. What differs per verb is only the request
