@@ -9,10 +9,10 @@ import (
 	"encoding/base64"
 	"testing"
 
+	pb "google.golang.org/protobuf/proto"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
-	pb "google.golang.org/protobuf/proto"
 
 	"github.com/netbirdio/netbird/management/internals/karst/estavellereg"
 	"github.com/netbirdio/netbird/shared/management/proto"
@@ -68,8 +68,14 @@ func TestEstavelleReportHandlerRecordsAgainstEveryAccountSharingTheID(t *testing
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if _, err := h.Handle(context.Background(), nodeID, nil, payload); err != nil {
+	reply, err := h.Handle(context.Background(), nodeID, nil, payload)
+	if err != nil {
 		t.Fatalf("handle: %v", err)
+	}
+	// A nil reply is a one-way message the session never answers, leaving
+	// the estavelle's request waiting until it times out.
+	if len(reply) == 0 {
+		t.Fatal("a report must be acknowledged, or the estavelle's request times out")
 	}
 
 	for _, acct := range []string{"acct-a", "acct-b"} {

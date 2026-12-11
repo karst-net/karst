@@ -22,6 +22,13 @@ import (
 // node store, to get here at all.
 const KindEstavelleReport byte = 7
 
+// estavelleReportAck is the one-byte reply every report gets. The session
+// loop treats a nil reply as a one-way message and sends nothing, but the
+// estavelle's client (karst-control-client's Connection.request) waits for a
+// response, so a silent server made every report time out on the estavelle
+// even though it was recorded. The body is not interpreted by the client.
+var estavelleReportAck = []byte{KindEstavelleReport}
+
 // estavelleTelemetryStore is the narrow slice of estavellereg.Store this
 // handler needs -- mirrors estavelletelemetry.store (the ADR-0021 HTTP
 // handler's own narrow interface) exactly, since this replaces its
@@ -75,7 +82,7 @@ func (h *EstavelleReportHandler) Handle(ctx context.Context, nodeID, _, payload 
 		// happen outside a race with the entry being deleted mid-report --
 		// treated as advisory-telemetry best-effort, like every other
 		// report on this channel, not a reason to tear down the stream.
-		return nil, nil
+		return estavelleReportAck, nil
 	}
 
 	t := estavellereg.Telemetry{
@@ -109,5 +116,5 @@ func (h *EstavelleReportHandler) Handle(ctx context.Context, nodeID, _, payload 
 			continue
 		}
 	}
-	return nil, nil
+	return estavelleReportAck, nil
 }
