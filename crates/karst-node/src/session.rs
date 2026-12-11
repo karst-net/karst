@@ -12,6 +12,7 @@
 //! code runs against a real socket and against a virtual network with injected
 //! loss and reordering, and a failing seed replays exactly.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use karst_crypto::hash;
@@ -54,6 +55,30 @@ pub const HANDSHAKE_GIVE_UP_MS: u64 = 90_000;
 /// tripping the fallback, while staying far inside the seconds a stranded
 /// pair would otherwise sit at `established` decrypting nothing.
 pub const YIELD_PROOF_MS: u64 = 2_000;
+
+/// How many answered `HandshakeInit`s a session remembers, so that a
+/// retransmission of any of them gets the answer already given — #666.
+///
+/// One was not enough. Across a peer restart two processes hold the same
+/// static key, and both may be retransmitting their own `HandshakeInit`:
+/// the old one's are still on the wire when the new one starts. Their
+/// retransmissions interleave, and with a single slot each one evicts the
+/// other, so every arrival looks new and is answered afresh — deriving new
+/// keys each time, the very thing [`Session::answered`] exists to prevent.
+const ANSWERED_KEPT: usize = 4;
+
+/// How many times an initiator repeats its post-handshake keepalive, one
+/// `YIELD_PROOF_MS` apart, while nothing has authenticated under its new
+/// keys — #666.
+///
+/// The peer answered as responder and, per §12.6, keeps sealing under its old
+/// session until a transport message proves the new keys. If the one
+/// keepalive is lost and this node has no traffic of its own, that proof
+/// never comes: the peer goes on sealing under keys this node may no longer
+/// hold — after a restart, keys only its previous incarnation held — and
+/// nothing changes until the next rekey. Bounded, so an idle tunnel pays at
+/// most this many extra datagrams per handshake.
+const KEEPALIVE_REPEATS: u8 = 3;
 
 /// What the caller should do. The session never acts on the world itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,6 +193,16 @@ enum State {
         /// — silently breaks a live tunnel, which is the denial of service
         /// §12.5 warns the unauthenticated handshake invites.
         pending: Option<Arc<TransportSession>>,
+        /// The claim `pending` displaced, still awaiting the same proof — #666.
+        ///
+        /// A newer `HandshakeInit` is not evidence that an older one was
+        /// abandoned. After a peer restart the older may be the live
+        /// process's and the newer a retransmission from the process that
+        /// died, still on the wire; overwriting would then discard the only
+        /// keys the live peer holds, and nothing it sends would ever open.
+        /// Two slots, not an unbounded list: each is one answered handshake,
+        /// and whichever authenticates first is promoted.
+        pending_older: Option<Arc<TransportSession>>,
         /// The session a **rekey** replaced, kept for decryption only.
         ///
         /// The two ends switch at different moments: the initiator seals with
@@ -178,6 +213,15 @@ enum State {
         /// discards exactly that traffic — invisibly, since an AEAD failure is
         /// a drop.
         previous: Option<Arc<TransportSession>>,
+        /// Whether **we** initiated the handshake `previous` came from — what
+        /// `initiated` becomes again if [`Session::poll`] restores it.
+        previous_initiated: bool,
+        /// When `session` became the live session, for #666's check that
+        /// keys nothing has proven do not outlast keys the peer is using.
+        installed_ms: u64,
+        /// Keepalives repeated since `installed_ms` — see
+        /// [`KEEPALIVE_REPEATS`].
+        repeats: u8,
         /// This node's own completed handshake, set aside after losing a
         /// simultaneous-open tie-break — see [`Yielded`]. Dropped once the
         /// live session authenticates anything; adopted at `deadline_ms` if it
@@ -195,6 +239,7 @@ enum State {
 pub struct Inbound {
     current: Arc<TransportSession>,
     pending: Option<Arc<TransportSession>>,
+    pending_older: Option<Arc<TransportSession>>,
     previous: Option<Arc<TransportSession>>,
 }
 
@@ -247,7 +292,7 @@ impl Inbound {
                 return Ok(Opened::Previous(payload));
             }
         }
-        if let Some(pending) = &self.pending {
+        for pending in [&self.pending, &self.pending_older].into_iter().flatten() {
             if let Ok(payload) = pending.open(datagram, now_ms) {
                 return Ok(Opened::Pending(payload));
             }
@@ -306,7 +351,10 @@ pub struct Session {
     ///
     /// Replaying the response instead is also the cheaper answer — a repeated
     /// `HandshakeInit` costs no ML-KEM decapsulation at all.
-    answered: Option<(Vec<u8>, Vec<u8>)>,
+    ///
+    /// The last [`ANSWERED_KEPT`] of them, newest first, rather than only the
+    /// last one — see that constant.
+    answered: VecDeque<(Vec<u8>, Vec<u8>)>,
 }
 
 impl core::fmt::Debug for Session {
@@ -317,11 +365,28 @@ impl core::fmt::Debug for Session {
             State::Established { rekey: None, .. } => "Established",
             State::Established { rekey: Some(_), .. } => "Established+rekeying",
         };
-        f.debug_struct("Session")
-            .field("state", &s)
+        let mut d = f.debug_struct("Session");
+        d.field("state", &s)
             .field("index", &self.index)
-            .field("attempt", &self.attempt)
-            .finish_non_exhaustive()
+            .field("attempt", &self.attempt);
+        // Which slots are occupied, never what is in them: enough to follow a
+        // handshake schedule (tests/explore.rs) without any key material.
+        if let State::Established {
+            session,
+            initiated,
+            pending,
+            previous,
+            yielded,
+            ..
+        } = &self.state
+        {
+            d.field("initiated", initiated)
+                .field("proven", &session.has_received())
+                .field("pending", &pending.is_some())
+                .field("previous", &previous.is_some())
+                .field("yielded", &yielded.is_some());
+        }
+        d.finish_non_exhaustive()
     }
 }
 
@@ -349,7 +414,7 @@ impl Session {
             out_mac_key,
             in_mac_key,
             reassembly_id: 0,
-            answered: None,
+            answered: VecDeque::with_capacity(ANSWERED_KEPT),
         }
     }
 
@@ -541,89 +606,240 @@ impl Session {
                 Vec::new()
             }
 
-            State::Established {
-                session,
-                rekey,
-                initiated,
-                pending,
-                previous,
-                yielded,
-            } => {
-                // Expiry outranks everything: past `REJECT_AFTER_TIME` the keys
-                // must not be used, rekey in flight or not.
-                if session.expired(now_ms) {
-                    self.state = State::Idle;
-                    return vec![Action::Closed(CloseReason::Expired)];
+            State::Established { .. } => {
+                if let Some(actions) = self.settle_keys(now_ms) {
+                    return actions;
                 }
-                // Let go of keys that can no longer be used. **This is hygiene
-                // rather than the refusal itself** — `TransportSession::open`
-                // rejects an expired session whoever holds it, which is why
-                // removing these two lines fails no test — but key material
-                // that cannot serve any purpose should not sit in memory
-                // waiting to be zeroized by a state change that may not come
-                // for minutes.
-                if pending.as_ref().is_some_and(|p| p.expired(now_ms)) {
-                    *pending = None;
-                }
-                if previous.as_ref().is_some_and(|p| p.expired(now_ms)) {
-                    *previous = None;
-                }
+                self.poll_dial(now_ms, seed)
+            }
+        }
+    }
 
-                // #516: a tie-break loser's kept session either proved itself
-                // — the peer authenticated something under it — or the peer
-                // never completed the handshake it came from. In the second
-                // case switch to this node's own completed handshake, which
-                // the peer provably holds (its response authenticated), and
-                // say so at once with a keepalive rather than waiting for
-                // traffic. The kept session stays readable as `previous`.
-                if let Some(deadline_ms) = yielded.as_ref().map(|y| y.deadline_ms) {
-                    if session.has_received() {
-                        *yielded = None;
-                    } else if now_ms >= deadline_ms {
-                        if let Some(own) = yielded.take() {
-                            *previous = Some(core::mem::replace(session, own.session));
-                            *initiated = true;
-                        }
-                        return self.keepalive(now_ms);
-                    }
-                }
+    /// `poll`'s bookkeeping for an established session: expiry, keys that can
+    /// no longer be used, and which key set should be live — #516's yielded
+    /// fallback and #666's swap-back and keepalive repeats. `Some` when it
+    /// has decided this poll's actions.
+    fn settle_keys(&mut self, now_ms: u64) -> Option<Vec<Action>> {
+        let State::Established {
+            session,
+            rekey,
+            initiated,
+            pending,
+            pending_older,
+            previous,
+            previous_initiated,
+            installed_ms,
+            repeats,
+            yielded,
+        } = &mut self.state
+        else {
+            return None;
+        };
+        // Expiry outranks everything: past `REJECT_AFTER_TIME` the keys
+        // must not be used, rekey in flight or not.
+        if session.expired(now_ms) {
+            self.state = State::Idle;
+            return Some(vec![Action::Closed(CloseReason::Expired)]);
+        }
+        // Let go of keys that can no longer be used. **This is hygiene
+        // rather than the refusal itself** — `TransportSession::open`
+        // rejects an expired session whoever holds it, which is why
+        // removing these two lines fails no test — but key material
+        // that cannot serve any purpose should not sit in memory
+        // waiting to be zeroized by a state change that may not come
+        // for minutes.
+        if pending.as_ref().is_some_and(|p| p.expired(now_ms)) {
+            *pending = None;
+        }
+        if pending_older.as_ref().is_some_and(|p| p.expired(now_ms)) {
+            *pending_older = None;
+        }
+        if previous.as_ref().is_some_and(|p| p.expired(now_ms)) {
+            *previous = None;
+        }
 
-                match rekey {
-                    // A rekey is running. Retransmit it, and abandon it if the
-                    // window passes — but keep the live session, which is still
-                    // valid until `REJECT_AFTER_TIME`. Dropping to Idle here
-                    // would tear down a working tunnel because a *replacement*
-                    // failed, which is strictly worse than not rekeying.
-                    Some(hs) => {
-                        if hs.abandoned(now_ms) {
-                            *rekey = None;
-                            return Vec::new();
-                        }
-                        if hs.retry_due(now_ms) {
-                            let msg = hs.msg1.clone();
-                            return self.emit(MessageType::HandshakeInit, &msg, seed);
-                        }
-                        Vec::new()
-                    }
-                    // §2.4: rekey by running a fresh handshake alongside the
-                    // session it will replace, so traffic never stalls.
-                    //
-                    // **Only if we initiated this session.** See `initiated`.
-                    None if *initiated && session.needs_rekey(now_ms) => {
-                        let Some(hs) = self.new_handshake(now_ms, seed) else {
-                            // The session is still good; a failed *rekey* is not
-                            // a reason to close it.
-                            return Vec::new();
-                        };
-                        let msg1 = hs.msg1.clone();
-                        if let State::Established { rekey, .. } = &mut self.state {
-                            *rekey = Some(Box::new(hs));
-                        }
-                        self.emit(MessageType::HandshakeInit, &msg1, seed)
-                    }
-                    None => Vec::new(),
+        // #516: a tie-break loser's kept session either proved itself
+        // — the peer authenticated something under it — or the peer
+        // never completed the handshake it came from. In the second
+        // case switch to this node's own completed handshake, which
+        // the peer provably holds (its response authenticated), and
+        // say so at once with a keepalive rather than waiting for
+        // traffic. The kept session stays readable as `previous`.
+        if let Some(deadline_ms) = yielded.as_ref().map(|y| y.deadline_ms) {
+            if session.has_received() {
+                *yielded = None;
+            } else if now_ms >= deadline_ms {
+                if let Some(own) = yielded.take() {
+                    *previous = Some(core::mem::replace(session, own.session));
+                    *previous_initiated = core::mem::replace(initiated, true);
+                    *installed_ms = now_ms;
+                    *repeats = 0;
+                }
+                return Some(self.keepalive(now_ms));
+            }
+        }
+
+        // #666: **keys nothing has proven yield to keys the peer is
+        // still using.** Every swap above and in `handle_response`
+        // installs a session on the strength of a `HandshakeResponse`
+        // — and a response proves only that *some* process holding
+        // the peer's static key answered. After a restart that can be
+        // the peer's previous incarnation: its answer to a
+        // retransmitted `HandshakeInit`, still on the wire when it
+        // died. This node would then seal for keys no live process
+        // holds, while the restarted peer's own handshake — which
+        // this node answered, and the peer completed — sits in
+        // `previous`, where traffic under it opens but changes
+        // nothing. Both ends report `established`; one direction
+        // never decrypts.
+        //
+        // The evidence is in the slots: the live session has heard
+        // nothing for `YIELD_PROOF_MS` since it was installed, while
+        // the peer has authenticated something under `previous` in
+        // that time. So the peer is sealing under `previous`, and
+        // has had a round trip and more to move to the live keys if
+        // it held them. Restore `previous`. An ordinary rekey never
+        // gets here — the peer moves to the new keys on the
+        // initiator's keepalive, one round trip in — and if that
+        // keepalive was lost, the peer is still on the old keys, so
+        // restoring them is right there too; the initiator rekeys
+        // again because the old session is already due.
+        //
+        // Judged by recency, not by "ever": the live keys are
+        // silent if nothing has arrived under them for
+        // `YIELD_PROOF_MS` since they were installed or last heard,
+        // and the peer uses `previous` if something arrived under it
+        // after both. A datagram the peer's previous incarnation left
+        // on the wire can land in either slot late; recency keeps one
+        // from pinning the choice, because the live peer's traffic
+        // keeps arriving and the stale process's does not.
+        let live_since = session
+            .last_received_ms()
+            .map_or(*installed_ms, |at| at.max(*installed_ms));
+        let peer_uses_previous = previous
+            .as_ref()
+            .is_some_and(|p| p.last_received_ms().is_some_and(|at| at > live_since));
+        if peer_uses_previous && now_ms.saturating_sub(live_since) >= YIELD_PROOF_MS {
+            if let Some(restored) = previous.take() {
+                *previous = Some(core::mem::replace(session, restored));
+                core::mem::swap(initiated, previous_initiated);
+                *installed_ms = now_ms;
+                *repeats = 0;
+                *yielded = None;
+                // Only the initiator rekeys, and `rekey` beside
+                // `initiated: false` is the simultaneous-open
+                // signature `handle_response` acts on.
+                if !*initiated {
+                    *rekey = None;
                 }
             }
+            return Some(Vec::new());
+        }
+
+        // See `KEEPALIVE_REPEATS`. Only in the seconds after the
+        // handshake, which is when a keepalive can be lost before the
+        // peer switches: a flow that simply never answers (one-way
+        // UDP, say) leaves the keys unproven for good, and must not
+        // collect late repeats — or have one stand in for the rekey
+        // `poll` owes it below.
+        let since_install = now_ms.saturating_sub(*installed_ms);
+        if *initiated
+            && !heard_since(session, *installed_ms)
+            && *repeats < KEEPALIVE_REPEATS
+            && since_install >= YIELD_PROOF_MS.saturating_mul(u64::from(*repeats) + 1)
+            && since_install < YIELD_PROOF_MS.saturating_mul(u64::from(KEEPALIVE_REPEATS) + 1)
+        {
+            *repeats += 1;
+            return Some(self.keepalive(now_ms));
+        }
+        None
+    }
+
+    /// `poll`'s dialing for an established session: the rekey in flight, a
+    /// rekey that is due, and #666's dial by an unproven responder.
+    fn poll_dial(&mut self, now_ms: u64, seed: [u8; 32]) -> Vec<Action> {
+        let State::Established {
+            session,
+            rekey,
+            initiated,
+            installed_ms,
+            yielded,
+            ..
+        } = &mut self.state
+        else {
+            return Vec::new();
+        };
+        match rekey {
+            // A rekey is running. Retransmit it, and abandon it if the
+            // window passes — but keep the live session, which is still
+            // valid until `REJECT_AFTER_TIME`. Dropping to Idle here
+            // would tear down a working tunnel because a *replacement*
+            // failed, which is strictly worse than not rekeying.
+            Some(hs) => {
+                if hs.abandoned(now_ms) {
+                    *rekey = None;
+                    return Vec::new();
+                }
+                if hs.retry_due(now_ms) {
+                    let msg = hs.msg1.clone();
+                    return self.emit(MessageType::HandshakeInit, &msg, seed);
+                }
+                Vec::new()
+            }
+            // #666: **a responder whose keys never proved itself
+            // dials.** From `Idle`, `adopt_responder` installs the
+            // keys of whatever `HandshakeInit` arrives first as the
+            // live session — and after a restart that can be a stale
+            // retransmission, sent before this process existed by a
+            // peer that has since completed that handshake with this
+            // node's previous incarnation. The peer holds nothing
+            // that matches, and a genuine initiator sends a keepalive
+            // the moment it completes and repeats it
+            // (`KEEPALIVE_REPEATS`), so silence through all of those
+            // means it never completed *this* one — the last resort,
+            // so it waits out the repeats rather than racing them.
+            // Without this, neither end acts: the
+            // responder never rekeys, and `connect` is a no-op on an
+            // established session — both report `established` until
+            // the peer's own rekey, up to `REKEY_AFTER_MS` later.
+            //
+            // The handshake goes in `rekey` beside `initiated:
+            // false`, the simultaneous-open shape `handle_response`
+            // already resolves: winning installs it; losing keeps the
+            // live session with this one `yielded`, and the fallback
+            // above takes it if the live keys still prove nothing.
+            None if !*initiated
+                && yielded.is_none()
+                && !heard_since(session, *installed_ms)
+                && now_ms.saturating_sub(*installed_ms)
+                    >= YIELD_PROOF_MS.saturating_mul(u64::from(KEEPALIVE_REPEATS) + 1) =>
+            {
+                let Some(hs) = self.new_handshake(now_ms, seed) else {
+                    return Vec::new();
+                };
+                let msg1 = hs.msg1.clone();
+                if let State::Established { rekey, .. } = &mut self.state {
+                    *rekey = Some(Box::new(hs));
+                }
+                self.emit(MessageType::HandshakeInit, &msg1, seed)
+            }
+            // §2.4: rekey by running a fresh handshake alongside the
+            // session it will replace, so traffic never stalls.
+            //
+            // **Only if we initiated this session.** See `initiated`.
+            None if *initiated && session.needs_rekey(now_ms) => {
+                let Some(hs) = self.new_handshake(now_ms, seed) else {
+                    // The session is still good; a failed *rekey* is not
+                    // a reason to close it.
+                    return Vec::new();
+                };
+                let msg1 = hs.msg1.clone();
+                if let State::Established { rekey, .. } = &mut self.state {
+                    *rekey = Some(Box::new(hs));
+                }
+                self.emit(MessageType::HandshakeInit, &msg1, seed)
+            }
+            None => Vec::new(),
         }
     }
 
@@ -754,11 +970,20 @@ impl Session {
         // answer, and each then discards the answer it owes the other. The
         // symptom is the one `initiated` documents — both ends reporting
         // `established` while nothing decrypts.
-        let (replaced, waiting) = match &self.state {
+        let (replaced, replaced_initiated, waiting, waiting_older) = match &self.state {
             State::Established {
-                session, pending, ..
-            } => (Some(Arc::clone(session)), pending.clone()),
-            _ => (None, None),
+                session,
+                pending,
+                pending_older,
+                initiated,
+                ..
+            } => (
+                Some(Arc::clone(session)),
+                *initiated,
+                pending.clone(),
+                pending_older.clone(),
+            ),
+            _ => (None, false, None, None),
         };
         self.state = State::Established {
             session: Arc::new(TransportSession::new(
@@ -770,7 +995,11 @@ impl Session {
             rekey: None,
             initiated: true,
             pending: waiting,
+            pending_older: waiting_older,
             previous: replaced,
+            previous_initiated: replaced_initiated,
+            installed_ms: now_ms,
+            repeats: 0,
             yielded: None,
         };
         let mut actions = vec![Action::Established];
@@ -931,7 +1160,10 @@ impl Session {
 
         seed: [u8; 32],
     ) -> Vec<Action> {
-        self.answered = Some((init.to_vec(), msg2.to_vec()));
+        if self.answered.len() == ANSWERED_KEPT {
+            self.answered.pop_back();
+        }
+        self.answered.push_front((init.to_vec(), msg2.to_vec()));
         let mut actions = self.emit(MessageType::HandshakeResponse, msg2, seed);
         let derived = Arc::new(TransportSession::new(
             keys,
@@ -945,8 +1177,15 @@ impl Session {
         // [`Session::promote`] — and the session in use carries traffic
         // meanwhile. Nothing is announced as established, because from this
         // node's side nothing has changed yet.
-        if let State::Established { pending, .. } = &mut self.state {
-            *pending = Some(derived);
+        if let State::Established {
+            pending,
+            pending_older,
+            ..
+        } = &mut self.state
+        {
+            if let Some(displaced) = pending.replace(derived) {
+                *pending_older = Some(displaced);
+            }
             return actions;
         }
         // Nothing is carrying traffic yet, so these keys become the session —
@@ -973,7 +1212,11 @@ impl Session {
             rekey: outstanding,
             initiated: false,
             pending: None,
+            pending_older: None,
             previous: None,
+            previous_initiated: false,
+            installed_ms: now_ms,
+            repeats: 0,
             yielded: None,
         };
         actions.push(Action::Established);
@@ -987,11 +1230,13 @@ impl Session {
             State::Established {
                 session,
                 pending,
+                pending_older,
                 previous,
                 ..
             } => Some(Inbound {
                 current: Arc::clone(session),
                 pending: pending.clone(),
+                pending_older: pending_older.clone(),
                 previous: previous.clone(),
             }),
             _ => None,
@@ -1016,7 +1261,14 @@ impl Session {
     /// refusing outright instead would drop a set that *was* proven and leave
     /// this node sealing for a peer that has moved on.
     pub fn promote(&mut self, proven: &Inbound) {
-        let Some(proven) = proven.pending.as_ref() else {
+        // Of the claims the message was tried against, the one it opened is
+        // the one that has now received something. A claim that opened
+        // nothing has received nothing: no message reaches it any other way.
+        let Some(proven) = [&proven.pending, &proven.pending_older]
+            .into_iter()
+            .flatten()
+            .find(|p| p.has_received())
+        else {
             return;
         };
         let State::Established {
@@ -1024,7 +1276,11 @@ impl Session {
             rekey,
             initiated,
             pending,
+            pending_older,
             previous,
+            previous_initiated,
+            installed_ms,
+            repeats,
             yielded,
         } = &mut self.state
         else {
@@ -1036,9 +1292,19 @@ impl Session {
         // A newer handshake may be waiting behind this one. It stays waiting:
         // it has proven nothing yet, and it may still.
         if pending.as_ref().is_some_and(|p| Arc::ptr_eq(p, proven)) {
-            *pending = None;
+            *pending = pending_older.take();
+        } else if pending_older
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(p, proven))
+        {
+            *pending_older = None;
         }
         *previous = Some(core::mem::replace(session, Arc::clone(proven)));
+        *previous_initiated = *initiated;
+        // Proven on arrival, so #666's check in `poll` never weighs it; the
+        // time only has to be no earlier than anything `previous` received.
+        *installed_ms = proven.last_received_ms().unwrap_or(*installed_ms);
+        *repeats = 0;
         // Newer proof than anything set aside: the peer is using these keys.
         *yielded = None;
         // The peer handshaked from its side, so this node is the responder for
@@ -1055,11 +1321,11 @@ impl Session {
     /// for what answering a retransmission afresh costs. `None` means the
     /// `HandshakeInit` is new and must be handled normally.
     pub fn repeat_response(&mut self, init: &[u8], seed: [u8; 32]) -> Option<Vec<Action>> {
-        let (answered, response) = self.answered.as_ref()?;
-        if answered != init {
-            return None;
-        }
-        let response = response.clone();
+        let response = self
+            .answered
+            .iter()
+            .find(|(answered, _)| answered.as_slice() == init)
+            .map(|(_, response)| response.clone())?;
         Some(self.emit(MessageType::HandshakeResponse, &response, seed))
     }
 
@@ -1210,6 +1476,18 @@ impl Session {
             _ => Vec::new(),
         }
     }
+}
+
+/// Whether anything has authenticated under `session` since `since_ms` —
+/// #666's notion of "proven" for keys installed at `since_ms`.
+///
+/// Not [`TransportSession::has_received`]: a session restored from
+/// `previous` may have received long ago, from a process that has since
+/// died, and a datagram that process left on the wire can arrive after its
+/// restart. Evidence from before the keys were installed says nothing about
+/// whether the peer uses them now.
+fn heard_since(session: &TransportSession, since_ms: u64) -> bool {
+    session.last_received_ms().is_some_and(|at| at >= since_ms)
 }
 
 /// Derive per-attempt ephemeral seeds from one caller-supplied seed.

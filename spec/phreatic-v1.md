@@ -473,7 +473,60 @@ transport message authenticates under them; an initiator with no traffic of
 its own would otherwise never send one, leaving the responder sealing under
 keys the initiator may no longer hold. It is also what proves a tie-break
 loser's kept session within one round trip, well inside `YIELD_PROOF`, so an
-ordinary simultaneous open never reaches the fallback.
+ordinary simultaneous open never reaches the fallback. While nothing has
+authenticated under the new keys, the initiator MUST repeat the keepalive,
+`YIELD_PROOF` apart, up to `KEEPALIVE_REPEATS` times, and only within
+(`KEEPALIVE_REPEATS` + 1) × `YIELD_PROOF` of starting to seal under them: one
+lost keepalive would otherwise leave an initiator with no traffic of its own
+unconfirmed indefinitely. The window keeps a flow that never answers — one-way
+traffic — from collecting repeats for the life of the session.
+
+**Keys are judged by what arrived since they were installed.** Across a
+restart two processes hold the same static key, and a datagram the old one
+left on the wire can arrive after the new one starts. So "this session has
+authenticated an inbound transport message" in the rules below means *since
+it became the live session*, not ever.
+
+**An unproven live session yields to keys the peer is using** (GitHub issue
+[#666](https://github.com/karst-net/karst/issues/666)). A
+`HandshakeResponse` proves only that *some* process holding the peer's static
+key answered; after a restart that can be the peer's previous process,
+answering a retransmitted `HandshakeInit` before it died. An end that installs
+such keys — by completing its own handshake, winning the tie-break, or the
+loser's fallback above — would seal for keys no live process holds, while the
+keys the live peer uses sit in the decryption-only slot, where traffic under
+them opens but changes nothing. So, if nothing has authenticated under the
+live session for `YIELD_PROOF` since it was installed or last authenticated
+anything, and a transport message has authenticated under the decryption-only
+keys after that, an end MUST restore the decryption-only keys as the live
+session, keeping the displaced ones decryption-only in their place. The
+restored session takes back the role it was derived in; if that is
+responder, any rekey of this end's own in flight is abandoned.
+
+**A responder whose live session never proves itself dials.** From Idle, the
+first `HandshakeInit` answered becomes the live session (§12.6 has no working
+session to protect), and after a restart that can be a stale retransmission
+of a handshake the peer already completed with this end's previous process.
+Nothing will ever authenticate under such keys, and neither end would act:
+the responder never rekeys, and a local dial is a no-op while established.
+A responder MUST therefore dial a handshake of its own, carried as a rekey,
+if nothing has authenticated under its live session within
+(`KEEPALIVE_REPEATS` + 1) × `YIELD_PROOF` of installing it — by then a
+genuine initiator's keepalive and every repeat of it would have arrived. The
+rekey beside a responder-role live session is the simultaneous-open shape,
+and the tie-break rows below resolve it.
+
+**A responder remembers more than one answer, and more than one pending
+set.** An initiator retransmits the identical `HandshakeInit` until answered
+(§10), and a responder MUST answer a retransmission with the
+`HandshakeResponse` it already sent rather than derive new keys — new keys
+would displace the set the initiator completed under. Across a peer restart
+the retransmissions of two processes interleave, so remembering only the
+last answer makes every arrival look new; an implementation MUST remember at
+least the last four. For the same reason a new pending set (§12.6) MUST NOT
+discard the one it displaces: the displaced set may be the live peer's, the
+newer a stale retransmission's. Two pending sets are kept; whichever a
+transport message authenticates under first is promoted.
 
 **Transitions:**
 
@@ -495,6 +548,10 @@ ordinary simultaneous open never reaches the fallback.
 | Established, responder, yielded set | `YIELD_PROOF` elapsed with nothing authenticated under the live session | Yielded keys replace the live session; the old one is kept, decryption-only, until it expires; send a keepalive | Established, initiator, quiescent |
 | Established, any | Inbound `HandshakeInit` from this peer, live session already in use | Answer it; hold the derived keys unused, pending confirmation (§12.6) | unchanged, with a pending set |
 | Established, any, pending set | First transport message that authenticates under the pending keys | Promote them to the live session; the old live session is kept, decryption-only, until it expires; any rekey of this end's own in flight is abandoned — the peer's own handshake settled the pair instead | Established, responder, quiescent |
+| Established, any, pending set | Inbound `HandshakeInit` from this peer, not a retransmission of one already answered | Answer it; the new keys become the pending set, the displaced set is kept as a second pending set | unchanged, with two pending sets |
+| Established, initiator, new keys unconfirmed | `YIELD_PROOF` elapsed since the last keepalive, fewer than `KEEPALIVE_REPEATS` sent, within (`KEEPALIVE_REPEATS` + 1) × `YIELD_PROOF` of installing the keys | Send a keepalive | unchanged |
+| Established, any, live session unconfirmed | Nothing authenticated under the live session for `YIELD_PROOF`, and a transport message authenticated under the decryption-only keys after that | Swap: the decryption-only keys become the live session in the role they were derived in; the displaced live session becomes decryption-only | Established, (restored role), quiescent |
+| Established, responder, quiescent, live session unconfirmed | (`KEEPALIVE_REPEATS` + 1) × `YIELD_PROOF` since installing it with nothing authenticated | Dial a fresh handshake in the rekey slot | Established, responder, rekeying |
 | Established, any | `REJECT_AFTER_TIME` elapsed | Session closed, regardless of any rekey in flight | Idle |
 | Established, any | Inbound transport message under the live, previous, or pending keys | Deliver, unless the plaintext is empty (a keepalive) | unchanged (except the pending-set and yielded-set rows above) |
 
@@ -620,7 +677,8 @@ per-initiator state.
 | `REKEY_AFTER_TIME` | 120 s | PLAN.md §2.4 |
 | `REKEY_AFTER_MESSAGES` | 2⁶⁰ | PLAN.md §2.4 |
 | `REJECT_AFTER_TIME` | 180 s | |
-| `YIELD_PROOF` | 2 s | §8.1, §13.14 — tie-break loser's fallback |
+| `YIELD_PROOF` | 2 s | §8.1, §13.14 — tie-break loser's fallback; §13.15 |
+| `KEEPALIVE_REPEATS` | 3 | §8.1, §13.15 — repeats of an unconfirmed initiator's keepalive |
 | `PQ_REKEY_INTERVAL` | 600 s | PLAN.md §2.4 |
 | `COOKIE_ROTATION` | 120 s | §9.3 |
 | `PSK_EPOCH_DURATION` | 86400 s | ADR-0004 |
@@ -1180,6 +1238,44 @@ fallback only ever adopts keys whose `HandshakeResponse` authenticated, and
 nothing is trusted on the strength of an unconfirmed `HandshakeInit`. The
 same simulation passes 40,000 schedules with the fix, the slowest recovery
 5.5 s after the restart.
+
+### 13.15 Keys a dead process answered, and stale retransmissions — GitHub issue #666
+
+The same privileged row failed again after §13.14, with the recipient's
+packets failing AEAD at the gateway and the gateway having sent nothing.
+§13.14's simulation drives whole engines through one family of schedules; a
+session-level explorer (`crates/karst-node/tests/explore.rs`) that restarts
+either end at any point, delivers in any order within a bounded delay, loses
+up to two datagrams and lets time pass across rekeys stranded the pair in
+508 of 40,000 schedules, by four distinct paths. Every one starts from the
+same fact: across a restart two processes hold one static key, so a
+`HandshakeInit` or `HandshakeResponse` authenticates no matter which of them
+sent it.
+
+1. **An end completes its handshake with a response from the peer's dead
+   process** — a late answer to a retransmission — and installs keys no live
+   process holds, while the restarted peer's own handshake, which this end
+   answered and the peer completed, sits decryption-only. This is reached
+   both by winning the tie-break and by §13.14's loser fallback, when the
+   proof of the kept session arrives after `YIELD_PROOF`.
+2. **Retransmissions from two peer processes evict each other.** With one
+   remembered answer and one pending set, the interleaving old, new, old
+   left the pending set holding the dead process's keys.
+3. **An idle responder adopts a stale `HandshakeInit`** and is
+   `established` on keys nothing will prove, and never dials.
+4. **The initiator's one keepalive is lost** and it has nothing to send; the
+   responder keeps sealing under its old session, which after a restart is
+   keys only the initiator's previous process held.
+
+§8.1's four additions close them in that order: an unproven live session
+yields to keys the peer is using; a responder remembers four answers and two
+pending sets; an unproven responder dials; an unconfirmed initiator repeats
+its keepalive. Evidence is judged from installation on, because a datagram
+from the dead process can land in either slot late. None of these weakens
+§12.6: no key set becomes live on the strength of an unconfirmed
+`HandshakeInit` — the swap restores keys a transport message authenticated
+under, and the responder's dial completes or loses its own handshake. The
+explorer passes all 40,000 schedules with the fix.
 
 ---
 
