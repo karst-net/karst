@@ -587,6 +587,37 @@ fn bootstrap_config(
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Writes `advertise` into the config's `[reflect]` table when it has none, so
+/// a restart does not have to learn the public address again. A file whose
+/// `[reflect]` already sets `advertise`, or that has no `[reflect]`, is left
+/// alone.
+fn persist_reflect_advertise(path: &Path, advertise: &str) -> Result<(), String> {
+    use std::fmt::Write as _;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = String::with_capacity(text.len() + 40);
+    let (mut in_reflect, mut has_reflect, mut has_advertise) = (false, false, false);
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            in_reflect = t == "[reflect]";
+            has_reflect |= in_reflect;
+        } else if in_reflect && t.starts_with("advertise") {
+            has_advertise = true;
+        }
+    }
+    if !has_reflect || has_advertise {
+        return Ok(());
+    }
+    for line in text.lines() {
+        out.push_str(line);
+        out.push('\n');
+        if line.trim() == "[reflect]" {
+            let _ = writeln!(out, "advertise = \"{advertise}\"");
+        }
+    }
+    std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Appends `t` to the config file as a `[telemetry]` table so a restart keeps
 /// reporting over the control channel. Leaves a file that already has a
 /// `[telemetry]` table alone: a second one would not parse, and an operator's
@@ -736,6 +767,11 @@ fn command_run(args: &[&str]) -> ExitCode {
                 "karst-estavelle: reflector advertised at {}",
                 reflect.advertised()
             );
+            // Persist it: a restart has no enrollment to learn it from again,
+            // and off-cloud there is no instance metadata to ask.
+            if let Err(e) = persist_reflect_advertise(&path, &reflect.advertised().to_string()) {
+                eprintln!("karst-estavelle: persisting reflect.advertise: {e}");
+            }
         }
         // Still unaddressed means no address could be learned: refuse rather
         // than advertise 0.0.0.0 and send every client's Reflect nowhere.
@@ -832,6 +868,25 @@ mod tests {
             std::fs::read_to_string(&path).expect("read").matches("[telemetry]").count(),
             1
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_learned_reflect_address_is_persisted_once_and_the_file_still_parses() {
+        let dir = std::env::temp_dir().join(format!("karst-adv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("estavelle.toml");
+        let base = "identity_key = \"/x\"\nroster = \"/r\"\ntls_cert = \"/c\"\ntls_key = \"/k\"\n\n[reflect]\nlisten = \"0.0.0.0:3478\"\n\n[roster_pull]\ncontrol_url = \"https://c.example/api\"\n";
+        std::fs::write(&path, base).expect("write");
+
+        persist_reflect_advertise(&path, "203.0.113.7:3478").expect("persist");
+        let cfg = Config::load(&path).expect("still parses");
+        assert_eq!(cfg.reflect.expect("reflect").advertised().to_string(), "203.0.113.7:3478");
+        assert!(cfg.roster_pull.is_some(), "later tables survive");
+
+        persist_reflect_advertise(&path, "198.51.100.9:3478").expect("second call");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert_eq!(text.matches("advertise").count(), 1, "never overwritten or duplicated");
         std::fs::remove_dir_all(&dir).ok();
     }
 

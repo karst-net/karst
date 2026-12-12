@@ -270,6 +270,13 @@ job "karst" {
         ]
       }
 
+      # Trust anchor for the self-enroll call (empty = none, which the
+      # estavelle treats as no override). Not a secret. Set here, not in the
+      # env-file template below, because a PEM is multi-line.
+      env {
+        KARST_CONTROL_API_CA_PEM = var.estavelle_allocate_control_api_ca_pem
+      }
+
       # Self-enroll mode (ADR-0078): rendered only while a token is set. The
       # estavelle enrolls on first boot and writes its own [telemetry] from the
       # control server's response; the enrolled marker in its state dir makes
@@ -278,6 +285,7 @@ job "karst" {
         destination = "secrets/enroll.env"
         env         = true
         data        = <<-EOT
+# ADR-0078 self-enroll env; empty unless estavelle_enroll_token is set. Never an empty template, which Nomad refuses.
 %{ if var.estavelle_enroll_token != "" ~}
 KARST_CONTROL_API_BASE=${var.estavelle_allocate_control_api_base}
 KARST_ENROLL_TOKEN=${var.estavelle_enroll_token}
