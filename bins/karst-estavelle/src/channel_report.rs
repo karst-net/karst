@@ -242,7 +242,9 @@ fn resource_sample() -> Option<pb::KarstResourceObservation> {
     let mut guard = SAMPLER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let sample = guard.get_or_insert_with(karst_procstat::Sampler::new).tick();
+    let sample = guard
+        .get_or_insert_with(karst_procstat::Sampler::new)
+        .tick();
     match (sample.cpu_percent, sample.mem_percent) {
         (Some(cpu_percent), Some(mem_percent)) => Some(pb::KarstResourceObservation {
             cpu_percent,
@@ -287,7 +289,10 @@ mod tests {
 
     #[test]
     fn decode_hex_round_trips() {
-        assert_eq!(decode_hex("00ff10", "field").unwrap(), vec![0x00, 0xff, 0x10]);
+        assert_eq!(
+            decode_hex("00ff10", "field").unwrap(),
+            vec![0x00, 0xff, 0x10]
+        );
     }
 
     #[test]
