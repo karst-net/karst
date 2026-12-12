@@ -80,8 +80,19 @@ job "karst-aven" {
         volumes = ["${var.aven_state_dir}:/var/lib/karst"]
       }
 
-      env {
-        KARST_INVITATION = var.aven_invitation
+      # Rendered only while an invitation is set: karstd treats a set-but-empty
+      # KARST_INVITATION as an (invalid) invitation, not as "none", so after the
+      # first start the variable has to be absent. Never an empty template,
+      # which Nomad refuses.
+      template {
+        destination = "secrets/invitation.env"
+        env         = true
+        data        = <<-EOT
+# karst-invite-v1 invitation for first-start enrollment; absent once enrolled.
+%{ if var.aven_invitation != "" ~}
+KARST_INVITATION=${var.aven_invitation}
+%{ endif ~}
+EOT
       }
 
       resources {
