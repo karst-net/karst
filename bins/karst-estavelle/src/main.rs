@@ -737,7 +737,10 @@ fn command_run(args: &[&str]) -> ExitCode {
                     }
                 }
                 if let Err(e) = std::fs::write(&enrolled_marker, "") {
-                    eprintln!("karst-estavelle: writing {}: {e}", enrolled_marker.display());
+                    eprintln!(
+                        "karst-estavelle: writing {}: {e}",
+                        enrolled_marker.display()
+                    );
                 }
             }
             Err(e) => {
@@ -839,11 +842,21 @@ mod tests {
         };
         assert_eq!(
             parse(r#"{"id":"x","control_kem_pin":"aa","control_verify_pin":"bb"}"#),
-            Some(ControlPins { kem: "aa".into(), verify: "bb".into() })
+            Some(ControlPins {
+                kem: "aa".into(),
+                verify: "bb".into()
+            })
         );
         assert_eq!(parse(r#"{"id":"x"}"#), None, "an older server sends none");
-        assert_eq!(parse(r#"{"control_kem_pin":"aa"}"#), None, "half a pair is none");
-        assert_eq!(parse(r#"{"control_kem_pin":"","control_verify_pin":"bb"}"#), None);
+        assert_eq!(
+            parse(r#"{"control_kem_pin":"aa"}"#),
+            None,
+            "half a pair is none"
+        );
+        assert_eq!(
+            parse(r#"{"control_kem_pin":"","control_verify_pin":"bb"}"#),
+            None
+        );
     }
 
     #[test]
@@ -865,7 +878,10 @@ mod tests {
 
         persist_telemetry(&path, &t).expect("second persist is a no-op");
         assert_eq!(
-            std::fs::read_to_string(&path).expect("read").matches("[telemetry]").count(),
+            std::fs::read_to_string(&path)
+                .expect("read")
+                .matches("[telemetry]")
+                .count(),
             1
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -881,12 +897,19 @@ mod tests {
 
         persist_reflect_advertise(&path, "203.0.113.7:3478").expect("persist");
         let cfg = Config::load(&path).expect("still parses");
-        assert_eq!(cfg.reflect.expect("reflect").advertised().to_string(), "203.0.113.7:3478");
+        assert_eq!(
+            cfg.reflect.expect("reflect").advertised().to_string(),
+            "203.0.113.7:3478"
+        );
         assert!(cfg.roster_pull.is_some(), "later tables survive");
 
         persist_reflect_advertise(&path, "198.51.100.9:3478").expect("second call");
         let text = std::fs::read_to_string(&path).expect("read");
-        assert_eq!(text.matches("advertise").count(), 1, "never overwritten or duplicated");
+        assert_eq!(
+            text.matches("advertise").count(),
+            1,
+            "never overwritten or duplicated"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

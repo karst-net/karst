@@ -408,8 +408,8 @@ mod tests {
             "fixture bug: the default provider offers nothing but the hybrid group"
         );
 
-        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()])
-            .expect("certificate");
+        let cert =
+            rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("certificate");
         let server_tls = ServerConfig::builder_with_provider(Arc::new(classical))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .expect("TLS 1.3")
@@ -434,8 +434,8 @@ mod tests {
             let _ = acceptor.accept(tcp).await;
         });
 
-        let client_tls = webpki_client_config_with_extra_pem(Some(&cert.cert.pem()))
-            .expect("client TLS config");
+        let client_tls =
+            webpki_client_config_with_extra_pem(Some(&cert.cert.pem())).expect("client TLS config");
         let connector = tokio_rustls::TlsConnector::from(client_tls);
         let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await

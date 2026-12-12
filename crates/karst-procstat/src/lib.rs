@@ -25,6 +25,7 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::time::Instant;
 
@@ -184,6 +185,7 @@ mod tests {
         assert_eq!(cpu_percent_between(prev, now), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn parse_kb_field_reads_a_meminfo_style_line() {
         let text = "MemTotal:       16384000 kB\nMemFree:         1000 kB\n";
