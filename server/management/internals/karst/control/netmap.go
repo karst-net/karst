@@ -25,6 +25,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/ephemeralanchor"
 	"github.com/netbirdio/netbird/management/internals/karst/estavellereg"
 	"github.com/netbirdio/netbird/management/internals/karst/estavelleservice"
+	"github.com/netbirdio/netbird/management/internals/karst/metrichistory"
 	"github.com/netbirdio/netbird/management/internals/karst/node"
 	"github.com/netbirdio/netbird/management/internals/karst/policy"
 	"github.com/netbirdio/netbird/management/internals/karst/psk"
@@ -161,6 +162,10 @@ type NetmapHandler struct {
 	// KarstRouteObservation is then silently dropped, the same "nil
 	// store, no-op" posture every other optional store on this handler
 	// already has.
+	// History, when set, also keeps each aven report's CPU, memory and
+	// egress-byte counter as a time series (ADR-0079), keyed by route id.
+	History HistoryRecorder
+
 	RouteTelemetry interface {
 		RecordRouteBytes(ctx context.Context, accountID, routeID string, report routetelemetry.RouteReport) error
 	}
@@ -1146,8 +1151,22 @@ func (h *NetmapHandler) recordRouteObservations(ctx context.Context, self, accou
 			// failure here must not cost the node its netmap.
 			log.WithError(err).WithFields(log.Fields{"node": self, "route": routeID}).
 				Warn("record Karst route observation")
+			continue
+		}
+		if h.History != nil {
+			egress := int64(report.GetBytes())
+			if err := h.History.Record(ctx, metrichistory.Observation{AccountID: accountID, Kind: "route", ID: routeID, CPU: cpuPercent, Mem: memPercent, Bytes: &egress}); err != nil {
+				log.WithError(err).WithFields(log.Fields{"node": self, "route": routeID}).Warn("record Karst route history")
+			}
 		}
 	}
+}
+
+// HistoryRecorder is the slice of metrichistory.Store the report handlers
+// write to, so a deployment with no history store configured simply leaves
+// it nil.
+type HistoryRecorder interface {
+	Record(ctx context.Context, o metrichistory.Observation) error
 }
 
 func regionAllowed(doc regionallow.Document, provider, region string) bool {

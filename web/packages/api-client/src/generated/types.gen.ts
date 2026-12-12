@@ -1475,6 +1475,22 @@ export type NocComponent = {
     ingress_packets?: number;
     cpu_percent?: number;
     mem_percent?: number;
+    trends?: {
+        [key: string]: MetricTrend;
+    };
+};
+
+export type MetricTrend = {
+    cpu?: MetricStat;
+    mem?: MetricStat;
+    net?: MetricStat;
+};
+
+export type MetricStat = {
+    min: number;
+    max: number;
+    mean: number;
+    n: number;
 };
 
 export type BedrockStatus = {

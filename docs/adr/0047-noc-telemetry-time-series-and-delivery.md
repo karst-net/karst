@@ -14,6 +14,8 @@
   (NOC location and visibility policy — the companion Phase 0 ADR this one
   does not duplicate), `docs/observability.md`
 
+> **Narrowed by ADR-0079:** the NOC now keeps a day of CPU, memory and network samples itself for min/max/mean trends; longer history and rate queries remain this ADR's Prometheus plan.
+
 ---
 
 ## Context

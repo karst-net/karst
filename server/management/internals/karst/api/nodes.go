@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -43,6 +44,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/infraconnections"
 	"github.com/netbirdio/netbird/management/internals/karst/knownevents"
 	"github.com/netbirdio/netbird/management/internals/karst/locationreg"
+	"github.com/netbirdio/netbird/management/internals/karst/metrichistory"
 	"github.com/netbirdio/netbird/management/internals/karst/node"
 	karstpolicy "github.com/netbirdio/netbird/management/internals/karst/policy"
 	"github.com/netbirdio/netbird/management/internals/karst/regionallow"
@@ -416,6 +418,10 @@ type nocComponent struct {
 	// arrived" posture Bytes already has.
 	CPUPercent *float64 `json:"cpu_percent,omitempty"`
 	MemPercent *float64 `json:"mem_percent,omitempty"`
+	// Trends is ADR-0079's min/max/mean of CPU, memory and network rate over
+	// the 5m, 30m, 4h and 1d windows ending now, keyed by window name. A
+	// window with no sample for this component is absent, never zeroed.
+	Trends map[string]metrichistory.Trend `json:"trends,omitempty"`
 }
 
 func unknownRelayHealth() estavelleHealth {
@@ -2210,6 +2216,92 @@ func SetEstavelleEnrollPins(kem, verify []byte) {
 	enrollControlPins.Store(&controlPinsHex{kem: fmt.Sprintf("%x", kem), verify: fmt.Sprintf("%x", verify)})
 }
 
+// nocTrendReader is the slice of metrichistory.Store the NOC reads.
+type nocTrendReader interface {
+	Trends(ctx context.Context, accountID string) (map[metrichistory.Series]map[string]metrichistory.Trend, error)
+}
+
+// nocSelfReader is the control plane's own latest CPU/memory sample.
+type nocSelfReader interface {
+	Latest() (cpu, mem *float64)
+}
+
+type nocSources struct {
+	trends nocTrendReader
+	self   nocSelfReader
+}
+
+var nocMetricSources atomic.Pointer[nocSources]
+
+// SetNocMetricSources gives the NOC view its history store (for trends) and
+// the control plane's own sampler (for the control-plane marker). Either may
+// be nil; the NOC then omits trends or the control plane's figures. Call once
+// at startup, before serving.
+func SetNocMetricSources(trends nocTrendReader, self nocSelfReader) {
+	nocMetricSources.Store(&nocSources{trends: trends, self: self})
+}
+
+// mergeTrends combines several series into one component's trend, for a
+// route group served by more than one route. CPU and memory take the
+// element-wise maximum -- the worst case, like the group's live figure, since
+// they are per-machine and not additive -- while the network rate is summed,
+// like the group's byte counter.
+func mergeTrends(series []map[string]metrichistory.Trend) map[string]metrichistory.Trend {
+	out := map[string]metrichistory.Trend{}
+	for _, one := range series {
+		for window, t := range one {
+			cur := out[window]
+			cur.CPU = mergeStat(cur.CPU, t.CPU, false)
+			cur.Mem = mergeStat(cur.Mem, t.Mem, false)
+			cur.Net = mergeStat(cur.Net, t.Net, true)
+			out[window] = cur
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func mergeStat(a, b *metrichistory.Stat, sum bool) *metrichistory.Stat {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	merged := *a
+	if sum {
+		merged.Min += b.Min
+		merged.Max += b.Max
+		merged.Mean += b.Mean
+	} else {
+		merged.Min = math.Max(a.Min, b.Min)
+		merged.Max = math.Max(a.Max, b.Max)
+		merged.Mean = math.Max(a.Mean, b.Mean)
+	}
+	if b.N > merged.N {
+		merged.N = b.N
+	}
+	return &merged
+}
+
+// nocTrends loads the account's trends, nil when no history store is wired in
+// or the read fails: trends are advisory and must never cost the map its
+// markers.
+func nocTrends(ctx context.Context, accountID string) map[metrichistory.Series]map[string]metrichistory.Trend {
+	src := nocMetricSources.Load()
+	if src == nil || src.trends == nil {
+		return nil
+	}
+	trends, err := src.trends.Trends(ctx, accountID)
+	if err != nil {
+		log.WithContext(ctx).Warnf("noc: read metric trends: %v", err)
+		return nil
+	}
+	return trends
+}
+
 // nocComponents is the NOC view's map data source (#241 Phase 1a,
 // ADR-0046/ADR-0047, extended to ADR-0046 §1's full component list): every
 // relay, exit-node/subnet-router gateway group, and the account's
@@ -2230,6 +2322,7 @@ func (h *handler) nocComponents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var result []nocComponent
+	trends := nocTrends(r.Context(), user.AccountId)
 
 	if h.estavelles != nil {
 		relays, err := h.estavelles.List(r.Context())
@@ -2243,7 +2336,7 @@ func (h *handler) nocComponents(w http.ResponseWriter, r *http.Request) {
 			if resp.Location != nil && resp.Location.Label != "" {
 				label = resp.Location.Label
 			}
-			component := nocComponent{Kind: "estavelle", ID: resp.ID, Label: label, Health: resp.Health.AdmissionState, Location: resp.Location, CPUPercent: resp.Health.CPUPercent, MemPercent: resp.Health.MemPercent}
+			component := nocComponent{Kind: "estavelle", ID: resp.ID, Label: label, Health: resp.Health.AdmissionState, Location: resp.Location, CPUPercent: resp.Health.CPUPercent, MemPercent: resp.Health.MemPercent, Trends: trends[metrichistory.Series{Kind: "estavelle", ID: resp.ID}]}
 			if resp.Health.Bytes != nil {
 				// ADR-0078: computed by healthFor already, previously
 				// never wired into the marker payload itself — a reader
@@ -2271,7 +2364,14 @@ func (h *handler) nocComponents(w http.ResponseWriter, r *http.Request) {
 			util.WriteError(r.Context(), err, w)
 			return
 		}
-		component := nocComponent{Kind: "control_plane", ID: "control-plane", Label: "Control plane"}
+		// The control plane is, by definition, serving this very request, so
+		// it is confirmed live; its CPU/memory come from its own /proc
+		// sampler (it has no peer to report them), with the same history the
+		// other kinds get.
+		component := nocComponent{Kind: "control_plane", ID: metrichistory.SelfID, Label: "Control plane", Health: "confirmed", Trends: trends[metrichistory.Series{Kind: metrichistory.SelfKind, ID: metrichistory.SelfID}]}
+		if src := nocMetricSources.Load(); src != nil && src.self != nil {
+			component.CPUPercent, component.MemPercent = src.self.Latest()
+		}
 		if err == nil {
 			component.Location = &geo.Location{Lat: location.Lat, Lon: location.Lon, Label: location.Label}
 			if location.Label != "" {
@@ -2287,7 +2387,15 @@ func (h *handler) nocComponents(w http.ResponseWriter, r *http.Request) {
 			util.WriteError(r.Context(), err, w)
 			return
 		}
+		// Bedrock is not a separate process: it runs inside the control plane
+		// and its state is a mode and a quorum, so there is no CPU or memory
+		// of its own to report. Its health is whether it is switched on --
+		// advisory or enforcing means the in-process service is answering;
+		// "off" has nothing to be healthy about, so it reports none.
 		component := nocComponent{Kind: "bedrock", ID: "bedrock", Label: "Bedrock"}
+		if cfg.Mode != "" && cfg.Mode != "off" {
+			component.Health = "confirmed"
+		}
 		if cfg.LocationLat != nil {
 			component.Location = &geo.Location{Lat: *cfg.LocationLat, Lon: *cfg.LocationLon, Label: cfg.LocationLabel}
 			if cfg.LocationLabel != "" {
@@ -2341,6 +2449,7 @@ func (h *handler) routeGroupComponents(ctx context.Context, accountID, userID st
 		}
 	}
 	netIDsByGroup := make(map[string][]string)
+	routeIDsByGroup := make(map[string][]string)
 	bytesByGroup := make(map[string]int64)
 	packetsByGroup := make(map[string]int64)
 	ingressBytesByGroup := make(map[string]int64)
@@ -2362,6 +2471,7 @@ func (h *handler) routeGroupComponents(ctx context.Context, accountID, userID st
 				continue
 			}
 			netIDsByGroup[groupID] = append(netIDsByGroup[groupID], string(r.NetID))
+			routeIDsByGroup[groupID] = append(routeIDsByGroup[groupID], string(r.GetResourceID()))
 			if report, ok := telemetry[string(r.GetResourceID())]; ok {
 				bytesByGroup[groupID] += int64(report.Bytes)
 				packetsByGroup[groupID] += int64(report.Packets)
@@ -2384,6 +2494,7 @@ func (h *handler) routeGroupComponents(ctx context.Context, accountID, userID st
 		}
 	}
 
+	trends := nocTrends(ctx, accountID)
 	result := make([]nocComponent, 0, len(netIDsByGroup))
 	for groupID, netIDs := range netIDsByGroup {
 		sort.Strings(netIDs)
@@ -2404,6 +2515,13 @@ func (h *handler) routeGroupComponents(ctx context.Context, accountID, userID st
 			component.Bytes, component.Packets = &bytes, &packets
 			component.IngressBytes, component.IngressPackets = &ingressBytes, &ingressPackets
 		}
+		var groupSeries []map[string]metrichistory.Trend
+		for _, routeID := range routeIDsByGroup[groupID] {
+			if t, ok := trends[metrichistory.Series{Kind: "route", ID: routeID}]; ok {
+				groupSeries = append(groupSeries, t)
+			}
+		}
+		component.Trends = mergeTrends(groupSeries)
 		if cpuReportedByGroup[groupID] {
 			cpu := cpuByGroup[groupID]
 			component.CPUPercent = &cpu

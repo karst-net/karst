@@ -14,11 +14,12 @@ import { useEffect, useRef, useState } from "react";
 import { LngLatBounds, Map as MapLibreMap, Marker, setWorkerUrl, type GeoJSONSource, type MapGeoJSONFeature, type MapLayerMouseEvent } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
-import type { Location as NocLocation, NocComponent, Estavelle } from "@karst-net/api-client";
+import type { Location as NocLocation, MetricStat, NocComponent, Estavelle } from "@karst-net/api-client";
 import { Dialog, Observed, Status, type StatusState } from "@karst-net/ui";
 import { api } from "../api";
 import { Failure, formatBytes, useResource, usePolledResource } from "../common";
 import { TutorialHint } from "../tutorial";
+import { componentLevel, dangerAtPercent, loadLevel, warnAtPercent } from "../noc-status";
 
 // maplibre-gl resolves its worker's own URL at runtime relative to wherever
 // its *own* module ends up being served from -- but that resolution is a
@@ -69,6 +70,25 @@ const healthState = (health?: string): StatusState => health === "confirmed" ? "
 // rather than a misleading 0.0%.
 const formatPercent = (value?: number | null): string => value == null ? "—" : `${value.toFixed(1)}%`;
 
+// ADR-0079's trend windows, shortest first. The server keys a component's
+// `trends` by these names.
+const trendWindows = [
+  { id: "5m", label: "5 min" },
+  { id: "30m", label: "30 min" },
+  { id: "4h", label: "4 hours" },
+  { id: "1d", label: "1 day" },
+] as const;
+type TrendWindow = typeof trendWindows[number]["id"];
+
+// "min / mean / max", with the sample count on hover so a window that has
+// barely filled (a freshly restarted reporter) reads as such. "—" when the
+// window has nothing for this metric.
+function formatTrend(stat: MetricStat | undefined, format: (value: number) => string) {
+  if (!stat) return "—";
+  return <span title={`${stat.n} sample${stat.n === 1 ? "" : "s"}`}>{format(stat.min)} / {format(stat.mean)} / {format(stat.max)}</span>;
+}
+const formatRate = (bytesPerSecond: number) => bytesPerSecond < 1024 ? `${bytesPerSecond.toFixed(1)} B/s` : `${formatBytes(bytesPerSecond)}/s`;
+
 // One-line current-snapshot summary shown under a marker and in the metrics
 // table. Only the values actually known appear (an absent CPU/mem is never
 // shown as 0); empty when the component reports none of them.
@@ -91,7 +111,7 @@ const estavelleHealthState = (estavelle: Estavelle): StatusState =>
 function componentFeature(component: NocComponent) {
   return {
     type: "Feature" as const,
-    properties: { id: component.id, kind: component.kind, health: healthState(component.health), label: component.label },
+    properties: { id: component.id, kind: component.kind, health: componentLevel(component), label: component.label },
     geometry: { type: "Point" as const, coordinates: [component.location!.lon, component.location!.lat] },
   };
 }
@@ -110,6 +130,10 @@ export function Noc() {
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<MapLibreMap>(undefined);
   const metricMarkers = useRef<Marker[]>([]);
+  // Which of the map and the metrics table has the page's space. "split"
+  // keeps both, with the table capped and scrolling so the map stays large.
+  const [view, setView] = useState<"split" | "map" | "table">("split");
+  const [trendWindow, setTrendWindow] = useState<TrendWindow>("5m");
   const mapReady = useRef(false);
   // A fixed default center/zoom is as likely to show an empty ocean as any
   // component -- a fleet concentrated in one region (or, worse, split
@@ -178,7 +202,7 @@ export function Noc() {
           "circle-radius": 7,
           "circle-stroke-width": 1,
           "circle-stroke-color": token("--surface"),
-          "circle-color": ["match", ["get", "health"], "healthy", token("--success"), "warning", token("--warning"), token("--muted")],
+          "circle-color": ["match", ["get", "health"], "healthy", token("--success"), "warning", token("--warning"), "danger", token("--danger"), token("--muted")],
         },
       });
       instance.addLayer({
@@ -198,7 +222,7 @@ export function Noc() {
           "circle-radius": 7,
           "circle-stroke-width": 2,
           "circle-stroke-color": ["match", ["get", "kind"], "route", token(kindChartToken.route), "control_plane", token(kindChartToken.control_plane), "bedrock", token(kindChartToken.bedrock), token("--border")],
-          "circle-color": ["match", ["get", "health"], "healthy", token("--success"), "warning", token("--warning"), token("--muted")],
+          "circle-color": ["match", ["get", "health"], "healthy", token("--success"), "warning", token("--warning"), "danger", token("--danger"), token("--muted")],
         },
       });
       instance.addLayer({
@@ -287,18 +311,35 @@ export function Noc() {
     componentSource?.setData({ type: "FeatureCollection", features: placed.filter((c) => c.kind !== "estavelle").map(componentFeature) });
     tryInitialFit();
 
-    // Always-visible metrics: an HTML label under each placed component that
-    // has any, so CPU/memory/bytes read without opening the drill-down. DOM
-    // markers rather than a symbol layer because the map style carries no
-    // glyph source for MapLibre text rendering.
+    // Always-visible status: two small gauges under each placed component
+    // that reports CPU or memory, coloured by the same thresholds as the
+    // marker. DOM markers rather than a symbol layer because the map style
+    // carries no glyph source for MapLibre text rendering. Exact figures are
+    // in the tooltip and the table.
     for (const marker of metricMarkers.current) marker.remove();
     metricMarkers.current = [];
     for (const component of placed) {
-      const text = metricsText(component);
-      if (!text) continue;
+      const gauges = ([["CPU", component.cpu_percent], ["Mem", component.mem_percent]] as const).filter(([, value]) => value != null);
+      if (gauges.length === 0) continue;
       const element = document.createElement("div");
-      element.className = "noc-metric-label";
-      element.textContent = text;
+      element.className = "noc-gauges";
+      element.title = metricsText(component);
+      element.setAttribute("role", "img");
+      element.setAttribute("aria-label", metricsText(component));
+      for (const [name, value] of gauges) {
+        const gauge = document.createElement("span");
+        gauge.className = "noc-gauge";
+        gauge.dataset.level = loadLevel(value) ?? "unknown";
+        const caption = document.createElement("span");
+        caption.textContent = name;
+        const bar = document.createElement("span");
+        bar.className = "noc-gauge-bar";
+        const fill = document.createElement("i");
+        fill.style.width = `${Math.max(2, Math.min(100, value ?? 0))}%`;
+        bar.append(fill);
+        gauge.append(caption, bar);
+        element.append(gauge);
+      }
       metricMarkers.current.push(new Marker({ element, anchor: "top", offset: [0, 10] })
         .setLngLat([component.location!.lon, component.location!.lat]).addTo(map.current));
     }
@@ -321,28 +362,46 @@ export function Noc() {
 
   const selectedComponent = selected?.kind !== "estavelle" ? components.find((c) => c.kind === selected?.kind && c.id === selected?.id) : undefined;
 
-  return <section className="noc-view">
-    <h2>NOC view</h2>
+  return <section className="noc-view" data-view={view}>
+    <div className="noc-heading">
+      <h2>NOC view</h2>
+      <div className="actions noc-view-switch" role="group" aria-label="Page focus">
+        {(["map", "split", "table"] as const).map((mode) => <button key={mode} type="button" aria-pressed={view === mode} onClick={() => setView(mode)}>{mode === "map" ? "Map" : mode === "table" ? "Table" : "Both"}</button>)}
+      </div>
+    </div>
     <TutorialHint>A read-only map of this account's physical components (estavelles) and logical ones (exit-node/subnet-router avens, the control plane itself, Bedrock) plotted wherever each has a location — detected, declared, or just authorized but not yet occupied (the hollow markers). Every estavelle, exit-node/subnet-router aven, and declared control-plane/Bedrock location this account has, colored by health where it has one, plus every admin-authorized location -- hollow markers, shown whether or not anything is deployed there yet. A component with no location is listed separately, never guessed onto the map. History, current rate and utilization against capacity are not shown yet -- see docs/admin-console.md.</TutorialHint>
     {resource.error && <Failure message={resource.error} retry={resource.reload} />}
     {locations.error && <Failure message={locations.error} retry={locations.reload} />}
     <div ref={container} className="noc-map" role="application" aria-label="Component map" />
     <ul className="noc-legend">
       {kinds.map((kind) => <li key={kind}><span className="noc-legend-glyph" style={{ color: `var(${kindChartToken[kind]})` }}>{kindGlyph[kind]}</span> {kindLabel[kind]}</li>)}
+      <li><span className="noc-legend-glyph" style={{ color: "var(--success)" }}>●</span> OK <span className="noc-legend-glyph" style={{ color: "var(--warning)" }}>▲</span> {warnAtPercent}%+ or stale <span className="noc-legend-glyph" style={{ color: "var(--danger)" }}>■</span> {dangerAtPercent}%+ (CPU, memory)</li>
       <li><span className="noc-legend-glyph" style={{ color: "var(--muted)" }}>○</span> Authorized location</li>
       <li><span className="noc-legend-border" aria-hidden="true" /> National border</li>
       <li><span className="noc-legend-border noc-legend-border-province" aria-hidden="true" /> State/province border</li>
     </ul>
-    {components.some((component) => metricsText(component)) && <table className="noc-metrics">
-      <caption>Current metrics</caption>
-      <thead><tr><th>Component</th><th>CPU</th><th>Memory</th><th>Bytes (cumulative)</th></tr></thead>
-      <tbody>{components.map((component) => <tr key={`${component.kind}/${component.id}`}>
-        <td>{kindLabel[component.kind] ?? component.kind} — {component.label}</td>
-        <td>{formatPercent(component.cpu_percent)}</td>
-        <td>{formatPercent(component.mem_percent)}</td>
-        <td>{component.bytes != null ? formatBytes(component.bytes) : "—"}</td>
-      </tr>)}</tbody>
-    </table>}
+    {components.length > 0 && <div className="table-wrap noc-table"><table className="noc-metrics">
+      <caption>
+        Current metrics and trend (min / mean / max)
+        <span className="noc-window-switch" role="group" aria-label="Trend window">
+          {trendWindows.map((w) => <button key={w.id} type="button" aria-pressed={trendWindow === w.id} onClick={() => setTrendWindow(w.id)}>{w.label}</button>)}
+        </span>
+      </caption>
+      <thead><tr><th>Component</th><th>Status</th><th>CPU</th><th>CPU trend</th><th>Memory</th><th>Memory trend</th><th>Network rate</th><th>Bytes (cumulative)</th></tr></thead>
+      <tbody>{components.map((component) => {
+        const trend = component.trends?.[trendWindow];
+        return <tr key={`${component.kind}/${component.id}`}>
+          <td>{kindLabel[component.kind] ?? component.kind} — {component.label}</td>
+          <td><Status state={componentLevel(component)} /></td>
+          <td data-level={loadLevel(component.cpu_percent)}>{formatPercent(component.cpu_percent)}</td>
+          <td>{formatTrend(trend?.cpu, formatPercent)}</td>
+          <td data-level={loadLevel(component.mem_percent)}>{formatPercent(component.mem_percent)}</td>
+          <td>{formatTrend(trend?.mem, formatPercent)}</td>
+          <td>{formatTrend(trend?.net, formatRate)}</td>
+          <td>{component.bytes != null ? formatBytes(component.bytes) : "—"}</td>
+        </tr>;
+      })}</tbody>
+    </table></div>}
     <details className="noc-location-list">
       <summary>Components with no location ({unplaced.length})</summary>
       {unplaced.length === 0

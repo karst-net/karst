@@ -12,6 +12,7 @@ import (
 	pb "google.golang.org/protobuf/proto"
 
 	"github.com/netbirdio/netbird/management/internals/karst/estavellereg"
+	"github.com/netbirdio/netbird/management/internals/karst/metrichistory"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
 
@@ -52,6 +53,9 @@ type estavelleTelemetryStore interface {
 // was just verified).
 type EstavelleReportHandler struct {
 	Relays estavelleTelemetryStore
+	// History, when set, also keeps each report's CPU, memory and byte
+	// counter as a time series (ADR-0079).
+	History HistoryRecorder
 }
 
 // Handle implements Handler. nodeID is the estavelle_id (raw bytes);
@@ -108,6 +112,12 @@ func (h *EstavelleReportHandler) Handle(ctx context.Context, nodeID, _, payload 
 	}
 
 	for _, candidate := range candidates {
+		if h.History != nil {
+			bytesTotal := t.BytesTotal
+			// Advisory like the telemetry itself: history must never cost the
+			// estavelle its report.
+			_ = h.History.Record(ctx, metrichistory.Observation{AccountID: candidate.AccountID, Kind: "estavelle", ID: candidate.ID, CPU: t.CPUPercent, Mem: t.MemPercent, Bytes: &bytesTotal})
+		}
 		if err := h.Relays.RecordTelemetry(ctx, candidate.AccountID, candidate.ID, t); err != nil {
 			// Advisory, the same posture every other report on this
 			// channel already takes (session/route/anchor-RTT

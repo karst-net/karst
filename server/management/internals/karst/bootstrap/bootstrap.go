@@ -52,6 +52,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/infraconnections"
 	"github.com/netbirdio/netbird/management/internals/karst/knownevents"
 	"github.com/netbirdio/netbird/management/internals/karst/locationreg"
+	"github.com/netbirdio/netbird/management/internals/karst/metrichistory"
 	"github.com/netbirdio/netbird/management/internals/karst/node"
 	"github.com/netbirdio/netbird/management/internals/karst/policy"
 	"github.com/netbirdio/netbird/management/internals/karst/psk"
@@ -455,6 +456,16 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	if err != nil {
 		return nil, fmt.Errorf("karst: route telemetry store: %w", err)
 	}
+	// ADR-0079: the last day of CPU/memory/network samples behind the NOC
+	// view's trends, plus this process's own sampler for the control-plane
+	// marker (it has no peer to report on its behalf).
+	metricHistoryStore, err := metrichistory.NewStore(db)
+	if err != nil {
+		return nil, fmt.Errorf("karst: metric history store: %w", err)
+	}
+	selfSampler := &metrichistory.SelfSampler{}
+	go selfSampler.Run(context.Background(), metricHistoryStore, time.Minute)
+	karstapi.SetNocMetricSources(metricHistoryStore, selfSampler)
 	// Issue #356/#379: the deployment-wide ADR-0045 §7 Phase 1 (manual)/
 	// Phase 2 (automated) actuation switch. No boot-time reconcile against
 	// a config file, unlike regionAllowStore/ephemeralAnchorStore above --
@@ -665,9 +676,10 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 			RegionAllow:         regionAllowStore,
 			EphemeralAnchors:    ephemeralAnchorStore,
 			RouteTelemetry:      routeTelemetryStore,
+			History:             metricHistoryStore,
 		},
 		bedrock:         &control.BedrockHandler{Log: bedrockLog, Peers: peers},
-		estavelleReport: &control.EstavelleReportHandler{Relays: relayStore},
+		estavelleReport: &control.EstavelleReportHandler{Relays: relayStore, History: metricHistoryStore},
 	}
 	// Set directly, synchronously, before anything can possibly serve a
 	// request off router.netmap — the EpochScheduler goroutine started below

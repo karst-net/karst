@@ -2906,6 +2906,28 @@ components:
         # real has arrived, same posture bytes above already has.
         cpu_percent: {type: number}
         mem_percent: {type: number}
+        # trends: ADR-0079. min/max/mean of CPU, memory and network rate over
+        # the 5m, 30m, 4h and 1d windows ending now, keyed by window name. A
+        # window with no sample for this component is absent, never zeroed.
+        trends:
+          type: object
+          additionalProperties: {$ref: '#/components/schemas/MetricTrend'}
+    MetricTrend:
+      type: object
+      properties:
+        cpu: {$ref: '#/components/schemas/MetricStat'}
+        mem: {$ref: '#/components/schemas/MetricStat'}
+        net: {$ref: '#/components/schemas/MetricStat'}
+    MetricStat:
+      type: object
+      required: [min, max, mean, "n"]
+      properties:
+        min: {type: number}
+        max: {type: number}
+        mean: {type: number}
+        # How many samples it covers, so a window that has barely filled can
+        # be told from a full one.
+        "n": {type: integer}
     BedrockStatus:
       type: object
       required: [mode, quorum, roots, authorities, uncovered_handles]

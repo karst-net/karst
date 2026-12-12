@@ -2716,7 +2716,9 @@ type EstavelleCreditSurrender struct {
 type EstavelleHealth struct {
 	AdmissionState  EstavelleHealthAdmissionState `json:"admission_state"`
 	Bytes           *int                          `json:"bytes,omitempty"`
+	CpuPercent      *float32                      `json:"cpu_percent,omitempty"`
 	LastConfirmedAt *time.Time                    `json:"last_confirmed_at"`
+	MemPercent      *float32                      `json:"mem_percent,omitempty"`
 	Sessions        *int                          `json:"sessions,omitempty"`
 	Source          EstavelleHealthSource         `json:"source"`
 }
@@ -3162,6 +3164,21 @@ type MeshDomainView struct {
 	Path string `json:"path"`
 }
 
+// MetricStat defines model for MetricStat.
+type MetricStat struct {
+	Max  float32 `json:"max"`
+	Mean float32 `json:"mean"`
+	Min  float32 `json:"min"`
+	N    int     `json:"n"`
+}
+
+// MetricTrend defines model for MetricTrend.
+type MetricTrend struct {
+	Cpu *MetricStat `json:"cpu,omitempty"`
+	Mem *MetricStat `json:"mem,omitempty"`
+	Net *MetricStat `json:"net,omitempty"`
+}
+
 // MyDevice defines model for MyDevice.
 type MyDevice struct {
 	Handle     string     `json:"handle"`
@@ -3181,15 +3198,18 @@ type MySession struct {
 
 // NocComponent defines model for NocComponent.
 type NocComponent struct {
-	Bytes          *int64              `json:"bytes,omitempty"`
-	Health         *NocComponentHealth `json:"health,omitempty"`
-	Id             string              `json:"id"`
-	IngressBytes   *int64              `json:"ingress_bytes,omitempty"`
-	IngressPackets *int64              `json:"ingress_packets,omitempty"`
-	Kind           NocComponentKind    `json:"kind"`
-	Label          string              `json:"label"`
-	Location       *EstavelleLocation  `json:"location,omitempty"`
-	Packets        *int64              `json:"packets,omitempty"`
+	Bytes          *int64                  `json:"bytes,omitempty"`
+	CpuPercent     *float32                `json:"cpu_percent,omitempty"`
+	Health         *NocComponentHealth     `json:"health,omitempty"`
+	Id             string                  `json:"id"`
+	IngressBytes   *int64                  `json:"ingress_bytes,omitempty"`
+	IngressPackets *int64                  `json:"ingress_packets,omitempty"`
+	Kind           NocComponentKind        `json:"kind"`
+	Label          string                  `json:"label"`
+	Location       *EstavelleLocation      `json:"location,omitempty"`
+	MemPercent     *float32                `json:"mem_percent,omitempty"`
+	Packets        *int64                  `json:"packets,omitempty"`
+	Trends         *map[string]MetricTrend `json:"trends,omitempty"`
 }
 
 // NocComponentHealth defines model for NocComponent.Health.
