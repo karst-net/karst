@@ -39,4 +39,9 @@ describe("componentLevel", () => {
   it("treats a stale component as a warning even when idle", () => {
     expect(componentLevel({ ...base, health: "stale", cpu_percent: 1 })).toBe("warning");
   });
+  it("lets a component's own alert raise it above its health", () => {
+    expect(componentLevel({ ...base, kind: "bedrock", health: "confirmed", alert: "critical" })).toBe("danger");
+    expect(componentLevel({ ...base, kind: "bedrock", health: "confirmed", alert: "warning" })).toBe("warning");
+    expect(componentLevel({ ...base, kind: "bedrock", health: "confirmed" })).toBe("healthy");
+  });
 });

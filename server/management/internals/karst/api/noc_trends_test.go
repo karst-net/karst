@@ -6,6 +6,7 @@ package api
 import (
 	"testing"
 
+	"github.com/netbirdio/netbird/management/internals/karst/bedrock"
 	"github.com/netbirdio/netbird/management/internals/karst/metrichistory"
 )
 
@@ -37,5 +38,39 @@ func TestMergeTrendsTakesWorstCaseCPUAndSumsNetwork(t *testing.T) {
 func TestMergeTrendsOfNothingIsNil(t *testing.T) {
 	if got := mergeTrends(nil); got != nil {
 		t.Fatalf("got %+v, want nil so the field is omitted", got)
+	}
+}
+
+func TestBedrockNocFacts(t *testing.T) {
+	two := [][]byte{{1}, {2}}
+	state := func(q uint32, authorities [][]byte) *bedrock.State {
+		return &bedrock.State{Q: q, Authorities: authorities, HeadSeq: 7, Covered: map[string]bedrock.NodeCoverage{"a": {}}}
+	}
+	cases := []struct {
+		name       string
+		cfg        bedrock.Configuration
+		state      *bedrock.State
+		uncovered  []string
+		wantHealth string
+		wantAlert  string
+	}{
+		{"off reports nothing", bedrock.Configuration{Mode: bedrock.ModeOff}, nil, nil, "", ""},
+		{"on but no ledger is a warning", bedrock.Configuration{Mode: bedrock.ModeAdvisory}, nil, nil, "confirmed", "warning"},
+		{"healthy", bedrock.Configuration{Mode: bedrock.ModeEnforcing}, state(2, two), nil, "confirmed", ""},
+		{"fewer authorities than the quorum", bedrock.Configuration{Mode: bedrock.ModeEnforcing}, state(3, two), nil, "confirmed", "warning"},
+		{"uncovered devices while advisory", bedrock.Configuration{Mode: bedrock.ModeAdvisory}, state(2, two), []string{"x"}, "confirmed", "warning"},
+		{"uncovered devices while enforcing would be cut off", bedrock.Configuration{Mode: bedrock.ModeEnforcing}, state(2, two), []string{"x"}, "confirmed", "critical"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.cfg
+			health, alert, details := bedrockNocFacts(&cfg, tc.state, tc.uncovered)
+			if health != tc.wantHealth || alert != tc.wantAlert {
+				t.Fatalf("health=%q alert=%q, want %q/%q", health, alert, tc.wantHealth, tc.wantAlert)
+			}
+			if len(details) == 0 || details[0].Label != "Mode" {
+				t.Fatalf("details must always lead with the mode: %+v", details)
+			}
+		})
 	}
 }

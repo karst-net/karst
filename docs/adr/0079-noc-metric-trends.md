@@ -41,9 +41,17 @@ of CPU, memory and network rate over **5 minutes, 30 minutes, 4 hours and
   process from `/proc` once a minute under a deployment-wide account, and the
   marker reports itself confirmed because it is answering the request.
   **Bedrock** is not a separate process, so it has no CPU or memory of its
-  own; it reports confirmed health while its mode is advisory or enforcing.
-- The map's marker colour is the worst of the component's admission health
-  and its CPU and memory level (green below 70%, yellow from 70%, red from
+  own. It reports its own state instead: mode, quorum against the number of
+  authorities, ledger head, covered and uncovered devices, as label/value
+  `details`, plus an `alert` that raises its marker -- warning when it is on
+  with no ledger or fewer authorities than the quorum, or has uncovered
+  devices while advisory; critical when it is enforcing with uncovered
+  devices, who would be cut off.
+- Components declared at the same place are fanned out on a small circle
+  (sized in screen pixels, redrawn on zoom) so each shows and can be clicked,
+  instead of only the top marker being reachable.
+- The map's marker colour is the worst of the component's admission health,
+  its own alert and its CPU and memory level (green below 70%, yellow from 70%, red from
   90%). Network has no capacity to measure against, so it is displayed but
   never colours a marker.
 

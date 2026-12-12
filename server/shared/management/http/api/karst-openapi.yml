@@ -2912,6 +2912,21 @@ components:
         trends:
           type: object
           additionalProperties: {$ref: '#/components/schemas/MetricTrend'}
+        # alert: ADR-0079. Raises a marker above what health alone says, for a
+        # component that answers but is itself in a bad state (Bedrock
+        # enforcing with devices it would cut off). Absent when fine.
+        alert: {type: string, enum: [warning, critical]}
+        # details: the component's own figures that are neither a percentage
+        # nor a byte count (Bedrock's quorum and ledger head), as label/value
+        # pairs listed as they come.
+        details:
+          type: array
+          items:
+            type: object
+            required: [label, value]
+            properties:
+              label: {type: string}
+              value: {type: string}
     MetricTrend:
       type: object
       properties:

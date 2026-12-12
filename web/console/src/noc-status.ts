@@ -24,6 +24,10 @@ export function componentLevel(component: NocComponent): Level {
   const signals: Level[] = [];
   if (component.health === "confirmed") signals.push("healthy");
   else if (component.health === "stale") signals.push("warning");
+  // An alert is the component saying its own state is wrong even though it
+  // answers (Bedrock enforcing with devices it would cut off).
+  if (component.alert === "critical") signals.push("danger");
+  else if (component.alert === "warning") signals.push("warning");
   for (const value of [component.cpu_percent, component.mem_percent]) {
     const level = loadLevel(value);
     if (level) signals.push(level);

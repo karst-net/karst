@@ -20,6 +20,7 @@ import { api } from "../api";
 import { Failure, formatBytes, useResource, usePolledResource } from "../common";
 import { TutorialHint } from "../tutorial";
 import { componentLevel, dangerAtPercent, loadLevel, warnAtPercent } from "../noc-status";
+import { spreadPositions } from "../noc-spread";
 
 // maplibre-gl resolves its worker's own URL at runtime relative to wherever
 // its *own* module ends up being served from -- but that resolution is a
@@ -108,13 +109,15 @@ function metricsText(component: NocComponent): string {
 const estavelleHealthState = (estavelle: Estavelle): StatusState =>
   estavelle.health.admission_state === "confirmed" ? "healthy" : estavelle.health.admission_state === "stale" ? "warning" : "unknown";
 
-function componentFeature(component: NocComponent) {
+function componentFeature(component: NocComponent, position: [number, number]) {
   return {
     type: "Feature" as const,
     properties: { id: component.id, kind: component.kind, health: componentLevel(component), label: component.label },
-    geometry: { type: "Point" as const, coordinates: [component.location!.lon, component.location!.lat] },
+    geometry: { type: "Point" as const, coordinates: position },
   };
 }
+
+const componentKey = (component: NocComponent) => `${component.kind}/${component.id}`;
 
 function locationFeature(location: NocLocation) {
   return {
@@ -130,6 +133,9 @@ export function Noc() {
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<MapLibreMap>(undefined);
   const metricMarkers = useRef<Marker[]>([]);
+  // The latest draw of the map's component layers, so a zoom (which changes
+  // how far colocated markers fan out) can redraw without a new poll.
+  const redraw = useRef<() => void>(undefined);
   // Which of the map and the metrics table has the page's space. "split"
   // keeps both, with the table capped and scrolling so the map stays large.
   const [view, setView] = useState<"split" | "map" | "table">("split");
@@ -272,6 +278,7 @@ export function Noc() {
         const kind = event.features?.[0]?.properties?.kind as string | undefined;
         if (id && kind) setSelected({ kind, id });
       });
+      instance.on("zoomend", () => redraw.current?.());
       mapReady.current = true;
     });
     return () => { resizeObserver.disconnect(); mapReady.current = false; instance.remove(); map.current = undefined; };
@@ -305,44 +312,53 @@ export function Noc() {
   // sequenced, since one is a network fetch and the other is WebGL init.
   useEffect(() => {
     if (!mapReady.current || !map.current) return;
-    const estavelleSource = map.current.getSource("estavelles") as GeoJSONSource | undefined;
-    estavelleSource?.setData({ type: "FeatureCollection", features: placed.filter((c) => c.kind === "estavelle").map(componentFeature) });
-    const componentSource = map.current.getSource("components") as GeoJSONSource | undefined;
-    componentSource?.setData({ type: "FeatureCollection", features: placed.filter((c) => c.kind !== "estavelle").map(componentFeature) });
-    tryInitialFit();
+    const instance = map.current;
+    const draw = () => {
+      // Components declared at the same place are fanned out so each shows and
+      // can be clicked (see noc-spread.ts); alone, a component stays put.
+      const positions = spreadPositions(placed.map((c) => ({ key: componentKey(c), lat: c.location!.lat, lon: c.location!.lon })), instance.getZoom());
+      const at = (c: NocComponent) => positions.get(componentKey(c)) ?? [c.location!.lon, c.location!.lat] as [number, number];
+      const estavelleSource = instance.getSource("estavelles") as GeoJSONSource | undefined;
+      estavelleSource?.setData({ type: "FeatureCollection", features: placed.filter((c) => c.kind === "estavelle").map((c) => componentFeature(c, at(c))) });
+      const componentSource = instance.getSource("components") as GeoJSONSource | undefined;
+      componentSource?.setData({ type: "FeatureCollection", features: placed.filter((c) => c.kind !== "estavelle").map((c) => componentFeature(c, at(c))) });
 
-    // Always-visible status: two small gauges under each placed component
-    // that reports CPU or memory, coloured by the same thresholds as the
-    // marker. DOM markers rather than a symbol layer because the map style
-    // carries no glyph source for MapLibre text rendering. Exact figures are
-    // in the tooltip and the table.
-    for (const marker of metricMarkers.current) marker.remove();
-    metricMarkers.current = [];
-    for (const component of placed) {
-      const gauges = ([["CPU", component.cpu_percent], ["Mem", component.mem_percent]] as const).filter(([, value]) => value != null);
-      if (gauges.length === 0) continue;
-      const element = document.createElement("div");
-      element.className = "noc-gauges";
-      element.title = metricsText(component);
-      element.setAttribute("role", "img");
-      element.setAttribute("aria-label", metricsText(component));
-      for (const [name, value] of gauges) {
-        const gauge = document.createElement("span");
-        gauge.className = "noc-gauge";
-        gauge.dataset.level = loadLevel(value) ?? "unknown";
-        const caption = document.createElement("span");
-        caption.textContent = name;
-        const bar = document.createElement("span");
-        bar.className = "noc-gauge-bar";
-        const fill = document.createElement("i");
-        fill.style.width = `${Math.max(2, Math.min(100, value ?? 0))}%`;
-        bar.append(fill);
-        gauge.append(caption, bar);
-        element.append(gauge);
+      // Always-visible status: two small gauges under each placed component
+      // that reports CPU or memory, coloured by the same thresholds as the
+      // marker. DOM markers rather than a symbol layer because the map style
+      // carries no glyph source for MapLibre text rendering. Exact figures are
+      // in the tooltip and the table.
+      for (const marker of metricMarkers.current) marker.remove();
+      metricMarkers.current = [];
+      for (const component of placed) {
+        const gauges = ([["CPU", component.cpu_percent], ["Mem", component.mem_percent]] as const).filter(([, value]) => value != null);
+        if (gauges.length === 0) continue;
+        const element = document.createElement("div");
+        element.className = "noc-gauges";
+        element.title = metricsText(component);
+        element.setAttribute("role", "img");
+        element.setAttribute("aria-label", metricsText(component));
+        for (const [name, value] of gauges) {
+          const gauge = document.createElement("span");
+          gauge.className = "noc-gauge";
+          gauge.dataset.level = loadLevel(value) ?? "unknown";
+          const caption = document.createElement("span");
+          caption.textContent = name;
+          const bar = document.createElement("span");
+          bar.className = "noc-gauge-bar";
+          const fill = document.createElement("i");
+          fill.style.width = `${Math.max(2, Math.min(100, value ?? 0))}%`;
+          bar.append(fill);
+          gauge.append(caption, bar);
+          element.append(gauge);
+        }
+        metricMarkers.current.push(new Marker({ element, anchor: "top", offset: [0, 10] })
+          .setLngLat(at(component)).addTo(instance));
       }
-      metricMarkers.current.push(new Marker({ element, anchor: "top", offset: [0, 10] })
-        .setLngLat([component.location!.lon, component.location!.lat]).addTo(map.current));
-    }
+    };
+    redraw.current = draw;
+    draw();
+    tryInitialFit();
   }, [resource.value]);
 
   useEffect(() => {
@@ -387,7 +403,7 @@ export function Noc() {
           {trendWindows.map((w) => <button key={w.id} type="button" aria-pressed={trendWindow === w.id} onClick={() => setTrendWindow(w.id)}>{w.label}</button>)}
         </span>
       </caption>
-      <thead><tr><th>Component</th><th>Status</th><th>CPU</th><th>CPU trend</th><th>Memory</th><th>Memory trend</th><th>Network rate</th><th>Bytes (cumulative)</th></tr></thead>
+      <thead><tr><th>Component</th><th>Status</th><th>CPU</th><th>CPU trend</th><th>Memory</th><th>Memory trend</th><th>Network rate</th><th>Bytes (cumulative)</th><th>Details</th></tr></thead>
       <tbody>{components.map((component) => {
         const trend = component.trends?.[trendWindow];
         return <tr key={`${component.kind}/${component.id}`}>
@@ -399,6 +415,7 @@ export function Noc() {
           <td>{formatTrend(trend?.mem, formatPercent)}</td>
           <td>{formatTrend(trend?.net, formatRate)}</td>
           <td>{component.bytes != null ? formatBytes(component.bytes) : "—"}</td>
+          <td>{component.details?.length ? component.details.map((d) => `${d.label}: ${d.value}`).join(" · ") : "—"}</td>
         </tr>;
       })}</tbody>
     </table></div>}
@@ -429,6 +446,7 @@ export function Noc() {
           {selectedComponent.location && <p>Location: {selectedComponent.location.label || `${selectedComponent.location.lat}, ${selectedComponent.location.lon}`}</p>}
           {selectedComponent.health && <p>Health: <Status state={healthState(selectedComponent.health)} label={selectedComponent.health} /></p>}
           {selectedComponent.bytes != null && <p>Bytes (cumulative): {formatBytes(selectedComponent.bytes)}</p>}
+          {selectedComponent.details?.map((d) => <p key={d.label}>{d.label}: {d.value}</p>)}
           {(selectedComponent.cpu_percent != null || selectedComponent.mem_percent != null) && <>
             <p>CPU: {formatPercent(selectedComponent.cpu_percent)}</p>
             <p>Memory: {formatPercent(selectedComponent.mem_percent)}</p>

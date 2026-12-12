@@ -1143,6 +1143,24 @@ func (e KubernetesClusterNetworksNetworksKind) Valid() bool {
 	}
 }
 
+// Defines values for NocComponentAlert.
+const (
+	NocComponentAlertCritical NocComponentAlert = "critical"
+	NocComponentAlertWarning  NocComponentAlert = "warning"
+)
+
+// Valid indicates whether the value is a known member of the NocComponentAlert enum.
+func (e NocComponentAlert) Valid() bool {
+	switch e {
+	case NocComponentAlertCritical:
+		return true
+	case NocComponentAlertWarning:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NocComponentHealth.
 const (
 	NocComponentHealthConfirmed NocComponentHealth = "confirmed"
@@ -3198,8 +3216,13 @@ type MySession struct {
 
 // NocComponent defines model for NocComponent.
 type NocComponent struct {
-	Bytes          *int64                  `json:"bytes,omitempty"`
-	CpuPercent     *float32                `json:"cpu_percent,omitempty"`
+	Alert      *NocComponentAlert `json:"alert,omitempty"`
+	Bytes      *int64             `json:"bytes,omitempty"`
+	CpuPercent *float32           `json:"cpu_percent,omitempty"`
+	Details    *[]struct {
+		Label string `json:"label"`
+		Value string `json:"value"`
+	} `json:"details,omitempty"`
 	Health         *NocComponentHealth     `json:"health,omitempty"`
 	Id             string                  `json:"id"`
 	IngressBytes   *int64                  `json:"ingress_bytes,omitempty"`
@@ -3211,6 +3234,9 @@ type NocComponent struct {
 	Packets        *int64                  `json:"packets,omitempty"`
 	Trends         *map[string]MetricTrend `json:"trends,omitempty"`
 }
+
+// NocComponentAlert defines model for NocComponent.Alert.
+type NocComponentAlert string
 
 // NocComponentHealth defines model for NocComponent.Health.
 type NocComponentHealth string

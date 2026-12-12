@@ -1478,6 +1478,11 @@ export type NocComponent = {
     trends?: {
         [key: string]: MetricTrend;
     };
+    alert?: 'warning' | 'critical';
+    details?: Array<{
+        label: string;
+        value: string;
+    }>;
 };
 
 export type MetricTrend = {
