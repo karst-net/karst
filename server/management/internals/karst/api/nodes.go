@@ -5553,21 +5553,25 @@ func (h *handler) updateNode(w http.ResponseWriter, r *http.Request) {
 		}
 		peerRecord.DomainID = *request.DomainID
 	}
-	if _, err := h.peerWriter.UpdatePeer(r.Context(), user.AccountId, user.UserId, peerRecord); err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-	identity, err := h.nodes.Get(peerRecord.Key)
+	// Respond with the peer UpdatePeer stored, not the request-shaped
+	// peerRecord: UpdatePeer re-derives the DNS label from the new name and
+	// target domain, so peerRecord's label is the pre-rename one (#677).
+	updated, err := h.peerWriter.UpdatePeer(r.Context(), user.AccountId, user.UserId, peerRecord)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
 		return
 	}
-	observations, err := h.nodes.SessionObservations(peerRecord.Key)
+	identity, err := h.nodes.Get(updated.Key)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
 		return
 	}
-	util.WriteJSONObject(r.Context(), w, toNodeResponse(peerRecord, identity, postureFromObservations(observations)))
+	observations, err := h.nodes.SessionObservations(updated.Key)
+	if err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
+	util.WriteJSONObject(r.Context(), w, toNodeResponse(updated, identity, postureFromObservations(observations)))
 }
 
 func (h *handler) deleteNode(w http.ResponseWriter, r *http.Request) {
