@@ -13,6 +13,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -400,23 +401,49 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 	// connect because the server could not write a history row would be a
 	// worse outcome than a missing row.
 	var sessionID uint64
-	if s.sessions != nil {
-		var err error
-		if sessionID, err = s.sessions.Opened(ctx, string(nodeID), clientAddr(ctx)); err != nil {
-			log.WithContext(ctx).Warnf("karst: recording session start for %x: %v", nodeID, err)
-		} else if s.sessionChanged != nil {
-			s.sessionChanged(string(nodeID), true)
+	// sessionHandle is the handle the session row and the session-change hook
+	// are recorded under, set once. A known node presents it in its
+	// handshake. A registering node presents none and adopts the handle its
+	// login response assigns, mid-session (spec §5.3), so its row opens then:
+	// recording it under the empty handshake handle would leave the hook
+	// blind to it, and a freshly enrolled route gateway going offline would
+	// never be pushed to anyone (#681).
+	var sessionHandle string
+	openSession := func(handle []byte, authenticated bool) {
+		if s.sessions == nil || sessionHandle != "" || len(handle) == 0 {
+			return
 		}
+		// An envelope's node ID is the client's to choose; only a handle
+		// whose enrolled identity is this session's own may be recorded as
+		// connected.
+		if !authenticated && (s.lookup == nil || !bytes.Equal(s.lookup(handle), identity)) {
+			return
+		}
+		id, err := s.sessions.Opened(ctx, string(handle), clientAddr(ctx))
+		if err != nil {
+			log.WithContext(ctx).Warnf("karst: recording session start for %x: %v", handle, err)
+			return
+		}
+		sessionID, sessionHandle = id, string(handle)
+		if s.sessionChanged != nil {
+			s.sessionChanged(sessionHandle, true)
+		}
+	}
+	if s.sessions != nil {
+		openSession(nodeID, true)
 		defer func() {
+			if sessionHandle == "" {
+				return
+			}
 			// ctx is canceled by the time this runs on a client hangup, and a
 			// canceled context is one no write will be accepted on — so the
 			// close gets its own.
 			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionCloseTimeout)
 			defer cancel()
 			if err := s.sessions.Closed(closeCtx, sessionID); err != nil {
-				log.WithContext(closeCtx).Warnf("karst: recording session end for %x: %v", nodeID, err)
+				log.WithContext(closeCtx).Warnf("karst: recording session end for %x: %v", sessionHandle, err)
 			} else if s.sessionChanged != nil {
-				s.sessionChanged(string(nodeID), false)
+				s.sessionChanged(sessionHandle, false)
 			}
 		}()
 	}
@@ -536,6 +563,7 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 				log.WithContext(ctx).Warnf("karst: envelope from %x rejected: %v", nodeID, err)
 				return status.Error(codes.Unauthenticated, "envelope rejected")
 			}
+			openSession(env.GetNodeId(), false)
 
 			resp, err := s.handler.Handle(ctx, nodeID, identity, payload)
 			if err != nil {
@@ -697,6 +725,11 @@ func (c *Client) Request(payload []byte) ([]byte, error) {
 
 // CloseSend signals no more requests.
 func (c *Client) CloseSend() error { return c.stream.CloseSend() }
+
+// SetNodeID adopts the handle a login response assigned, for the requests
+// that follow on the same connection, as karstd's transport does after
+// registering (spec §5.3).
+func (c *Client) SetNodeID(nodeID []byte) { c.nodeID = nodeID }
 
 // notificationChannelReleaser is implemented by update_channel's
 // PeersUpdateManager: it closes a peer's notification channel only if it is
