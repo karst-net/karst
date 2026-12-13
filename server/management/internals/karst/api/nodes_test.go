@@ -849,6 +849,39 @@ func TestMemberPortalCanRenameAndRevokeOnlyOwnDevice(t *testing.T) {
 	}
 }
 
+// relabelingPeerWriter mirrors the real UpdatePeer's contract: it stores and
+// returns a fresh peer whose DNS label is re-derived from the new name,
+// leaving the caller's argument untouched.
+type relabelingPeerWriter struct{ fakePeers }
+
+func (relabelingPeerWriter) UpdatePeer(_ context.Context, _, _ string, p *peer.Peer) (*peer.Peer, error) {
+	stored := *p
+	stored.DNSLabel = p.Name
+	return &stored, nil
+}
+func (relabelingPeerWriter) DeletePeer(context.Context, string, string, string) error { return nil }
+
+// #677: the admin rename response must carry the label UpdatePeer derived,
+// not the pre-rename one still on the handler's copy of the peer.
+func TestAdminNodeRenameRespondsWithUpdatedDNSLabel(t *testing.T) {
+	peers := fakePeers{{ID: "aven", Key: "handle-a", Name: "1cde94f844b1", DNSLabel: "1cde94f844b1", Meta: peer.PeerSystemMeta{GoOS: "linux"}}}
+	writer := relabelingPeerWriter{peers}
+	router := mux.NewRouter()
+	RegisterEndpoints(fakeNodes{"handle-a": {Handle: "handle-a"}}, peers, writer, nil, nil, nil, nil, nil, nil, scanPermissions{role: types.UserRoleAdmin}, nil, nil, nil, "", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, router)
+	request := httptest.NewRequest(http.MethodPatch, "/karst/v1/nodes/handle-a", strings.NewReader(`{"name":"shannon-aven"}`))
+	request = nbcontext.SetUserAuthInRequest(request, auth.UserAuth{AccountId: "account-a", UserId: "user-a"})
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var body struct {
+		Name     string `json:"name"`
+		DNSLabel string `json:"dns_label"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	require.Equal(t, "shannon-aven", body.Name)
+	require.Equal(t, "shannon-aven", body.DNSLabel)
+}
+
 func TestMemberPortalRevokeAcceptsEscapedHandle(t *testing.T) {
 	handle := "base64/handle+="
 	device := &peer.Peer{ID: "mine", Key: handle, UserID: "user-a"}
