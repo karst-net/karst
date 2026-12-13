@@ -995,13 +995,20 @@ tls_key = "/etc/karst/relay.key"
         let mut c = Config::parse(&text).expect("parses");
         c.adopt_control_pins("https://control.example/api", "aa", "bb");
         let t = c.telemetry.clone().expect("kept");
-        assert_eq!(t.control_url, "https://own.example", "the operator's URL stands");
+        assert_eq!(
+            t.control_url, "https://own.example",
+            "the operator's URL stands"
+        );
         assert!(t.detect_location);
         assert_eq!(t.control_kem_pin.as_deref(), Some("aa"));
 
         c.adopt_control_pins("https://control.example/api", "cc", "dd");
         let t = c.telemetry.expect("kept");
-        assert_eq!(t.control_kem_pin.as_deref(), Some("aa"), "already pinned: untouched");
+        assert_eq!(
+            t.control_kem_pin.as_deref(),
+            Some("aa"),
+            "already pinned: untouched"
+        );
     }
 
     #[test]

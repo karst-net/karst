@@ -6362,13 +6362,15 @@ fn refresh_netmap(
         // this time rather than inventing a 0% for the missing half, which
         // would read as a real measurement instead of "not yet known".
         let resource_sample = resource_sampler.tick();
-        client.set_resource_observation(match (resource_sample.cpu_percent, resource_sample.mem_percent) {
-            (Some(cpu_percent), Some(mem_percent)) => Some(pb::KarstResourceObservation {
-                cpu_percent,
-                mem_percent,
-            }),
-            _ => None,
-        });
+        client.set_resource_observation(
+            match (resource_sample.cpu_percent, resource_sample.mem_percent) {
+                (Some(cpu_percent), Some(mem_percent)) => Some(pb::KarstResourceObservation {
+                    cpu_percent,
+                    mem_percent,
+                }),
+                _ => None,
+            },
+        );
         // This node's own current Resurgence candidate list — read back fresh
         // every tick, same as `sessions` above: it is a live snapshot of
         // interfaces/reflexive state, not a buffer anything queues into
