@@ -156,6 +156,26 @@ func main() {
 		updates := update_channel.NewPeersUpdateManager(nil)
 		netmapRouter.account.updates = updates
 		svc.SubscribeToUpdatesWith(netmapRouter.account, updates)
+		// GitHub issue #681: a route gateway's session opening or closing is
+		// pushed to every node, the way bootstrap.gatewaySessionPush does in
+		// production, so the routing rows can measure an offline gateway's
+		// withdrawal arriving by push rather than by the 60 s poll.
+		push := &control.AccountNotifier{
+			Updates: updates,
+			Peers: func(context.Context, string) ([]string, error) {
+				return netmapRouter.account.allPeerIDs(), nil
+			},
+		}
+		svc.NotifySessionChangesWith(func(handle string, connected bool) {
+			if !netmapRouter.routes.servesRoute(handle) {
+				return
+			}
+			if connected {
+				push.Notify(fixtureAccountID)
+				return
+			}
+			push.NotifyAfter(fixtureAccountID, node.ConnectedGracePeriod+time.Second)
+		})
 	}
 
 	lis, err := net.Listen("tcp", listenAddr())

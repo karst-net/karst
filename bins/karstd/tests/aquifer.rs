@@ -5171,6 +5171,98 @@ fn route_changes_converge_through_push_not_restart() {
     );
 }
 
+/// How long control keeps counting an ended session as connected
+/// (`node.ConnectedGracePeriod`, 15 s) plus the second the server waits past
+/// it before pushing a gateway's departure (GitHub issue #681).
+const GATEWAY_DEPARTURE_DELAY: Duration = Duration::from_secs(16);
+
+/// Time for a restarted gateway node to start and open its control session,
+/// before which nothing can be pushed about its return.
+const GATEWAY_RESTART_ALLOWANCE: Duration = Duration::from_secs(10);
+
+/// **GitHub issue #681**: a route gateway going offline, and coming back,
+/// reaches a recipient by push. Before #681 nothing told a recipient when a
+/// gateway's session ended or began: control withdrew the offline gateway's
+/// offer (`excludeOfflineGateways`, #109) only from the next netmap the
+/// recipient happened to poll for, up to [`REFRESH_BOUND`] later.
+///
+/// Departure is held to [`GATEWAY_DEPARTURE_DELAY`] plus [`PUSH_BOUND`], not
+/// [`PUSH_BOUND`] alone: the server cannot withdraw the offer until the
+/// grace period that absorbs a node's routine reconnect has run out.
+/// Arrival has no such delay.
+///
+/// Node A is the gateway and node B the recipient, as in
+/// [`route_changes_converge_through_push_not_restart`]. A is stopped with
+/// SIGKILL, so its control stream ends when its process does, with no
+/// goodbye for the server to act on early.
+#[test]
+#[ignore = "needs root, network namespaces and a Go toolchain"]
+fn a_gateway_going_offline_and_returning_reaches_recipients_by_push() {
+    if !have_prerequisites() {
+        return;
+    }
+    let (mut net, _pins, _ca) = start_routing_topology("gwpush");
+
+    let gateway_ip = overlay_peer_address(&net, "b", NS_B);
+    let aven_handle = fixture_handle_for(&gateway_ip);
+    assert!(
+        fixture_create_route(&RouteOfferBody {
+            route_id: "dest-lan",
+            prefix: DEST_PREFIX,
+            aven_handle: &aven_handle,
+            metric: 100,
+            masquerade: true,
+            keep_route: false,
+            enabled: None,
+        }),
+        "the fixture rejected the route offer"
+    );
+    assert_push_converges(&net, "the route offer", || {
+        field(&status(&net, "b", NS_B), "offers").as_deref() != Some("0")
+    });
+
+    // A poll that happens to land inside the bound would pass the timing
+    // check without any push, so each step also requires that node B's most
+    // recent push arrived after the step began.
+    let pushed_since = |net: &Aquifer, began: Instant| -> bool {
+        field(&status(net, "b", NS_B), "since_last_push_seconds")
+            .and_then(|s| s.parse::<u64>().ok())
+            .is_some_and(|ago| Duration::from_secs(ago) <= began.elapsed())
+    };
+
+    let stopped = Instant::now();
+    net.stop_node("a", NS_A);
+    assert_converges_within(
+        &net,
+        "the offline gateway's withdrawal",
+        GATEWAY_DEPARTURE_DELAY + PUSH_BOUND,
+        || field(&status(&net, "b", NS_B), "offers").as_deref() == Some("0"),
+    );
+    assert!(
+        pushed_since(&net, stopped),
+        "the withdrawal reached node B without a push after the gateway \
+         stopped\n── node B ──\n{}",
+        status(&net, "b", NS_B)
+    );
+
+    // Measured from the restart, so the bound also covers node A's own
+    // startup and control handshake before its session can open.
+    let restarted = Instant::now();
+    start_node(&mut net, "a", NS_A);
+    assert_converges_within(
+        &net,
+        "the returning gateway's offer",
+        GATEWAY_RESTART_ALLOWANCE + PUSH_BOUND,
+        || field(&status(&net, "b", NS_B), "offers").as_deref() != Some("0"),
+    );
+    assert!(
+        pushed_since(&net, restarted),
+        "the returning gateway's offer reached node B without a push\n\
+         ── node B ──\n{}",
+        status(&net, "b", NS_B)
+    );
+}
+
 /// **GitHub issue #155**: overlapping, rapid-fire pushes with no peer-list
 /// churn, against a control server kept busy with unrelated route traffic —
 /// the exact condition the issue's live trials hit (three genuinely distinct
@@ -5350,7 +5442,20 @@ fn fixture_create_route_spawn(body: &RouteOfferBody<'_>) -> Child {
 /// Polling continues to `REFRESH_BOUND * 2` past the bound before giving up
 /// outright, so a genuine push regression that fell back to poll-only
 /// behavior is reported as a number rather than a bare timeout.
-fn assert_push_converges(net: &Aquifer, what: &str, mut predicate: impl FnMut() -> bool) {
+fn assert_push_converges(net: &Aquifer, what: &str, predicate: impl FnMut() -> bool) {
+    assert_converges_within(net, what, PUSH_BOUND, predicate);
+}
+
+/// [`assert_push_converges`] with a caller-chosen bound, for a change the
+/// server only acts on after a delay of its own (an offline gateway counts
+/// as connected for `node.ConnectedGracePeriod`), so the push is expected at
+/// that delay plus [`PUSH_BOUND`] rather than at [`PUSH_BOUND`].
+fn assert_converges_within(
+    net: &Aquifer,
+    what: &str,
+    bound: Duration,
+    mut predicate: impl FnMut() -> bool,
+) {
     let started = Instant::now();
     let mut elapsed = None;
     while started.elapsed() < REFRESH_BOUND * 2 {
@@ -5371,15 +5476,15 @@ fn assert_push_converges(net: &Aquifer, what: &str, mut predicate: impl FnMut() 
     println!(
         "{what} converged in {:.1}s (push bound {}s)",
         elapsed.as_secs_f64(),
-        PUSH_BOUND.as_secs()
+        bound.as_secs()
     );
     assert!(
-        elapsed <= PUSH_BOUND,
+        elapsed <= bound,
         "{what} took {:.1}s, past the {}s push bound — node B was subscribed \
          the whole time, so a pass this slow means the fallback poll fired \
          instead of the push.\n── node B ──\n{}\n── b.log ──\n{}",
         elapsed.as_secs_f64(),
-        PUSH_BOUND.as_secs(),
+        bound.as_secs(),
         status(net, "b", NS_B),
         net.log("b.log"),
     );
