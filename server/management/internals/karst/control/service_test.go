@@ -631,3 +631,58 @@ func TestNetmapPushDurationRecordedExactlyOncePerPush(t *testing.T) {
 		t.Fatalf("closing the notification channel changed the sample count to %d, want unchanged %d — a closed channel is not a push", got, pushes)
 	}
 }
+
+// A session superseded by a newer one for the same identity must leave the
+// newcomer's notification channel alone. The newcomer cancels the old
+// session and then subscribes, closing the old session's channel; if both
+// reach the old session's select loop together, the choice between them is
+// random, and on the wrong one its cleanup closed whatever channel was
+// current: the newcomer's. That node then received no push for the rest of
+// its session (found by #681's aquifer row, where the recipient heard
+// nothing after a reconnect).
+func TestASupersededSessionNeverClosesItsSuccessorsNotificationChannel(t *testing.T) {
+	f := newFixture(t, nil, nil)
+	defer f.cleanup()
+	const peerID = "peer-under-test"
+	updates := update_channel.NewPeersUpdateManager(nil)
+	f.svc.SubscribeToUpdatesWith(fakePeerLister{peerID: peerID}, updates)
+
+	connect := func(attempt int) context.CancelFunc {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		stream, err := f.client.Session(ctx)
+		if err != nil {
+			cancel()
+			t.Fatalf("attempt %d: connect: %v", attempt, err)
+		}
+		if _, err := control.Dial(stream, f.svc.Pins(), identity.ControlVerifier{}, []byte("node-under-test"),
+			identity.ControlSigner{Key: f.nodeKey}, true); err != nil {
+			cancel()
+			t.Fatalf("attempt %d: handshake: %v", attempt, err)
+		}
+		return cancel
+	}
+
+	previous := connect(-1)
+	for attempt := 0; attempt < 40; attempt++ {
+		current := connect(attempt)
+		// The superseded session's cleanup runs after the newcomer has
+		// subscribed; give it time to run.
+		time.Sleep(50 * time.Millisecond)
+		previous()
+		deadline := time.Now().Add(time.Second)
+		for !updates.HasNotificationChannel(peerID) {
+			if time.Now().After(deadline) {
+				current()
+				t.Fatalf("attempt %d: the superseded session closed its successor's notification channel", attempt)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if !updates.HasNotificationChannel(peerID) {
+			current()
+			t.Fatalf("attempt %d: the successor's notification channel was closed after it subscribed", attempt)
+		}
+		previous = current
+	}
+	previous()
+}
