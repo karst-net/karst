@@ -443,19 +443,25 @@ type nocDetail struct {
 // inside the control plane, so it has no CPU or memory of its own; what can go
 // wrong with it is its state.
 //
-//   - off: nothing to report.
+//   - off: health "off", never an alert -- but the ledger and coverage figures
+//     are still listed, so an operator can see what switching it on would do.
 //   - on, but no ledger yet or fewer authorities than the quorum: warning --
 //     it cannot sign anything.
 //   - uncovered devices: critical when enforcing (they would be cut off),
 //     warning when only advisory.
 func bedrockNocFacts(cfg *bedrock.Configuration, state *bedrock.State, uncovered []string) (health, alert string, details []nocDetail) {
-	details = append(details, nocDetail{"Mode", cfg.Mode})
-	if cfg.Mode == "" || cfg.Mode == bedrock.ModeOff {
-		return "", "", details
+	off := cfg.Mode == "" || cfg.Mode == bedrock.ModeOff
+	mode := cfg.Mode
+	if mode == "" {
+		mode = bedrock.ModeOff
 	}
+	details = append(details, nocDetail{"Mode", mode})
 	health = "confirmed"
+	if off {
+		health = "off"
+	}
 	raise := func(level string) {
-		if alert != "critical" {
+		if !off && alert != "critical" {
 			alert = level
 		}
 	}
@@ -475,7 +481,11 @@ func bedrockNocFacts(cfg *bedrock.Configuration, state *bedrock.State, uncovered
 			details = append(details, nocDetail{"Enforcement", "disabled by a root-signed entry"})
 		}
 	}
-	details = append(details, nocDetail{"Uncovered devices", fmt.Sprintf("%d", len(uncovered))})
+	uncoveredValue := fmt.Sprintf("%d", len(uncovered))
+	if off && len(uncovered) > 0 {
+		uncoveredValue += " (would be cut off if enforcing)"
+	}
+	details = append(details, nocDetail{"Uncovered devices", uncoveredValue})
 	if len(uncovered) > 0 {
 		if cfg.Mode == bedrock.ModeEnforcing && (state == nil || !state.Disabled) {
 			raise("critical")
@@ -2453,22 +2463,22 @@ func (h *handler) nocComponents(w http.ResponseWriter, r *http.Request) {
 		// and its state is a mode and a quorum, so there is no CPU or memory
 		// of its own to report. Its health is whether it is switched on --
 		// advisory or enforcing means the in-process service is answering;
-		// "off" has nothing to be healthy about, so it reports none.
+		// "off" is reported as such, never as unknown.
 		component := nocComponent{Kind: "bedrock", ID: "bedrock", Label: "Bedrock"}
 		state, err := h.bedrockState(r.Context(), user.AccountId)
 		if err != nil {
 			util.WriteError(r.Context(), err, w)
 			return
 		}
-		var uncovered []string
-		if cfg.Mode != "" && cfg.Mode != bedrock.ModeOff {
-			enrolled, err := h.enrolledKeys(r.Context(), user.AccountId, user.UserId)
-			if err != nil {
-				util.WriteError(r.Context(), err, w)
-				return
-			}
-			uncovered = bedrock.UncoveredAt(state, enrolled, time.Now().UTC().Unix())
+		// Coverage is worked out whatever the mode: while off it is what
+		// switching to enforcing would cut off, which is the figure an
+		// operator needs before doing so.
+		enrolled, err := h.enrolledKeys(r.Context(), user.AccountId, user.UserId)
+		if err != nil {
+			util.WriteError(r.Context(), err, w)
+			return
 		}
+		uncovered := bedrock.UncoveredAt(state, enrolled, time.Now().UTC().Unix())
 		component.Health, component.Alert, component.Details = bedrockNocFacts(cfg, state, uncovered)
 		if cfg.LocationLat != nil {
 			component.Location = &geo.Location{Lat: *cfg.LocationLat, Lon: *cfg.LocationLon, Label: cfg.LocationLabel}

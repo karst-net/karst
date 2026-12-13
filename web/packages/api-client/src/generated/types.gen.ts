@@ -1467,7 +1467,7 @@ export type NocComponent = {
     kind: 'estavelle' | 'route' | 'control_plane' | 'bedrock';
     id: string;
     label: string;
-    health?: 'confirmed' | 'stale' | 'unknown';
+    health?: 'confirmed' | 'stale' | 'unknown' | 'off';
     location?: EstavelleLocation;
     bytes?: number;
     packets?: number;

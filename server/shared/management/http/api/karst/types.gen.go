@@ -1164,6 +1164,7 @@ func (e NocComponentAlert) Valid() bool {
 // Defines values for NocComponentHealth.
 const (
 	NocComponentHealthConfirmed NocComponentHealth = "confirmed"
+	NocComponentHealthOff       NocComponentHealth = "off"
 	NocComponentHealthStale     NocComponentHealth = "stale"
 	NocComponentHealthUnknown   NocComponentHealth = "unknown"
 )
@@ -1172,6 +1173,8 @@ const (
 func (e NocComponentHealth) Valid() bool {
 	switch e {
 	case NocComponentHealthConfirmed:
+		return true
+	case NocComponentHealthOff:
 		return true
 	case NocComponentHealthStale:
 		return true

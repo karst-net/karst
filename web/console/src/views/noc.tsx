@@ -408,9 +408,12 @@ export function Noc() {
         const trend = component.trends?.[trendWindow];
         return <tr key={`${component.kind}/${component.id}`}>
           <td>{kindLabel[component.kind] ?? component.kind} — {component.label}</td>
-          <td><Status state={componentLevel(component)} /></td>
-          <td data-level={loadLevel(component.cpu_percent)}>{trend?.cpu ? formatTrend(trend.cpu, formatPercent) : formatPercent(component.cpu_percent)}</td>
-          <td data-level={loadLevel(component.mem_percent)}>{trend?.mem ? formatTrend(trend.mem, formatPercent) : formatPercent(component.mem_percent)}</td>
+          <td><Status state={componentLevel(component)} label={component.health === "off" ? "Off" : undefined} /></td>
+          {/* Bedrock runs inside the control plane: its CPU and memory are the control plane's row, not missing. */}
+          {component.kind === "bedrock" ? <td colSpan={2} className="noc-inherited">Runs in the control plane</td> : <>
+            <td data-level={loadLevel(component.cpu_percent)}>{trend?.cpu ? formatTrend(trend.cpu, formatPercent) : formatPercent(component.cpu_percent)}</td>
+            <td data-level={loadLevel(component.mem_percent)}>{trend?.mem ? formatTrend(trend.mem, formatPercent) : formatPercent(component.mem_percent)}</td>
+          </>}
           <td>{formatTrend(trend?.net, formatRate)}</td>
           <td>{component.bytes != null ? formatBytes(component.bytes) : "—"}</td>
           <td>{component.details?.length ? component.details.map((d) => `${d.label}: ${d.value}`).join(" · ") : "—"}</td>
