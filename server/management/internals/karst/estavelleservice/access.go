@@ -354,5 +354,8 @@ func (s *Store) UpdateAccess(ctx context.Context, id string, desired Service) (*
 		}
 		return nil
 	})
+	if err == nil {
+		s.changed(account)
+	}
 	return &current, err
 }

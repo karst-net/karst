@@ -136,6 +136,16 @@ type Store struct {
 	// Metrics is optional (nil is a valid, no-op value) and drives
 	// management.karst.relay.registry.size.
 	Metrics *telemetry.KarstMetrics
+	// OnChange is optional and is called with the account after a registry
+	// entry is created or deleted, so its nodes can be told to re-fetch the
+	// netmap that lists it (GitHub issue #681). It must not block.
+	OnChange func(accountID string)
+}
+
+func (s *Store) changed(accountID string) {
+	if s.OnChange != nil {
+		s.OnChange(accountID)
+	}
 }
 
 func NewStore(db *gorm.DB) (*Store, error) {
@@ -190,6 +200,7 @@ func (s *Store) Create(ctx context.Context, entry Entry) (*StoredEstavelle, erro
 	}
 	s.invalidateCompiled(accountID, record.ID)
 	s.recordSize(accountID)
+	s.changed(accountID)
 	return record, nil
 }
 
@@ -219,6 +230,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	}
 	s.invalidateCompiled(accountID, id)
 	s.recordSize(accountID)
+	s.changed(accountID)
 	return nil
 }
 

@@ -163,6 +163,12 @@ type Service struct {
 	// control/routes.go's excludeOfflineGateways (GitHub issue #109) depends
 	// on them to know a gateway candidate is actually reachable.
 	sessions SessionRecorder
+	// sessionChanged is optional (GitHub issue #681): called with a node's
+	// handle once its session has been recorded as opened, and again once
+	// recorded as closed, so a route gateway coming or going can be pushed to
+	// the nodes it serves. Only called when sessions is set: without session
+	// rows, nothing reads a gateway's liveness anyway.
+	sessionChanged func(handle string, connected bool)
 	// peers and updates are optional together. Nil means the deployment sends
 	// no server-initiated push and every node stays on the 60 s poll floor —
 	// how the test server and every existing caller of New behave until they
@@ -214,6 +220,13 @@ type SessionCoordinator interface {
 // callers that do not keep session history — the test server, and anything
 // constructing a service for one exchange — are unchanged by its existence.
 func (s *Service) RecordSessionsWith(recorder SessionRecorder) { s.sessions = recorder }
+
+// NotifySessionChangesWith attaches a callback for recorded session opens
+// and closes (GitHub issue #681). It must not block: it runs on the
+// session's own goroutine.
+func (s *Service) NotifySessionChangesWith(changed func(handle string, connected bool)) {
+	s.sessionChanged = changed
+}
 
 // SubscribeToUpdatesWith attaches the deprovisioning-push mechanism
 // (GitHub issues [#72](https://github.com/karst-net/karst/issues/72) and [#73](https://github.com/karst-net/karst/issues/73)): peers resolves a node's handle to the peer row the
@@ -391,6 +404,8 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 		var err error
 		if sessionID, err = s.sessions.Opened(ctx, string(nodeID), clientAddr(ctx)); err != nil {
 			log.WithContext(ctx).Warnf("karst: recording session start for %x: %v", nodeID, err)
+		} else if s.sessionChanged != nil {
+			s.sessionChanged(string(nodeID), true)
 		}
 		defer func() {
 			// ctx is canceled by the time this runs on a client hangup, and a
@@ -400,6 +415,8 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 			defer cancel()
 			if err := s.sessions.Closed(closeCtx, sessionID); err != nil {
 				log.WithContext(closeCtx).Warnf("karst: recording session end for %x: %v", nodeID, err)
+			} else if s.sessionChanged != nil {
+				s.sessionChanged(string(nodeID), false)
 			}
 		}()
 	}

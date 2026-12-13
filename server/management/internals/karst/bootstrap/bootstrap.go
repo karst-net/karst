@@ -316,10 +316,15 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	if err != nil {
 		return nil, fmt.Errorf("karst: compliance draft store: %w", err)
 	}
+	// GitHub issue #681: a change to the Estavelle registry, its grants or a
+	// route's candidates is pushed to the account's nodes rather than left
+	// for their next 60 s poll.
+	netmapPush := newNetmapPusher(sql, s.PeersUpdateManager())
 	relayStore, err := estavellereg.NewStore(db)
 	if err != nil {
 		return nil, fmt.Errorf("karst: relay store: %w", err)
 	}
+	relayStore.OnChange = netmapPush.Notify
 	relayStore.Metrics = karstMetrics
 	usageRelayStore, err := estavelleusage.NewStore(db)
 	if err != nil {
@@ -350,6 +355,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	if err != nil {
 		return nil, fmt.Errorf("karst: relay service store: %w", err)
 	}
+	relayServiceStore.OnChange = netmapPush.Notify
 	relayServiceStore.LifecycleAgents = nodes
 	// ADR-0063/#455: the admin-triggered relay allocation record and its
 	// own state machine, independent of relayServiceStore's access state
@@ -693,6 +699,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	// What makes `/me/sessions` a session history rather than a list of audit
 	// rows with a null end time and a null address.
 	svc.RecordSessionsWith(sessionRecorder{nodes: nodes})
+	svc.NotifySessionChangesWith(gatewaySessionPush(sql, netmapPush))
 	// Drives management.karst.netmap.push.duration.ms (plans/phase-6
 	// /08-observability.md §5 W5).
 	svc.RecordMetricsWith(karstMetrics)
