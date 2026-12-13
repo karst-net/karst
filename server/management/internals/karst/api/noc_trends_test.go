@@ -54,7 +54,9 @@ func TestBedrockNocFacts(t *testing.T) {
 		wantHealth string
 		wantAlert  string
 	}{
-		{"off reports nothing", bedrock.Configuration{Mode: bedrock.ModeOff}, nil, nil, "", ""},
+		{"off reports off, never unknown", bedrock.Configuration{Mode: bedrock.ModeOff}, nil, nil, "off", ""},
+		{"unset mode is off", bedrock.Configuration{}, nil, nil, "off", ""},
+		{"off never alerts, even with devices enforcing would cut off", bedrock.Configuration{Mode: bedrock.ModeOff}, state(3, two), []string{"x"}, "off", ""},
 		{"on but no ledger is a warning", bedrock.Configuration{Mode: bedrock.ModeAdvisory}, nil, nil, "confirmed", "warning"},
 		{"healthy", bedrock.Configuration{Mode: bedrock.ModeEnforcing}, state(2, two), nil, "confirmed", ""},
 		{"fewer authorities than the quorum", bedrock.Configuration{Mode: bedrock.ModeEnforcing}, state(3, two), nil, "confirmed", "warning"},
@@ -68,8 +70,11 @@ func TestBedrockNocFacts(t *testing.T) {
 			if health != tc.wantHealth || alert != tc.wantAlert {
 				t.Fatalf("health=%q alert=%q, want %q/%q", health, alert, tc.wantHealth, tc.wantAlert)
 			}
-			if len(details) == 0 || details[0].Label != "Mode" {
+			if len(details) == 0 || details[0].Label != "Mode" || details[0].Value == "" {
 				t.Fatalf("details must always lead with the mode: %+v", details)
+			}
+			if last := details[len(details)-1]; last.Label != "Uncovered devices" {
+				t.Fatalf("details must always report coverage, whatever the mode: %+v", details)
 			}
 		})
 	}

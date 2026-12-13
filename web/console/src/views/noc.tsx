@@ -398,21 +398,22 @@ export function Noc() {
     </ul>
     {components.length > 0 && <div className="table-wrap noc-table"><table className="noc-metrics">
       <caption>
-        Current metrics and trend (min / mean / max)
+        Metrics over the selected window (min / mean / max)
         <span className="noc-window-switch" role="group" aria-label="Trend window">
           {trendWindows.map((w) => <button key={w.id} type="button" aria-pressed={trendWindow === w.id} onClick={() => setTrendWindow(w.id)}>{w.label}</button>)}
         </span>
       </caption>
-      <thead><tr><th>Component</th><th>Status</th><th>CPU</th><th>CPU trend</th><th>Memory</th><th>Memory trend</th><th>Network rate</th><th>Bytes (cumulative)</th><th>Details</th></tr></thead>
+      <thead><tr><th>Component</th><th>Status</th><th>CPU</th><th>Memory</th><th>Network rate</th><th>Bytes (cumulative)</th><th>Details</th></tr></thead>
       <tbody>{components.map((component) => {
         const trend = component.trends?.[trendWindow];
         return <tr key={`${component.kind}/${component.id}`}>
           <td>{kindLabel[component.kind] ?? component.kind} — {component.label}</td>
-          <td><Status state={componentLevel(component)} /></td>
-          <td data-level={loadLevel(component.cpu_percent)}>{formatPercent(component.cpu_percent)}</td>
-          <td>{formatTrend(trend?.cpu, formatPercent)}</td>
-          <td data-level={loadLevel(component.mem_percent)}>{formatPercent(component.mem_percent)}</td>
-          <td>{formatTrend(trend?.mem, formatPercent)}</td>
+          <td><Status state={componentLevel(component)} label={component.health === "off" ? "Off" : undefined} /></td>
+          {/* Bedrock runs inside the control plane: its CPU and memory are the control plane's row, not missing. */}
+          {component.kind === "bedrock" ? <td colSpan={2} className="noc-inherited">Runs in the control plane</td> : <>
+            <td data-level={loadLevel(component.cpu_percent)}>{trend?.cpu ? formatTrend(trend.cpu, formatPercent) : formatPercent(component.cpu_percent)}</td>
+            <td data-level={loadLevel(component.mem_percent)}>{trend?.mem ? formatTrend(trend.mem, formatPercent) : formatPercent(component.mem_percent)}</td>
+          </>}
           <td>{formatTrend(trend?.net, formatRate)}</td>
           <td>{component.bytes != null ? formatBytes(component.bytes) : "—"}</td>
           <td>{component.details?.length ? component.details.map((d) => `${d.label}: ${d.value}`).join(" · ") : "—"}</td>

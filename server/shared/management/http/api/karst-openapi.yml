@@ -2889,7 +2889,9 @@ components:
         kind: {type: string, enum: [estavelle, route, control_plane, bedrock]}
         id: {type: string}
         label: {type: string}
-        health: {type: string, enum: [confirmed, stale, unknown]}
+        # health: off is Bedrock switched off -- deliberately not running,
+        # which is neither healthy nor unknown.
+        health: {type: string, enum: [confirmed, stale, unknown, "off"]}
         location: {$ref: '#/components/schemas/EstavelleLocation'}
         # bytes/packets/ingress_bytes/ingress_packets: issues #281, #371,
         # #372. Aggregate egress and ingress throughput, populated only

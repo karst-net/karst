@@ -266,12 +266,36 @@ fn root_quorum_genesis_request_sign_and_combine() {
         "combine failed: {}",
         String::from_utf8_lossy(&combined.stderr)
     );
-    let entries =
-        karst_bedrock::decode_log(&std::fs::read(&log).expect("read log")).expect("decode log");
+    let raw = std::fs::read(&log).expect("read log");
+    let entries = karst_bedrock::decode_log(&raw).expect("decode log");
     let state = verify_log(&entries).expect("verify root-quorum genesis");
     assert_eq!(state.k, 2);
     assert_eq!(state.roots.len(), 3);
     assert_eq!(state.q, 1);
+
+    // `verify` and `inspect` take the log exactly as `combine` wrote it (raw
+    // bytes, the form the console uploads), and a hex copy of it as well.
+    let hex_log = scratch("genesis.bedrock.hex", format!("{}\n", hex(&raw)).as_bytes());
+    for subcommand in ["verify", "inspect"] {
+        for path in [&log, &hex_log] {
+            let out = Command::new(bin())
+                .arg(subcommand)
+                .arg(path)
+                .output()
+                .expect("run verify/inspect");
+            assert!(
+                out.status.success(),
+                "{subcommand} {} failed: {}",
+                path.display(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("chain verifies: 1 entries"),
+                "{subcommand} {} did not verify the log",
+                path.display()
+            );
+        }
+    }
 }
 
 /// ADR-0016 end-to-end: a genesis carrying one anchor key enabled through

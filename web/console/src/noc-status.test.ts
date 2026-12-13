@@ -32,6 +32,9 @@ describe("componentLevel", () => {
     expect(componentLevel({ ...base, health: "confirmed", cpu_percent: 3, mem_percent: 95 })).toBe("danger");
     expect(componentLevel({ ...base, health: "confirmed", cpu_percent: 75 })).toBe("warning");
   });
+  it("keeps a switched-off component grey, neither healthy nor a warning", () => {
+    expect(componentLevel({ ...base, health: "off" })).toBe("unknown");
+  });
   it("does not let a missing health hide a real load reading", () => {
     expect(componentLevel({ ...base, cpu_percent: 92 })).toBe("danger");
     expect(componentLevel({ ...base, cpu_percent: 4 })).toBe("healthy");

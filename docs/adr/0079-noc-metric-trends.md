@@ -46,7 +46,10 @@ of CPU, memory and network rate over **5 minutes, 30 minutes, 4 hours and
   `details`, plus an `alert` that raises its marker -- warning when it is on
   with no ledger or fewer authorities than the quorum, or has uncovered
   devices while advisory; critical when it is enforcing with uncovered
-  devices, who would be cut off.
+  devices, who would be cut off. Switched off, its health is `off` (shown as
+  "Off", grey, never "Unknown") and it never alerts, but it still lists its
+  ledger and how many devices enforcing would cut off. The NOC table shows
+  its CPU and memory as running in the control plane rather than as missing.
 - Components declared at the same place are fanned out on a small circle
   (sized in screen pixels, redrawn on zoom) so each shows and can be clicked,
   instead of only the top marker being reachable.
