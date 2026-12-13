@@ -406,8 +406,11 @@ fn pubkey(path: &str, full: bool) -> Result<(), String> {
 }
 
 fn inspect(path: &str) -> Result<(), String> {
-    let text = read_text(path)?;
-    if let Ok(req) = request_from_json(&text) {
+    let bytes = read_bytes(path)?;
+    if let Some(req) = core::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| request_from_json(text).ok())
+    {
         let verified = req.verify().map_err(|e| format!("request: {e}"))?;
         println!("bundle: signing request");
         if let Some(st) = &verified.state {
@@ -427,16 +430,28 @@ fn inspect(path: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    // Not a bundle — try a raw encoded log.
+    // Not a bundle — try an encoded log.
     let entries =
-        decode_log(&unhex(text.trim())?).map_err(|e| format!("not a bundle or log: {e}"))?;
+        decode_log(&log_bytes(bytes)?).map_err(|e| format!("not a bundle or log: {e}"))?;
     print_log(&entries)
 }
 
 fn verify(path: &str) -> Result<(), String> {
-    let text = read_text(path)?;
-    let entries = decode_log(&unhex(text.trim())?).map_err(|e| e.to_string())?;
+    let entries = decode_log(&log_bytes(read_bytes(path)?)?).map_err(|e| e.to_string())?;
     print_log(&entries)
+}
+
+/// An encoded log as a file holds it: `combine` writes the raw bytes (the form
+/// the console uploads), but a log copied out of a request or a terminal is
+/// hex. Hex is recognised only when the whole file is hex digits; a raw log
+/// carries kilobytes of signature bytes, so in practice it never is.
+fn log_bytes(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    let trimmed = bytes.trim_ascii();
+    if !trimmed.is_empty() && trimmed.iter().all(u8::is_ascii_hexdigit) {
+        let text = core::str::from_utf8(trimmed).map_err(|_| "non-hex input".to_owned())?;
+        return unhex(text);
+    }
+    Ok(bytes)
 }
 
 fn print_log(entries: &[karst_bedrock::Entry]) -> Result<(), String> {
