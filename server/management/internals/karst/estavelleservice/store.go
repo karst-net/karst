@@ -76,6 +76,17 @@ type Store struct {
 	LifecycleAgents interface {
 		CheckEstavelleLifecycle(context.Context, string, *gorm.DB) error
 	}
+	// OnChange is optional and is called with the account after a committed
+	// change to which Estavelles its nodes are offered or may use, so they
+	// can be told to re-fetch their netmap (GitHub issue #681). It must not
+	// block.
+	OnChange func(accountID string)
+}
+
+func (s *Store) changed(accountID string) {
+	if s.OnChange != nil {
+		s.OnChange(accountID)
+	}
 }
 
 func NewStore(db *gorm.DB) (*Store, error) {
@@ -165,6 +176,7 @@ func (s *Store) Create(ctx context.Context, service Service) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.changed(account)
 	return &service, nil
 }
 
@@ -193,7 +205,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current Service
 		if err := tx.Where("account_id = ? AND id = ?", account, id).First(&current).Error; err != nil {
 			if err == gorm.ErrRecordNotFound {
@@ -212,6 +224,10 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 		}
 		return tx.Where("account_id = ? AND id = ?", account, id).Delete(&Service{}).Error
 	})
+	if err == nil {
+		s.changed(account)
+	}
+	return err
 }
 
 // Retarget moves service id onto the Estavelle that service interimID
@@ -233,7 +249,7 @@ func (s *Store) Retarget(ctx context.Context, id, interimID, targetPonorID strin
 	if err != nil {
 		return err
 	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current Service
 		if err := tx.Where("account_id = ? AND id = ?", account, id).First(&current).Error; err != nil {
 			if err == gorm.ErrRecordNotFound {
@@ -299,4 +315,10 @@ func (s *Store) Retarget(ctx context.Context, id, interimID, targetPonorID strin
 		}
 		return nil
 	})
+	if err == nil {
+		// The account's nodes are offered the new Estavelle in place of the
+		// old one (#681): push now, not at their next poll.
+		s.changed(account)
+	}
+	return err
 }

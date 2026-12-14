@@ -72,7 +72,13 @@ type pins struct {
 }
 
 func main() {
-	log.SetLevel(log.ErrorLevel)
+	// Quiet by default. The aquifer harness asks for more, into a log it
+	// prints only when a row fails.
+	level := log.ErrorLevel
+	if l, err := log.ParseLevel(os.Getenv("KARST_TESTSERVER_LOG_LEVEL")); err == nil {
+		level = l
+	}
+	log.SetLevel(level)
 
 	static, err := channel.GenerateStatic()
 	if err != nil {
@@ -156,6 +162,32 @@ func main() {
 		updates := update_channel.NewPeersUpdateManager(nil)
 		netmapRouter.account.updates = updates
 		svc.SubscribeToUpdatesWith(netmapRouter.account, updates)
+		// GitHub issue #681: a route gateway's session opening or closing is
+		// pushed to every node, the way bootstrap.gatewaySessionPush does in
+		// production, so the routing rows can measure an offline gateway's
+		// withdrawal arriving by push rather than by the 60 s poll.
+		push := &control.AccountNotifier{
+			Updates: updates,
+			Peers: func(context.Context, string) ([]string, error) {
+				ids := netmapRouter.account.allPeerIDs()
+				for _, id := range ids {
+					log.Printf("karst-testserver: session push to peer %s subscribed=%t", id, updates.HasNotificationChannel(id))
+				}
+				return ids, nil
+			},
+		}
+		svc.NotifySessionChangesWith(func(handle string, connected bool) {
+			serves := netmapRouter.routes.servesRoute(handle)
+			log.Printf("karst-testserver: session %q connected=%t serves_route=%t", handle, connected, serves)
+			if !serves {
+				return
+			}
+			if connected {
+				push.Notify(fixtureAccountID)
+				return
+			}
+			push.NotifyAfter(fixtureAccountID, node.ConnectedGracePeriod+time.Second)
+		})
 	}
 
 	lis, err := net.Listen("tcp", listenAddr())

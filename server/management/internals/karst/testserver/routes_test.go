@@ -184,3 +184,32 @@ func TestRouteRegistryChangesPushToEveryRegisteredPeer(t *testing.T) {
 	await(t, gatewayCh, "delete (gateway)")
 	await(t, recipientCh, "delete (recipient)")
 }
+
+// GitHub issue #681: only an enabled route's gateway counts, so an ordinary
+// node's session pushes nothing.
+func TestRouteRegistryServesRoute(t *testing.T) {
+	account := newMemoryAccount()
+	account.register("gateway-handle", "gateway-host")
+	account.register("laptop-handle", "laptop-host")
+	registry := newRouteRegistry(account)
+	ctx := context.Background()
+	if registry.servesRoute("gateway-handle") {
+		t.Fatal("a node with no route serves nothing")
+	}
+	if err := registry.upsert(ctx, routeOfferRequest{RouteID: "subnet-a", Prefix: "10.20.0.0/16", AvenHandle: "gateway-handle"}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if !registry.servesRoute("gateway-handle") {
+		t.Fatal("the route's gateway serves it")
+	}
+	if registry.servesRoute("laptop-handle") {
+		t.Fatal("an ordinary node serves nothing")
+	}
+	disabled := false
+	if err := registry.upsert(ctx, routeOfferRequest{RouteID: "subnet-a", Prefix: "10.20.0.0/16", AvenHandle: "gateway-handle", Enabled: &disabled}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if registry.servesRoute("gateway-handle") {
+		t.Fatal("a disabled route offers nothing")
+	}
+}

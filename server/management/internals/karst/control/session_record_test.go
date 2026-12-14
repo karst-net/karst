@@ -56,7 +56,7 @@ func (s *recordingSpy) snapshot() ([]string, []string, int, []uint64) {
 }
 
 func TestAnAuthenticatedStreamOpensAndClosesASession(t *testing.T) {
-	f := newFixture(t, nil, nil)
+	f := newEnrolledFixture(t, "node-1")
 	defer f.cleanup()
 	spy := &recordingSpy{}
 	f.svc.RecordSessionsWith(spy)
@@ -67,7 +67,7 @@ func TestAnAuthenticatedStreamOpensAndClosesASession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	cl, err := control.Dial(stream, f.svc.Pins(), identity.ControlVerifier{}, nil,
+	cl, err := control.Dial(stream, f.svc.Pins(), identity.ControlVerifier{}, []byte("node-1"),
 		identity.ControlSigner{Key: f.nodeKey}, true)
 	if err != nil {
 		t.Fatalf("handshake: %v", err)
@@ -136,5 +136,138 @@ func TestARejectedHandshakeRecordsNothing(t *testing.T) {
 	}
 	if opened, _, _, _ := spy.snapshot(); len(opened) != 0 {
 		t.Errorf("a rejected handshake recorded %d session(s)", len(opened))
+	}
+}
+
+// newEnrolledFixture is a fixture whose node is enrolled as handle, with the
+// fixture's own node key.
+func newEnrolledFixture(t *testing.T, handle string) *fixture {
+	t.Helper()
+	var f *fixture
+	f = newFixture(t, func(nodeID []byte) []byte {
+		if string(nodeID) == handle {
+			return f.nodeKey.Public()
+		}
+		return nil
+	}, nil)
+	return f
+}
+
+type sessionChange struct {
+	handle    string
+	connected bool
+}
+
+func (f *fixture) recordSessionChanges() (*recordingSpy, func() []sessionChange) {
+	spy := &recordingSpy{}
+	f.svc.RecordSessionsWith(spy)
+	var mu sync.Mutex
+	var changes []sessionChange
+	f.svc.NotifySessionChangesWith(func(handle string, connected bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		changes = append(changes, sessionChange{handle, connected})
+	})
+	return spy, func() []sessionChange {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]sessionChange(nil), changes...)
+	}
+}
+
+// A node that registers on a connection has no handle when it handshakes; it
+// adopts the one its login response assigns and keeps the connection (spec
+// §5.3). Its session is recorded, and announced, under that handle, once it
+// is in use: under the empty handshake handle, the hook could not tell a
+// route gateway enrolled this way from any other node, and its going offline
+// was never pushed (#681).
+func TestARegisteringNodesSessionIsRecordedUnderTheHandleItAdopts(t *testing.T) {
+	f := newEnrolledFixture(t, "node-1")
+	defer f.cleanup()
+	spy, changes := f.recordSessionChanges()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := f.client.Session(ctx)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	cl, err := control.Dial(stream, f.svc.Pins(), identity.ControlVerifier{}, nil,
+		identity.ControlSigner{Key: f.nodeKey}, true)
+	if err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	if _, err := cl.Request([]byte("login")); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if opened, _, _, _ := spy.snapshot(); len(opened) != 0 {
+		t.Fatalf("recorded %q before the node had a handle", opened)
+	}
+
+	cl.SetNodeID([]byte("node-1"))
+	if _, err := cl.Request([]byte("sync")); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if opened, _, _, _ := spy.snapshot(); len(opened) != 1 || opened[0] != "node-1" {
+		t.Fatalf("sessions opened: %q, want exactly [node-1]", opened)
+	}
+	if _, err := cl.Request([]byte("sync again")); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if opened, _, _, _ := spy.snapshot(); len(opened) != 1 {
+		t.Fatalf("the session was opened again: %q", opened)
+	}
+
+	if err := cl.CloseSend(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	want := []sessionChange{{"node-1", true}, {"node-1", false}}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(changes()) < len(want) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := changes()
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("session changes: %+v, want %+v", got, want)
+	}
+}
+
+// An envelope's node ID is the client's to choose. A session must not be
+// recorded, or announced, under a handle enrolled to another identity: that
+// would let any authenticated node mark someone else's gateway connected.
+func TestASessionIsNeverRecordedUnderAnotherIdentitysHandle(t *testing.T) {
+	other, err := identity.Generate()
+	if err != nil {
+		t.Fatalf("identity: %v", err)
+	}
+	f := newFixture(t, func(nodeID []byte) []byte {
+		if string(nodeID) == "someone-else" {
+			return other.Public()
+		}
+		return nil
+	}, nil)
+	defer f.cleanup()
+	spy, changes := f.recordSessionChanges()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := f.client.Session(ctx)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	cl, err := control.Dial(stream, f.svc.Pins(), identity.ControlVerifier{}, nil,
+		identity.ControlSigner{Key: f.nodeKey}, true)
+	if err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	cl.SetNodeID([]byte("someone-else"))
+	if _, err := cl.Request([]byte("sync")); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if opened, _, _, _ := spy.snapshot(); len(opened) != 0 {
+		t.Fatalf("recorded a session under another identity's handle: %q", opened)
+	}
+	if got := changes(); len(got) != 0 {
+		t.Fatalf("announced a session under another identity's handle: %+v", got)
 	}
 }

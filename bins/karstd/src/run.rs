@@ -6123,7 +6123,10 @@ fn refresh_netmap(
     // still waiting — `push_telemetry.last()` alone can't, since it never
     // resets and would otherwise re-warn on every quiet tick forever.
     let mut last_actioned_pushes = last_reported_pushes;
-    let mut next = Instant::now() + client.refresh_interval();
+    // The held connection, if any, was opened on `load_config`'s runtime,
+    // which is gone: sync now, on this one (see `drop_connection`).
+    client.drop_connection();
+    let mut next = Instant::now();
     // What the server was last told, so a change can be published without
     // waiting for the refresh timer.
     let mut published: Option<[u8; 32]> = None;

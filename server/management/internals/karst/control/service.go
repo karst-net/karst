@@ -13,6 +13,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -163,6 +164,12 @@ type Service struct {
 	// control/routes.go's excludeOfflineGateways (GitHub issue #109) depends
 	// on them to know a gateway candidate is actually reachable.
 	sessions SessionRecorder
+	// sessionChanged is optional (GitHub issue #681): called with a node's
+	// handle once its session has been recorded as opened, and again once
+	// recorded as closed, so a route gateway coming or going can be pushed to
+	// the nodes it serves. Only called when sessions is set: without session
+	// rows, nothing reads a gateway's liveness anyway.
+	sessionChanged func(handle string, connected bool)
 	// peers and updates are optional together. Nil means the deployment sends
 	// no server-initiated push and every node stays on the 60 s poll floor —
 	// how the test server and every existing caller of New behave until they
@@ -214,6 +221,13 @@ type SessionCoordinator interface {
 // callers that do not keep session history — the test server, and anything
 // constructing a service for one exchange — are unchanged by its existence.
 func (s *Service) RecordSessionsWith(recorder SessionRecorder) { s.sessions = recorder }
+
+// NotifySessionChangesWith attaches a callback for recorded session opens
+// and closes (GitHub issue #681). It must not block: it runs on the
+// session's own goroutine.
+func (s *Service) NotifySessionChangesWith(changed func(handle string, connected bool)) {
+	s.sessionChanged = changed
+}
 
 // SubscribeToUpdatesWith attaches the deprovisioning-push mechanism
 // (GitHub issues [#72](https://github.com/karst-net/karst/issues/72) and [#73](https://github.com/karst-net/karst/issues/73)): peers resolves a node's handle to the peer row the
@@ -387,19 +401,49 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 	// connect because the server could not write a history row would be a
 	// worse outcome than a missing row.
 	var sessionID uint64
-	if s.sessions != nil {
-		var err error
-		if sessionID, err = s.sessions.Opened(ctx, string(nodeID), clientAddr(ctx)); err != nil {
-			log.WithContext(ctx).Warnf("karst: recording session start for %x: %v", nodeID, err)
+	// sessionHandle is the handle the session row and the session-change hook
+	// are recorded under, set once. A known node presents it in its
+	// handshake. A registering node presents none and adopts the handle its
+	// login response assigns, mid-session (spec §5.3), so its row opens then:
+	// recording it under the empty handshake handle would leave the hook
+	// blind to it, and a freshly enrolled route gateway going offline would
+	// never be pushed to anyone (#681).
+	var sessionHandle string
+	openSession := func(handle []byte, authenticated bool) {
+		if s.sessions == nil || sessionHandle != "" || len(handle) == 0 {
+			return
 		}
+		// An envelope's node ID is the client's to choose; only a handle
+		// whose enrolled identity is this session's own may be recorded as
+		// connected.
+		if !authenticated && (s.lookup == nil || !bytes.Equal(s.lookup(handle), identity)) {
+			return
+		}
+		id, err := s.sessions.Opened(ctx, string(handle), clientAddr(ctx))
+		if err != nil {
+			log.WithContext(ctx).Warnf("karst: recording session start for %x: %v", handle, err)
+			return
+		}
+		sessionID, sessionHandle = id, string(handle)
+		if s.sessionChanged != nil {
+			s.sessionChanged(sessionHandle, true)
+		}
+	}
+	if s.sessions != nil {
+		openSession(nodeID, true)
 		defer func() {
+			if sessionHandle == "" {
+				return
+			}
 			// ctx is canceled by the time this runs on a client hangup, and a
 			// canceled context is one no write will be accepted on — so the
 			// close gets its own.
 			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionCloseTimeout)
 			defer cancel()
 			if err := s.sessions.Closed(closeCtx, sessionID); err != nil {
-				log.WithContext(closeCtx).Warnf("karst: recording session end for %x: %v", nodeID, err)
+				log.WithContext(closeCtx).Warnf("karst: recording session end for %x: %v", sessionHandle, err)
+			} else if s.sessionChanged != nil {
+				s.sessionChanged(sessionHandle, false)
 			}
 		}()
 	}
@@ -412,15 +456,18 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 	// for a brand new node in this session at all.
 	var subscribedPeerID string
 	var updates chan struct{}
-	// owns tracks whether this session's channel is still the live one for
-	// subscribedPeerID. CreateNotificationChannel closes and replaces any existing
-	// channel for a peer id, so a second connection from the same node clears
-	// this — and the deferred cleanup below must not then CloseChannel a peer
-	// id whose current channel belongs to that other session; CloseChannel
-	// has no way to tell "the channel I made" from "whatever is there now".
-	owns := false
+	// ownChannel is the channel this session created, kept after `updates` is
+	// cleared on seeing it closed. CreateNotificationChannel closes and
+	// replaces any existing channel for a peer id, so a newer connection from
+	// the same node takes over; the deferred cleanup below must then release
+	// only this session's own channel, never the newer one's. Whether this
+	// session's select loop happens to see its channel closed before it sees
+	// its stream end cannot decide that: a superseded session sees both at
+	// once, and used to close its successor's channel, leaving that node
+	// without pushes (TestASupersededSessionNeverClosesItsSuccessorsNotificationChannel).
+	var ownChannel chan struct{}
 	subscribeOnce := func(handle []byte) {
-		if s.updates == nil || updates != nil || len(handle) == 0 {
+		if s.updates == nil || ownChannel != nil || len(handle) == 0 {
 			return
 		}
 		p, err := s.peers.GetPeerByPeerPubKey(ctx, string(handle))
@@ -434,7 +481,7 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 		}
 		subscribedPeerID = p.ID
 		updates = s.updates.CreateNotificationChannel(ctx, subscribedPeerID)
-		owns = true
+		ownChannel = updates
 	}
 	subscribeOnce(nodeID)
 	registered = true
@@ -445,8 +492,8 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 	ctx = stream.Context()
 	if s.updates != nil {
 		defer func() {
-			if owns {
-				s.updates.CloseChannel(context.WithoutCancel(ctx), subscribedPeerID)
+			if ownChannel != nil {
+				releaseNotificationChannel(context.WithoutCancel(ctx), s.updates, subscribedPeerID, ownChannel)
 			}
 		}()
 	}
@@ -516,6 +563,7 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 				log.WithContext(ctx).Warnf("karst: envelope from %x rejected: %v", nodeID, err)
 				return status.Error(codes.Unauthenticated, "envelope rejected")
 			}
+			openSession(env.GetNodeId(), false)
 
 			resp, err := s.handler.Handle(ctx, nodeID, identity, payload)
 			if err != nil {
@@ -554,7 +602,7 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 				// fires for this branch — recording either here would be
 				// the double-count §6 of the observability plan explicitly
 				// calls out to guard against.
-				updates, owns = nil, false
+				updates = nil
 				continue
 			}
 			// karst.netmap.push (§3.4 item 1) and
@@ -677,3 +725,35 @@ func (c *Client) Request(payload []byte) ([]byte, error) {
 
 // CloseSend signals no more requests.
 func (c *Client) CloseSend() error { return c.stream.CloseSend() }
+
+// SetNodeID adopts the handle a login response assigned, for the requests
+// that follow on the same connection, as karstd's transport does after
+// registering (spec §5.3).
+func (c *Client) SetNodeID(nodeID []byte) { c.nodeID = nodeID }
+
+// notificationChannelReleaser is implemented by update_channel's
+// PeersUpdateManager: it closes a peer's notification channel only if it is
+// still the given one.
+type notificationChannelReleaser interface {
+	CloseNotificationChannelIfCurrent(ctx context.Context, peerID string, ch chan struct{}) bool
+}
+
+// releaseNotificationChannel closes this session's own notification channel
+// for peerID, and nothing a newer session has put in its place. An updates
+// manager that cannot compare channels is closed only if the channel is
+// still the session's, as far as an unlocked check can tell: no worse than
+// before this existed.
+func releaseNotificationChannel(ctx context.Context, updates network_map.PeersUpdateManager, peerID string, mine chan struct{}) {
+	if r, ok := updates.(notificationChannelReleaser); ok {
+		r.CloseNotificationChannelIfCurrent(ctx, peerID, mine)
+		return
+	}
+	select {
+	case _, open := <-mine:
+		if !open {
+			return // replaced: the channel is the newer session's now
+		}
+	default:
+	}
+	updates.CloseChannel(ctx, peerID)
+}

@@ -809,6 +809,20 @@ impl Client {
         Ok(())
     }
 
+    /// Let go of the held connection, so the next sync opens a new one.
+    ///
+    /// A connection's reader task lives on the tokio runtime that opened it.
+    /// `load_config`'s first sync runs on a runtime that is dropped when it
+    /// returns, taking that reader with it: the server sees the session end
+    /// and the connection is dead before the refresh loop first uses it. The
+    /// refresh loop calls this before its first sync so it connects on its
+    /// own runtime at once, instead of finding out on a failed request
+    /// seconds later, which left the node without a session, or pushes, for
+    /// that long (#681).
+    pub fn drop_connection(&mut self) {
+        self.conn = None;
+    }
+
     /// A signal that fires whenever this client's held connection has an
     /// unprompted push waiting — GitHub issues [#72](https://github.com/karst-net/karst/issues/72) and [#73](https://github.com/karst-net/karst/issues/73). Stable across reconnects;
     /// see the `pushed` field.

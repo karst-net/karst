@@ -48,5 +48,6 @@ func (s *Store) SetModes(ctx context.Context, id string, ponorEnabled bool) (*Se
 	if err != nil {
 		return nil, err
 	}
+	s.changed(account)
 	return &service, nil
 }

@@ -111,6 +111,9 @@ func (s *Store) SetPublication(ctx context.Context, mode string) (Publication, e
 		}
 		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "account_id"}}, DoUpdates: clause.AssignmentColumns([]string{"mode"})}).Create(&value).Error
 	})
+	if err == nil {
+		s.changed(account)
+	}
 	if strings.HasSuffix(value.Mode, "-v3") {
 		value.Mode = strings.TrimSuffix(value.Mode, "-v3")
 		value.SchemaVersion = 3

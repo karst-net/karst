@@ -329,3 +329,31 @@ func TestCloseChannel(t *testing.T) {
 		t.Error("Error closing the channel")
 	}
 }
+
+func TestCloseNotificationChannelIfCurrentLeavesAReplacementAlone(t *testing.T) {
+	ctx := context.Background()
+	p := NewPeersUpdateManager(nil)
+	first := p.CreateNotificationChannel(ctx, "peer")
+	second := p.CreateNotificationChannel(ctx, "peer")
+	if p.CloseNotificationChannelIfCurrent(ctx, "peer", first) {
+		t.Fatal("closed a channel that had already been replaced")
+	}
+	if !p.HasNotificationChannel("peer") {
+		t.Fatal("releasing the replaced channel removed its replacement")
+	}
+	p.SendNotification(ctx, "peer")
+	select {
+	case <-second:
+	default:
+		t.Fatal("a push no longer reaches the replacement")
+	}
+	if !p.CloseNotificationChannelIfCurrent(ctx, "peer", second) {
+		t.Fatal("did not close the current channel")
+	}
+	if p.HasNotificationChannel("peer") {
+		t.Fatal("the current channel is still registered after closing it")
+	}
+	if _, open := <-second; open {
+		t.Fatal("the closed channel is still open")
+	}
+}

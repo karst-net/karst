@@ -126,6 +126,20 @@ func (r *routeRegistry) upsert(ctx context.Context, req routeOfferRequest) error
 	return nil
 }
 
+// servesRoute reports whether handle is the gateway of any enabled route —
+// the fixture's counterpart of bootstrap.servesRoute. Routes here name their
+// gateway by handle directly (see upsert), and there are no peer groups.
+func (r *routeRegistry) servesRoute(handle string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, rt := range r.routes {
+		if rt.Enabled && rt.Peer == handle {
+			return true
+		}
+	}
+	return false
+}
+
 // delete removes a route offer entirely — `DELETE /routes?id=<route_id>`.
 // Reports whether anything was there, matching `memoryAccount.remove`'s own
 // convention.

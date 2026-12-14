@@ -201,6 +201,24 @@ func (p *PeersUpdateManager) closeChannel(ctx context.Context, peerID string) {
 	}
 }
 
+// CloseNotificationChannelIfCurrent closes peerID's notification channel only
+// if it is still ch, and reports whether it did. A session that created ch
+// releases it with this rather than CloseChannel: if a newer session for the
+// same peer has replaced ch, the channel now registered is the newer
+// session's, and closing it would cut that session off from every push.
+func (p *PeersUpdateManager) CloseNotificationChannelIfCurrent(ctx context.Context, peerID string, ch chan struct{}) bool {
+	p.channelsMux.Lock()
+	defer p.channelsMux.Unlock()
+	current, ok := p.notificationChannels[peerID]
+	if !ok || current != ch {
+		return false
+	}
+	delete(p.notificationChannels, peerID)
+	close(current)
+	log.WithContext(ctx).Debugf("closed notification channel for peer %s", peerID)
+	return true
+}
+
 // CloseChannels closes updates channel for each given peer
 func (p *PeersUpdateManager) CloseChannels(ctx context.Context, peerIDs []string) {
 	start := time.Now()

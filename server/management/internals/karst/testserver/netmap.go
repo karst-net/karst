@@ -64,6 +64,9 @@ type memoryAccount struct {
 	updates network_map.PeersUpdateManager
 }
 
+// fixtureAccountID is the one account every fixture peer belongs to.
+const fixtureAccountID = "fixture-account"
+
 func newMemoryAccount() *memoryAccount {
 	return &memoryAccount{peers: map[string]*nbpeer.Peer{}, next: 1}
 }
@@ -81,7 +84,7 @@ func (m *memoryAccount) register(handle, hostname string) *nbpeer.Peer {
 	p := &nbpeer.Peer{
 		ID:        fmt.Sprintf("peer-%d", m.next),
 		Key:       handle,
-		AccountID: "fixture-account",
+		AccountID: fixtureAccountID,
 		UserID:    "fixture-user",
 		DNSLabel:  hostname,
 		IP:        netip.AddrFrom4([4]byte{100, 64, 0, byte(m.next)}),
