@@ -163,11 +163,17 @@ func main() {
 		push := &control.AccountNotifier{
 			Updates: updates,
 			Peers: func(context.Context, string) ([]string, error) {
-				return netmapRouter.account.allPeerIDs(), nil
+				ids := netmapRouter.account.allPeerIDs()
+				for _, id := range ids {
+					log.Printf("karst-testserver: session push to peer %s subscribed=%t", id, updates.HasNotificationChannel(id))
+				}
+				return ids, nil
 			},
 		}
 		svc.NotifySessionChangesWith(func(handle string, connected bool) {
-			if !netmapRouter.routes.servesRoute(handle) {
+			serves := netmapRouter.routes.servesRoute(handle)
+			log.Printf("karst-testserver: session %q connected=%t serves_route=%t", handle, connected, serves)
+			if !serves {
 				return
 			}
 			if connected {

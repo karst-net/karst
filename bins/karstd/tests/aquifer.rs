@@ -5482,11 +5482,13 @@ fn assert_converges_within(
         elapsed <= bound,
         "{what} took {:.1}s, past the {}s push bound — node B was subscribed \
          the whole time, so a pass this slow means the fallback poll fired \
-         instead of the push.\n── node B ──\n{}\n── b.log ──\n{}",
+         instead of the push.\n── node B ──\n{}\n── b.log ──\n{}\n── a.log ──\n{}\n── server.log ──\n{}",
         elapsed.as_secs_f64(),
         bound.as_secs(),
         status(net, "b", NS_B),
         net.log("b.log"),
+        net.log("a.log"),
+        net.log("server.log"),
     );
 }
 
