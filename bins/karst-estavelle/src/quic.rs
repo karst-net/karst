@@ -237,7 +237,7 @@ pub async fn serve_on(endpoint: quinn::Endpoint, ctx: Arc<Ctx>) {
 pub async fn serve_until(
     endpoint: quinn::Endpoint,
     ctx: Arc<Ctx>,
-    shutdown: impl std::future::Future<Output = ()>,
+    shutdown: impl std::future::Future<Output = impl Send>,
 ) {
     let Ok(addr) = endpoint.local_addr() else {
         return;
@@ -257,7 +257,7 @@ pub async fn serve_until(
                 let ctx = Arc::clone(&ctx);
                 tokio::spawn(Box::pin(async move { serve(incoming, ctx).await }));
             }
-            () = &mut shutdown => {
+            _ = &mut shutdown => {
                 eprintln!("karst-estavelle: shutting down (quic)");
                 return;
             }

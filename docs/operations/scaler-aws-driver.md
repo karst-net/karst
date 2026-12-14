@@ -114,6 +114,14 @@ verified against a real EC2 instance in this environment** — confirm
 this before relying on it in production, the same caveat the Kubernetes
 driver's own deployment doc gives for a real cluster.
 
+That path tells clients the relay is **restarting**, which is wrong for an
+instance being destroyed: they wait a grace window for it to come back. A
+relay that is going away for good should send the retirement notice instead
+(`ponor-v1.md` §7.6, ADR-0080), so clients move at once. Either send it
+`SIGUSR2` before stopping the instance, or set
+`KARST_ESTAVELLE_SHUTDOWN_NOTICE=retire` in its environment so that a plain
+`SIGTERM` retires it.
+
 ## Configuring `karst-scaler drive` to use this driver
 
 ```toml
