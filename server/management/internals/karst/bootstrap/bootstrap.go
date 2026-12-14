@@ -666,6 +666,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		// same Policy/PolicyStore fallback NetmapHandler uses below.
 		permit: &control.PermitHandler{Store: complianceStore, Peers: peers, Draft: complianceDraftStore.CurrentDraft, Policy: pol, PolicyStore: policyStore},
 		netmap: &control.NetmapHandler{
+			Metrics:             karstMetrics,
 			ComplianceIngestion: true,
 			CompliancePermit:    true,
 			Nodes:               nodes,
