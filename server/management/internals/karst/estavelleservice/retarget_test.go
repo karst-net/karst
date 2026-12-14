@@ -49,7 +49,10 @@ func TestRetargetMovesAServiceOntoItsReplacementEstavelle(t *testing.T) {
 	require.True(t, allowed(replacement.ID, "a", "laptop-key"), "the interim grant admits the allocation's groups")
 	require.False(t, allowed(replacement.ID, "other-account", "laptop-key"))
 
+	var changed []string
+	s.OnChange = func(accountID string) { changed = append(changed, accountID) }
 	require.NoError(t, s.Retarget(ctx, "primary", "primary-replace", replacement.ID))
+	require.Equal(t, []string{"a"}, changed, "a cutover is pushed to the account's nodes (#681)")
 
 	var services []Service
 	require.NoError(t, s.db.Where("account_id = ?", "a").Find(&services).Error)
@@ -86,6 +89,7 @@ func TestRetargetRefusesAnInterimGrantForAnotherEstavelle(t *testing.T) {
 	ctx := WithAccount(context.Background(), "a")
 	_, err := s.Create(ctx, svc)
 	require.NoError(t, err)
+	s.OnChange = func(string) { t.Fatal("a refused retarget reported a change") }
 	err = s.Retarget(ctx, "primary", "missing", "some-other-estavelle")
 	require.ErrorIs(t, err, ErrNotFound)
 	err = s.Retarget(ctx, "primary", "primary", "some-other-estavelle")

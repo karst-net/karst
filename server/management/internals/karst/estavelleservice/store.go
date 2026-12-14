@@ -249,7 +249,7 @@ func (s *Store) Retarget(ctx context.Context, id, interimID, targetPonorID strin
 	if err != nil {
 		return err
 	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current Service
 		if err := tx.Where("account_id = ? AND id = ?", account, id).First(&current).Error; err != nil {
 			if err == gorm.ErrRecordNotFound {
@@ -315,4 +315,10 @@ func (s *Store) Retarget(ctx context.Context, id, interimID, targetPonorID strin
 		}
 		return nil
 	})
+	if err == nil {
+		// The account's nodes are offered the new Estavelle in place of the
+		// old one (#681): push now, not at their next poll.
+		s.changed(account)
+	}
+	return err
 }
