@@ -5,6 +5,7 @@ package control
 
 import (
 	"fmt"
+	gproto "google.golang.org/protobuf/proto"
 	"sort"
 
 	"github.com/netbirdio/netbird/management/server/types"
@@ -173,4 +174,69 @@ func projectRouteOffers(networkMap *types.NetworkMap, self string, offlineExitGr
 		return string(offers[i].GetAvenId()) < string(offers[j].GetAvenId())
 	})
 	return offers, skipped
+}
+
+// retiringChecker is what markRetiringCandidates needs of the node store, for
+// the same reason connectedChecker exists.
+type retiringChecker interface {
+	RetiringHandles(handles []string) (map[string]struct{}, error)
+}
+
+// markRetiringCandidates flags every RECIPIENT offer whose Aven is retiring
+// (ADR-0080, #682). The offer itself stays: retiring is a preference the
+// node applies when ranking candidates, never a withdrawal, so a route whose
+// only candidate is retiring keeps working. An AVEN (self) offer is never
+// flagged; it describes what the node itself serves.
+//
+// The caller only calls this for a node declaring retiring_schema >= 1.
+func markRetiringCandidates(offers []*proto.KarstRouteOffer, nodes retiringChecker) error {
+	var avens []string
+	for _, offer := range offers {
+		if offer.GetRole() == proto.KarstRouteRole_KARST_ROUTE_ROLE_RECIPIENT {
+			avens = append(avens, string(offer.GetAvenId()))
+		}
+	}
+	if len(avens) == 0 {
+		return nil
+	}
+	retiring, err := nodes.RetiringHandles(avens)
+	if err != nil {
+		return fmt.Errorf("retiring Avens: %w", err)
+	}
+	for _, offer := range offers {
+		if offer.GetRole() != proto.KarstRouteRole_KARST_ROUTE_ROLE_RECIPIENT {
+			continue
+		}
+		if _, ok := retiring[string(offer.GetAvenId())]; ok {
+			offer.Retiring = true
+		}
+	}
+	return nil
+}
+
+// gateRetiringEstavelles returns relays as a node declaring schema should see
+// them: unchanged for retiring_schema >= 1, and otherwise with no Estavelle
+// marked retiring, so an older node sees a retiring one as an ordinary one
+// rather than misreading a field it does not know. The entries it changes are
+// copies; relays may be shared with a cache.
+func gateRetiringEstavelles(relays []*proto.KarstEstavelle, schema uint32) []*proto.KarstEstavelle {
+	if schema >= 1 {
+		return relays
+	}
+	var out []*proto.KarstEstavelle
+	for i, relay := range relays {
+		if !relay.GetRetiring() {
+			continue
+		}
+		if out == nil {
+			out = append([]*proto.KarstEstavelle(nil), relays...)
+		}
+		ordinary := gproto.Clone(relay).(*proto.KarstEstavelle)
+		ordinary.Retiring = false
+		out[i] = ordinary
+	}
+	if out == nil {
+		return relays
+	}
+	return out
 }

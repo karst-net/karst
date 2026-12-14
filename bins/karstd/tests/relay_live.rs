@@ -157,6 +157,7 @@ async fn start_relay_with(tag: &str, nodes: &[&Identity], quic: bool) -> Running
         estavelle_id: karst_estavelle::sign::estavelle_id(&identity_key),
         identity_key: identity_key.clone(),
         region: "test".to_owned(),
+        retiring: false,
     };
     let relay_quic = quic_addr.map(|addr| Estavelle {
         address: addr.to_string(),
@@ -164,6 +165,7 @@ async fn start_relay_with(tag: &str, nodes: &[&Identity], quic: bool) -> Running
         estavelle_id: karst_estavelle::sign::estavelle_id(&identity_key),
         identity_key,
         region: "test".to_owned(),
+        retiring: false,
     });
 
     Running {

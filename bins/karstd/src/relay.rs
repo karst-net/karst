@@ -975,6 +975,7 @@ mod tests {
             estavelle_id: h.finalize().into(),
             identity_key,
             region: "test".to_owned(),
+            retiring: false,
         }
     }
 

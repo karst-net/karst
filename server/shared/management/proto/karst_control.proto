@@ -215,6 +215,16 @@ message KarstNetmapRequest {
   // report, the same "neither source has one" posture location fields
   // already take elsewhere on this request.
   KarstResourceObservation resource_observation = 15;
+
+  // Additive compatibility declaration, the same pattern
+  // `exit_availability_schema` above uses — ADR-0080. 1 means this node
+  // understands `KarstEstavelle.retiring` and `KarstRouteOffer.retiring`:
+  // it moves its home off a retiring Estavelle and ranks a retiring route
+  // candidate below every other one, while still using either when there is
+  // no alternative. A server MUST NOT set either flag for a node declaring
+  // less than 1; such a node sees a retiring resource as an ordinary one,
+  // never as gone.
+  uint32 retiring_schema = 16;
 }
 
 // KarstRouteObservation is one route's egress and ingress bytes/packets
@@ -457,6 +467,12 @@ message KarstEstavelle {
   // Operator-declared location for the NOC view's map (ADR-0046 §1). Absent
   // means "location unknown" — never inferred from an address via GeoIP.
   EstavelleLocation location = 6;
+  // Still serving, but nodes should move off it now — ADR-0080's
+  // make-before-break replacement. A node never chooses a retiring Estavelle
+  // as home while another is eligible, and moves a home it holds on one;
+  // with no alternative it keeps using it. Only sent to a node declaring
+  // `KarstNetmapRequest.retiring_schema >= 1`.
+  bool retiring = 7;
 }
 
 // EstavelleLocation is an operator-declared point on the NOC map (ADR-0046 §1).
@@ -708,6 +724,13 @@ message KarstRouteOffer {
   // because it is simply not true, the latter because that case still
   // withdraws the offer entirely, as before this field existed.
   bool aven_offline = 11;
+
+  // This candidate is still serving, but is being replaced — ADR-0080. A
+  // node ranks it below every candidate of the same route that is not
+  // retiring, keeping the route ID (and so a selected exit) unchanged, and
+  // still uses it when it is the only one. Only sent to a node declaring
+  // `KarstNetmapRequest.retiring_schema >= 1`.
+  bool retiring = 12;
 }
 
 enum KarstRouteKind {

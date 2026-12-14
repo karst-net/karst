@@ -107,6 +107,12 @@ type Identity struct {
 	// unconditional SetExitAvailabilitySchema call.
 	ExitAvailabilitySchema uint32 `gorm:"not null;default:0"`
 
+	// Retiring marks an Aven that still serves but that nodes should move
+	// their routes off now: ADR-0080's make-before-break replacement (#682).
+	// Its route offers carry KarstRouteOffer.retiring to nodes that
+	// understand it, which rank it below every other candidate.
+	Retiring bool `gorm:"not null;default:false"`
+
 	// Candidates is this node's own self-reported AVEN candidate list
 	// (`karst_control.proto`'s `KarstNetmapRequest.candidates`), order
 	// preserved, redistributed to this node's peers as

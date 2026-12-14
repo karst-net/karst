@@ -60,6 +60,12 @@ type StoredEstavelle struct {
 	LocationLat   *float64 `json:"-"`
 	LocationLon   *float64 `json:"-"`
 	LocationLabel string   `json:"-"`
+
+	// Retiring marks an Estavelle that still serves but that nodes should
+	// move off now: ADR-0080's make-before-break replacement (#682). It
+	// stays registered, and stays the home of any node with nowhere else to
+	// go, until it is deenrolled.
+	Retiring bool `gorm:"not null;default:false" json:"retiring,omitempty"`
 }
 
 func (StoredEstavelle) TableName() string { return "karst_estavelles" }
@@ -230,6 +236,34 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	}
 	s.invalidateCompiled(accountID, id)
 	s.recordSize(accountID)
+	s.changed(accountID)
+	return nil
+}
+
+// SetRetiring marks an Estavelle retiring, or no longer retiring (#682,
+// ADR-0080): nodes move their homes off a retiring one, keeping it only
+// when there is nowhere else to go. The change is pushed to the account's
+// nodes at once.
+func (s *Store) SetRetiring(ctx context.Context, id string, retiring bool) error {
+	accountID, err := accountFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	var existing StoredEstavelle
+	if err := s.db.Where("account_id = ? AND id = ?", accountID, id).First(&existing).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("relay registry: lookup: %w", err)
+	}
+	if existing.Retiring == retiring {
+		return nil
+	}
+	if err := s.db.Model(&StoredEstavelle{}).Where("account_id = ? AND id = ?", accountID, id).
+		Update("retiring", retiring).Error; err != nil {
+		return fmt.Errorf("relay registry: set retiring: %w", err)
+	}
+	s.invalidateCompiled(accountID, id)
 	s.changed(accountID)
 	return nil
 }
@@ -679,6 +713,7 @@ func cloneRelay(relay *proto.KarstEstavelle) *proto.KarstEstavelle {
 		IdentityKey:   append([]byte(nil), relay.IdentityKey...),
 		Region:        relay.Region,
 		TlsServerName: relay.TlsServerName,
+		Retiring:      relay.Retiring,
 	}
 	if relay.Location != nil {
 		cloned.Location = &proto.EstavelleLocation{Lat: relay.Location.Lat, Lon: relay.Location.Lon, Label: relay.Location.Label}
@@ -691,5 +726,10 @@ func (r StoredEstavelle) ToProto() (*proto.KarstEstavelle, error) {
 	if r.LocationLat != nil {
 		entry.Location = &Location{Lat: *r.LocationLat, Lon: *r.LocationLon, Label: r.LocationLabel}
 	}
-	return Compile(entry)
+	relay, err := Compile(entry)
+	if err != nil {
+		return nil, err
+	}
+	relay.Retiring = r.Retiring
+	return relay, nil
 }

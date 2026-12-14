@@ -501,6 +501,7 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 			return nil, fmt.Errorf("relay group access: %w", err)
 		}
 	}
+	relays = gateRetiringEstavelles(relays, req.GetRetiringSchema())
 	// Loaded once and reused for every peer below, rather than re-read per
 	// peer: a rotation landing mid-response must not hand out a mix of old-
 	// and new-epoch PSKs within what is supposed to be one consistent
@@ -575,6 +576,11 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 		resp.Routes, skipped = projectRouteOffers(networkMap, self, offlineExitGroups)
 		for _, err := range skipped {
 			log.WithContext(ctx).Warnf("karst: leaving a route out of node %s's netmap: %v", self, err)
+		}
+		if h.Nodes != nil && req.GetRetiringSchema() >= 1 {
+			if err := markRetiringCandidates(resp.Routes, h.Nodes); err != nil {
+				return nil, fmt.Errorf("project routes: %w", err)
+			}
 		}
 		// ADR-0068, the same discipline as the gateway_ingress_schema gate
 		// below: a node that never declared dns_zone_affinity_schema >= 1
@@ -1372,6 +1378,12 @@ func NetmapVersion(resp *proto.KarstNetmapResponse) uint64 {
 		writeField(h, relay.GetEstavelleId())
 		writeField(h, relay.GetIdentityKey())
 		writeField(h, []byte(relay.GetRegion()))
+		// ADR-0080 (#682): hashed only when set, so that every netmap
+		// without a retiring Estavelle (which is every netmap a node below
+		// retiring_schema 1 is ever sent) keeps the version it always had.
+		if relay.GetRetiring() {
+			writeField(h, []byte("retiring"))
+		}
 	}
 
 	// Route offers are first-class authenticated content. In particular, an
@@ -1413,6 +1425,11 @@ func NetmapVersion(resp *proto.KarstNetmapResponse) uint64 {
 			binary.BigEndian.PutUint32(buf[:4], 0)
 		}
 		h.Write(buf[:4])
+		// ADR-0080 (#682): only when set, the same reason as
+		// KarstEstavelle.retiring above.
+		if route.GetRetiring() {
+			writeField(h, []byte("retiring"))
+		}
 	}
 	writeField(h, []byte("karst-dns"))
 	dns := resp.GetDnsConfig()

@@ -2544,7 +2544,10 @@ type Estavelle struct {
 	// LocationSource Which source location came from (ADR-0048) -- detected (cloud instance metadata) overrides declared (operator-entered) when both exist. Absent along with location when neither source has one. Server-derived; never accepted from callers, so it lives here rather than on EstavelleCreate.
 	LocationSource *EstavelleLocationSource `json:"location_source,omitempty"`
 	Region         string                   `json:"region"`
-	TlsServerName  *string                  `json:"tls_server_name,omitempty"`
+
+	// Retiring Still serving, but nodes move their homes off it now (ADR-0080 make-before-break replacement). Set by control during a replacement; never accepted from callers.
+	Retiring      *bool   `json:"retiring,omitempty"`
+	TlsServerName *string `json:"tls_server_name,omitempty"`
 }
 
 // EstavelleLocationSource Which source location came from (ADR-0048) -- detected (cloud instance metadata) overrides declared (operator-entered) when both exist. Absent along with location when neither source has one. Server-derived; never accepted from callers, so it lives here rather than on EstavelleCreate.
