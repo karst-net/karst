@@ -130,3 +130,20 @@ func TestAccountNotifierToleratesMissingPiecesAndLookupErrors(t *testing.T) {
 	timers.fire()
 	require.True(t, pending(channels["laptop"]), "and the next change pushes again")
 }
+
+// #683: the generation advances when a push goes out, not when it is asked
+// for: until then the change it covers may not have taken effect, and a
+// device fetching in between must not be counted as having it.
+func TestAccountNotifierAdvancesTheGenerationAsThePushGoesOut(t *testing.T) {
+	n, timers, _, _ := notifierFixture(t, map[string][]string{"a": {"laptop"}})
+	var bumped []string
+	n.Generation = func(_ context.Context, accountID string) (uint64, error) {
+		bumped = append(bumped, accountID)
+		return uint64(len(bumped)), nil
+	}
+	n.NotifyAfter("a", 16*time.Second)
+	n.Notify("a")
+	require.Empty(t, bumped, "nothing advances before the push goes out")
+	timers.fire()
+	require.Equal(t, []string{"a"}, bumped, "one push, one generation")
+}

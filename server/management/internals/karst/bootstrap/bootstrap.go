@@ -319,7 +319,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	// GitHub issue #681: a change to the Estavelle registry, its grants or a
 	// route's candidates is pushed to the account's nodes rather than left
 	// for their next 60 s poll.
-	netmapPush := newNetmapPusher(sql, s.PeersUpdateManager())
+	netmapPush := newNetmapPusher(sql, s.PeersUpdateManager(), nodes)
 	relayStore, err := estavellereg.NewStore(db)
 	if err != nil {
 		return nil, fmt.Errorf("karst: relay store: %w", err)

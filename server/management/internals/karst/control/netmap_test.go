@@ -84,7 +84,9 @@ type netFixture struct {
 	self    *identity.Key
 	selfH   string
 	peerH   []string
+	peerK   []*identity.Key
 	peers   *fakePeers
+	nodes   *node.Store
 }
 
 func newNetmapFixture(t *testing.T, peerCount int) *netFixture {
@@ -130,6 +132,7 @@ func newNetmapFixture(t *testing.T, peerCount int) *netFixture {
 	fp.list = append(fp.list, selfPeer)
 
 	var peerH []string
+	var peerK []*identity.Key
 	for i := 0; i < peerCount; i++ {
 		k, err := identity.Generate()
 		if err != nil {
@@ -147,6 +150,7 @@ func newNetmapFixture(t *testing.T, peerCount int) *netFixture {
 		fp.accountOf[h] = "acct"
 		fp.list = append(fp.list, p)
 		peerH = append(peerH, h)
+		peerK = append(peerK, k)
 	}
 
 	master, err := psk.GenerateSoftwareMaster()
@@ -166,7 +170,9 @@ func newNetmapFixture(t *testing.T, peerCount int) *netFixture {
 		self:    self,
 		selfH:   selfH,
 		peerH:   peerH,
+		peerK:   peerK,
 		peers:   fp,
+		nodes:   nodes,
 	}
 }
 
