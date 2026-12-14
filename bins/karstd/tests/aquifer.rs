@@ -5224,15 +5224,17 @@ fn a_gateway_going_offline_and_returning_reaches_recipients_by_push() {
     });
 
     // A poll that happens to land inside the bound would pass the timing
-    // check without any push, so each step also requires that node B's most
-    // recent push arrived after the step began.
-    let pushed_since = |net: &Aquifer, began: Instant| -> bool {
-        field(&status(net, "b", NS_B), "since_last_push_seconds")
-            .and_then(|s| s.parse::<u64>().ok())
-            .is_some_and(|ago| Duration::from_secs(ago) <= began.elapsed())
+    // check without any push, so each step also requires node B to have
+    // applied a push-triggered netmap since the step began: its log marks
+    // every sync a push caused (`push_triggered=true`).
+    let pushed_syncs = |net: &Aquifer| -> usize {
+        strip_ansi(&net.log("b.log"))
+            .lines()
+            .filter(|l| l.contains("netmap updated") && l.contains("push_triggered=true"))
+            .count()
     };
 
-    let stopped = Instant::now();
+    let before_stop = pushed_syncs(&net);
     net.stop_node("a", NS_A);
     assert_converges_within(
         &net,
@@ -5241,15 +5243,15 @@ fn a_gateway_going_offline_and_returning_reaches_recipients_by_push() {
         || field(&status(&net, "b", NS_B), "offers").as_deref() == Some("0"),
     );
     assert!(
-        pushed_since(&net, stopped),
+        pushed_syncs(&net) > before_stop,
         "the withdrawal reached node B without a push after the gateway \
-         stopped\n── node B ──\n{}",
-        status(&net, "b", NS_B)
+         stopped\n── b.log ──\n{}",
+        net.log("b.log")
     );
 
     // Measured from the restart, so the bound also covers node A's own
     // startup and control handshake before its session can open.
-    let restarted = Instant::now();
+    let before_restart = pushed_syncs(&net);
     start_node(&mut net, "a", NS_A);
     assert_converges_within(
         &net,
@@ -5258,10 +5260,10 @@ fn a_gateway_going_offline_and_returning_reaches_recipients_by_push() {
         || field(&status(&net, "b", NS_B), "offers").as_deref() != Some("0"),
     );
     assert!(
-        pushed_since(&net, restarted),
+        pushed_syncs(&net) > before_restart,
         "the returning gateway's offer reached node B without a push\n\
-         ── node B ──\n{}",
-        status(&net, "b", NS_B)
+         ── b.log ──\n{}",
+        net.log("b.log")
     );
 }
 
@@ -5455,6 +5457,24 @@ fn assert_push_converges(net: &Aquifer, what: &str, predicate: impl FnMut() -> b
 /// A debug-level server log cut down to what explains a missed push: every
 /// line above debug, and the debug lines about notification channels. The
 /// last `lines` of those.
+/// A log with its terminal colour codes removed, for matching on text.
+fn strip_ansi(log: &str) -> String {
+    let mut out = String::with_capacity(log.len());
+    let mut chars = log.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn tail(log: &str, lines: usize) -> String {
     let kept: Vec<&str> = log
         .lines()
