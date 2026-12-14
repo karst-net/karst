@@ -8621,7 +8621,10 @@ mod probe_tests {
             .map(|e| retirement_wait((0, 0), e.wrapping_mul(0x9E37_79B9_7F4A_7C15)))
             .collect();
         assert!(waits.iter().all(|w| *w < RETIREMENT_JITTER_MS));
-        assert!(waits.windows(2).any(|w| w.first() != w.last()), "no jitter at all");
+        assert!(
+            waits.windows(2).any(|w| w.first() != w.last()),
+            "no jitter at all"
+        );
         assert_eq!(retirement_wait((500, 0), 0), 500);
     }
 
