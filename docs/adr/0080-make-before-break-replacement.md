@@ -8,7 +8,7 @@
   ADR-0067, ADR-0071 (Aven allocation; "Version replacement" deferred),
   ADR-0074 (offline exit offers, consent boundary), #591 (exit selection by
   route), `spec/ponor-v1.md` §7.6. Implementation issues: #681, #682, #683,
-  #684, #685, #686, #687, #688.
+  #684, #685, #686, #687, #688, #690, #691.
 
 ---
 
@@ -141,6 +141,49 @@ Every replacement of an Estavelle or an Aven follows one sequence:
   instance and moves to the new instance at cutover. Drivers that can't move
   it say so, and the console warns that the exit's egress IP will change.
 
+### Clients that are offline during a replacement
+
+A device that is asleep, powered off or out of coverage during a replacement
+misses all of steps 3–5: the `retiring` advert, the push and the retirement
+notice. It comes back holding a netmap, from memory or the encrypted
+`cache_file`, that names resources that no longer exist. The design must hold
+for it without counting on it, which is why the confirm step counts only
+online devices and stops at a deadline.
+
+What such a device needs, and where it stands:
+
+- **To be admitted by the new Estavelle.** The roster is built from every
+  enrolled identity the Estavelle's access grants allow, not from those
+  currently online (`roster.NodeSource`, `ScopedSource`), so a returning
+  device is admitted without having seen the replacement.
+- **Not to be misled by the old instance's address.** Its cached registry
+  still lists the old Estavelle. Dialing that address fails, or reaches
+  whatever now holds the address, which Ponor rejects because it
+  authenticates the relay by `identity_key`. Both are failures, not hijacks.
+- **To fail closed on its exit.** With the Aven swapped inside the same route
+  (#687), the device's selection still names a route that exists. Until it
+  refreshes, its config routes the default prefix to the old Aven's peer,
+  which no longer answers, so traffic is dropped, not leaked. Under today's
+  new-allocation-per-version flow, the returning device instead finds its
+  selected route deleted and disables its exit: the leak ADR-0074 accepts
+  for deletion, hitting exactly the users least likely to notice.
+- **A fresh netmap promptly (#690).** The wake detector re-probes paths but
+  doesn't refresh the netmap. The refresh timer is an `Instant`, which
+  doesn't advance while suspended, and the held control session is usually
+  dead after a sleep (`SYNC_TIMEOUT`, #610). A returning device can therefore
+  act on its stale netmap for up to about 90 s. On wake, and whenever every
+  relay it knows is unreachable, karstd fetches the netmap immediately.
+- **Not to send peers to the dead relay (#691).** A returning device reports
+  its old home Estavelle on its first request, and control redistributes it
+  to peers unchecked. Control treats a home that is no longer registered as
+  no home.
+
+The netmap is full state, not a sequence of deltas, so a device that slept
+through several replacements in a row needs nothing extra: one fetch brings
+it to the current state. Control's own address and pins are the exception.
+A device that misses a *control* replacement may be unable to fetch at all.
+That case belongs to ADR-0076, not here.
+
 ### Alternatives rejected
 
 - **Faster drain-then-replace** (shorter `try_for_ms`, smaller backoff, an
@@ -194,6 +237,10 @@ Every replacement of an Estavelle or an Aven follows one sequence:
   the retirement notice and, after that, the existing failure handling.
 - **More orchestrator state** (advertising, confirming, retiring) and more
   console surface to explain it.
+- **Devices that are offline during a replacement come back to an outage of
+  their own,** up to about 90 s today and seconds once #690 lands, failing
+  closed throughout. Nothing in this design can move a device that isn't
+  running.
 - **Egress-address portability is per driver.** Where a driver can't move
   the address, an Aven upgrade still changes the exit's egress IP.
 

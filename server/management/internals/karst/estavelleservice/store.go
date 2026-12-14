@@ -229,3 +229,90 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	}
 	return err
 }
+
+// Retarget moves service id onto the Estavelle that service interimID
+// covers, then removes interimID, in one transaction: the replacement
+// cutover of an Estavelle allocation (#560), whose new instance has a new
+// Estavelle ID while the allocation's grant must keep its ID, groups and
+// exit settings.
+//
+// The Estavelle id leaves is withdrawn exactly as Delete withdraws it (an
+// empty BackendAccess row, never a return to unmanaged admission), and the
+// one it arrives at is never uncovered: interimID's row goes in the same
+// transaction that writes id's access for it, so no roster built in between
+// can see that Estavelle as unmanaged and admit every account's devices.
+//
+// Idempotent for a cutover retried after it committed: with interimID gone
+// and id already on targetPonorID, it returns nil.
+func (s *Store) Retarget(ctx context.Context, id, interimID, targetPonorID string) error {
+	account, err := accountFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current Service
+		if err := tx.Where("account_id = ? AND id = ?", account, id).First(&current).Error; err != nil {
+			if err == gorm.ErrRecordNotFound {
+				return ErrNotFound
+			}
+			return err
+		}
+		var interim Service
+		err := tx.Where("account_id = ? AND id = ?", account, interimID).First(&interim).Error
+		if err == gorm.ErrRecordNotFound {
+			if current.PonorID == targetPonorID {
+				return nil
+			}
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if interim.PonorID != targetPonorID {
+			return fmt.Errorf("%w: service %s does not cover Estavelle %s", ErrInvalid, interimID, targetPonorID)
+		}
+		if !current.AccessManaged {
+			return fmt.Errorf("%w: only a managed service can be retargeted", ErrInvalid)
+		}
+		// interim's row goes first: configureAccess refuses a backend another
+		// service still claims. Its access is not withdrawn: current takes it
+		// over below, in this same transaction.
+		if err := clearManagedExit(tx, interim); err != nil {
+			return err
+		}
+		if err := tx.Where("account_id = ? AND id = ?", account, interimID).Delete(&Service{}).Error; err != nil {
+			return err
+		}
+		if err := clearManagedExit(tx, current); err != nil {
+			return err
+		}
+		withdrawn := BackendAccess{AccountID: account, EstavelleID: current.PonorID, Groups: []string{}}
+		if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&withdrawn).Error; err != nil {
+			return err
+		}
+		expected := current.Revision
+		current.PonorID = targetPonorID
+		current.Revision++
+		if err := s.configureAccess(ctx, tx, current); err != nil {
+			return err
+		}
+		result := tx.Model(&Service{}).Where("account_id = ? AND id = ? AND revision = ?", account, id, expected).
+			Select("ponor_id", "revision").Updates(&current)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrExists
+		}
+		mode, err := publication(tx, account)
+		if err != nil {
+			return err
+		}
+		if mode.Mode == "services" {
+			if _, _, err := project(tx, account, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
