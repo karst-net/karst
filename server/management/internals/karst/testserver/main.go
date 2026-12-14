@@ -72,7 +72,13 @@ type pins struct {
 }
 
 func main() {
-	log.SetLevel(log.ErrorLevel)
+	// Quiet by default. The aquifer harness asks for more, into a log it
+	// prints only when a row fails.
+	level := log.ErrorLevel
+	if l, err := log.ParseLevel(os.Getenv("KARST_TESTSERVER_LOG_LEVEL")); err == nil {
+		level = l
+	}
+	log.SetLevel(level)
 
 	static, err := channel.GenerateStatic()
 	if err != nil {

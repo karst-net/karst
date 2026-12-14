@@ -2051,6 +2051,8 @@ fn start_server_with_options(
         .unwrap_or_default();
     let mut server = Command::new("ip")
         .args(&argv)
+        // Into server.log, which a failing row can print.
+        .env("KARST_TESTSERVER_LOG_LEVEL", "debug")
         .stdout(Stdio::piped())
         .stderr(Stdio::from(
             std::fs::File::create(net.dir.join("server.log")).expect("server log"),
@@ -5450,6 +5452,17 @@ fn assert_push_converges(net: &Aquifer, what: &str, predicate: impl FnMut() -> b
 /// server only acts on after a delay of its own (an offline gateway counts
 /// as connected for `node.ConnectedGracePeriod`), so the push is expected at
 /// that delay plus [`PUSH_BOUND`] rather than at [`PUSH_BOUND`].
+/// A debug-level server log cut down to what explains a missed push: every
+/// line above debug, and the debug lines about notification channels. The
+/// last `lines` of those.
+fn tail(log: &str, lines: usize) -> String {
+    let kept: Vec<&str> = log
+        .lines()
+        .filter(|l| !l.contains("level=debug") || l.contains("notification channel"))
+        .collect();
+    kept[kept.len().saturating_sub(lines)..].join("\n")
+}
+
 fn assert_converges_within(
     net: &Aquifer,
     what: &str,
@@ -5488,7 +5501,7 @@ fn assert_converges_within(
         status(net, "b", NS_B),
         net.log("b.log"),
         net.log("a.log"),
-        net.log("server.log"),
+        tail(&net.log("server.log"), 300),
     );
 }
 
