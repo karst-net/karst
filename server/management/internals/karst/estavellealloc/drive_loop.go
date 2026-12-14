@@ -72,11 +72,14 @@ type estavelleTelemetryReader interface {
 
 // estavelleGrantStore is estavelleservice.Store's own Create/Delete -- the exact
 // transactional path ADR-0063 requires granting/revoking go through, not
-// a second one. Narrowed identically to api/estavelle_allocations.go's own
+// a second one -- plus Retarget, the replacement cutover's move of an
+// allocation's grant onto its new Estavelle. Create/Delete are narrowed
+// identically to api/estavelle_allocations.go's own
 // estavelleAllocationGrantStore.
 type estavelleGrantStore interface {
 	Create(context.Context, estavelleservice.Service) (*estavelleservice.Service, error)
 	Delete(context.Context, string) error
+	Retarget(ctx context.Context, id, interimID, targetPonorID string) error
 }
 
 // infraConnections is infraconnections.Store's own ActuationDriver
@@ -406,6 +409,15 @@ func replacementCorrelationID(allocationID string) string {
 	return allocationID + "/replace"
 }
 
+// replacementGrantID names the interim grant that scopes a replacement
+// instance's Estavelle while the old one still holds the allocation's own
+// grant (estavelleservice allows one service per Estavelle). Without it the
+// new Estavelle has no BackendAccess row at all, which AllowedOnRelay treats
+// as unmanaged: open to every account's devices.
+func replacementGrantID(allocationID string) string {
+	return allocationID + "-replace"
+}
+
 // replacementTick drives every StateReady allocation with a non-failed,
 // non-empty ReplacementState forward by exactly one step -- the
 // replacement analog of allocateTick, run from the same ticker
@@ -515,6 +527,42 @@ func replacementIsAdmitting(ctx scopedContexts, deps AllocateDeps, driver infrap
 	return true, nil
 }
 
+// grantReplacement scopes the replacement's Estavelle to the allocation's
+// permitted groups under replacementGrantID, as soon as it is registered and
+// the grant store will accept it (it needs the Estavelle's own live
+// admission lease, which its first roster pull writes). It reports false,
+// with the store's error if any, until the grant exists; replaceAdmitStep
+// never treats a replacement as admitting before that, so no client is
+// moved onto an Estavelle whose roster is not scoped.
+//
+// The interim grant carries no exit settings: those belong to the
+// allocation's own grant and move with it at cutover (Retarget). Copying
+// them here would offer a second, distinct exit route for the same Aven
+// for as long as the replacement runs.
+func grantReplacement(ctx scopedContexts, deps AllocateDeps, driver infraprovision.Driver, allocation Allocation) (bool, error) {
+	name, err := driver.TLSServerName(ctx.infra, allocation.ReplacementInstanceID)
+	if err != nil || name == "" {
+		return false, err
+	}
+	estavelle, err := deps.Estavelles.FindByTLSServerName(ctx.estavelle, name)
+	if err != nil {
+		if errors.Is(err, estavellereg.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	_, err = deps.Grants.Create(ctx.grant, estavelleservice.Service{
+		ID:            replacementGrantID(allocation.ID),
+		PonorID:       estavelle.ID,
+		AccessManaged: true,
+		AllowedGroups: allocation.PermittedGroups,
+	})
+	if err != nil && !errors.Is(err, estavelleservice.ErrExists) {
+		return false, err
+	}
+	return true, nil
+}
+
 // replaceAdmitStep waits for the new instance to be admitting (not just
 // registered -- see replacementIsAdmitting), bounded by
 // replaceAdmittingTimeout. A timeout cleans up the half-created
@@ -526,9 +574,13 @@ func replaceAdmitStep(ctx scopedContexts, store *Store, deps AllocateDeps, alloc
 	if err != nil {
 		return failReplacement(ctx.alloc, store, allocation, ReplacementStateAdmitting, err)
 	}
-	admitting, err := replacementIsAdmitting(ctx, deps, driver, allocation)
-	if err != nil {
-		return failReplacement(ctx.alloc, store, allocation, ReplacementStateAdmitting, err)
+	granted, grantErr := grantReplacement(ctx, deps, driver, allocation)
+	admitting := false
+	if granted {
+		admitting, err = replacementIsAdmitting(ctx, deps, driver, allocation)
+		if err != nil {
+			return failReplacement(ctx.alloc, store, allocation, ReplacementStateAdmitting, err)
+		}
 	}
 	if admitting {
 		_, err = store.TransitionReplacement(ctx.alloc, allocation.ID, allocation.Revision, ReplacementStateAdmitting, ReplacementStateDraining, "")
@@ -538,6 +590,12 @@ func replaceAdmitStep(ctx scopedContexts, store *Store, deps AllocateDeps, alloc
 		return nil // not admitting yet -- retry next tick
 	}
 	cause := fmt.Errorf("replacement instance never became admitting within %s", replaceAdmittingTimeout)
+	if grantErr != nil {
+		cause = fmt.Errorf("%w (last grant error: %v)", cause, grantErr)
+	}
+	if err := deps.Grants.Delete(ctx.grant, replacementGrantID(allocation.ID)); err != nil && !errors.Is(err, estavelleservice.ErrNotFound) {
+		log.WithError(err).WithField("allocation_id", allocation.ID).Warn("karst: estavelle allocation: replacement cleanup: interim grant removal failed")
+	}
 	if allocation.ReplacementInstanceID != "" {
 		if err := driver.Drain(ctx.infra, allocation.ReplacementInstanceID); err != nil {
 			log.WithError(err).WithField("allocation_id", allocation.ID).Warn("karst: estavelle allocation: replacement cleanup: drain failed")
@@ -602,6 +660,12 @@ func replaceDestroyStep(ctx scopedContexts, store *Store, deps AllocateDeps, all
 	}
 	newEstavelle, err := deps.Estavelles.FindByTLSServerName(ctx.estavelle, newTLSServerName)
 	if err != nil {
+		return failReplacement(ctx.alloc, store, allocation, ReplacementStateDestroying, err)
+	}
+	// The allocation's own grant (groups and exit settings) moves to the new
+	// Estavelle, and the interim one goes, before the allocation records the
+	// cutover: a retry after a crash here finds Retarget already done.
+	if err := deps.Grants.Retarget(ctx.grant, allocation.ID, replacementGrantID(allocation.ID), newEstavelle.ID); err != nil {
 		return failReplacement(ctx.alloc, store, allocation, ReplacementStateDestroying, err)
 	}
 	_, err = store.CompleteReplacement(ctx.alloc, allocation.ID, allocation.Revision, allocation.ReplacementInstanceID, newEstavelle.ID, allocation.DesiredImage)

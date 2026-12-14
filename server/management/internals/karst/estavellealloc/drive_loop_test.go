@@ -150,6 +150,9 @@ type fakeGrants struct {
 	deleteErr  error
 	created    []estavelleservice.Service
 	deletedIDs []string
+
+	retargetErr error
+	retargeted  [][3]string
 }
 
 func (f *fakeGrants) Create(_ context.Context, s estavelleservice.Service) (*estavelleservice.Service, error) {
@@ -163,6 +166,11 @@ func (f *fakeGrants) Create(_ context.Context, s estavelleservice.Service) (*est
 func (f *fakeGrants) Delete(_ context.Context, id string) error {
 	f.deletedIDs = append(f.deletedIDs, id)
 	return f.deleteErr
+}
+
+func (f *fakeGrants) Retarget(_ context.Context, id, interimID, target string) error {
+	f.retargeted = append(f.retargeted, [3]string{id, interimID, target})
+	return f.retargetErr
 }
 
 // driveEnv bundles a real Store (via fixture(t), store_test.go) with the
