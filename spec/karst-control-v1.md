@@ -418,13 +418,15 @@ each egress filter rule's LP(destinations..., BE32(first) || BE32(last), ...) ||
 LP("karst-ssh-filter") || BE32(ssh_filter_present ? 1 : 0) ||
 each ssh rule's LP(sources..., BE32(first) || BE32(last), ...) ||
 LP("karst-relays") ||
-each relay's LP(address, tls_server_name, relay_id, identity_key, region) ||
+each relay's LP(address, tls_server_name, relay_id, identity_key, region)
+             [|| LP("retiring") when retiring] ||
 LP("karst-routes") ||
 each route's LP(route_id, prefix, gateway_id) || BE32(metric) ||
              BE32(kind) || BE32(masquerade ? 1 : 0) ||
              BE32(keep_route ? 1 : 0) || BE32(role) ||
              LP(dns_zone) || LP(pinned_egress_ip) ||
-             BE32(aven_offline ? 1 : 0) ||
+             BE32(aven_offline ? 1 : 0)
+             [|| LP("retiring") when retiring] ||
 LP("karst-dns") ||
 LP(dns_config.zone) || BE32(dns_config.magic_dns ? 1 : 0) ||
 LP(dns_config.nameservers[0]) || ... ||
@@ -524,6 +526,18 @@ carrying at least one route therefore moves, whether or not that route sets
 `aven_offline`; a response with no routes is unaffected. Pre-change version
 values are intentionally incompatible. Both implementations and the shared
 vectors moved together.
+
+**Compatibility note (2026-12-14).** `LP("retiring")` follows a relay's
+`region`, and a route's `BE32(aven_offline ? 1 : 0)`, when that relay or
+route candidate is marked retiring: `KarstEstavelle.retiring` and
+`KarstRouteOffer.retiring`, ADR-0080's make-before-break replacement (issue
+#682). Nothing is added when it is not. Unlike `aven_offline`, this is
+deliberately hashed only when set: control sends either flag only to a node
+declaring `retiring_schema >= 1`, so every netmap a node below it receives
+has no retiring resource and keeps exactly the version it had before this
+field existed, and such a node goes on agreeing with the server.
+`retiring_schema` itself is excluded from the hash, as the other schema
+declarations are. No existing version value changes.
 
 ---
 

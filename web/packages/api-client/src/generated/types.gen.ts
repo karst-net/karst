@@ -947,6 +947,10 @@ export type Estavelle = EstavelleCreate & {
      * Which source location came from (ADR-0048) -- detected (cloud instance metadata) overrides declared (operator-entered) when both exist. Absent along with location when neither source has one. Server-derived; never accepted from callers, so it lives here rather than on EstavelleCreate.
      */
     readonly location_source?: 'declared' | 'detected';
+    /**
+     * Still serving, but nodes move their homes off it now (ADR-0080 make-before-break replacement). Set by control during a replacement; never accepted from callers.
+     */
+    readonly retiring?: boolean;
 };
 
 export type EstavelleHealth = {

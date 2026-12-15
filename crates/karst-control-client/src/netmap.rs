@@ -138,6 +138,42 @@ pub struct PeerEntry<'a> {
     pub candidates: &'a [String],
 }
 
+/// The `karst-estavelles` term of [`netmap_version`].
+fn push_relays(h: &mut Sha256, relays: &[RelayView<'_>]) {
+    push(h, b"karst-estavelles");
+    for relay in relays {
+        push(h, relay.address.as_bytes());
+        push(h, relay.tls_server_name.as_bytes());
+        push(h, relay.estavelle_id);
+        push(h, relay.identity_key);
+        push(h, relay.region.as_bytes());
+        if relay.retiring {
+            push(h, b"retiring");
+        }
+    }
+}
+
+/// The `karst-routes` term of [`netmap_version`].
+fn push_routes(h: &mut Sha256, routes: &[RouteView<'_>]) {
+    push(h, b"karst-routes");
+    for route in routes {
+        push(h, route.route_id.as_bytes());
+        push(h, route.prefix.as_bytes());
+        push(h, route.aven_id);
+        h.update(route.metric.to_be_bytes());
+        h.update(route.kind.to_be_bytes());
+        h.update(u32::from(route.masquerade).to_be_bytes());
+        h.update(u32::from(route.keep_route).to_be_bytes());
+        h.update(route.role.to_be_bytes());
+        push(h, route.dns_zone.as_bytes());
+        push(h, route.pinned_egress_ip.as_bytes());
+        h.update(u32::from(route.aven_offline).to_be_bytes());
+        if route.retiring {
+            push(h, b"retiring");
+        }
+    }
+}
+
 fn push(h: &mut Sha256, field: &[u8]) {
     let len = u32::try_from(field.len()).unwrap_or(u32::MAX);
     h.update(len.to_be_bytes());
@@ -204,9 +240,16 @@ pub struct RelayView<'a> {
     pub estavelle_id: &'a [u8],
     pub identity_key: &'a [u8],
     pub region: &'a str,
+    /// ADR-0080 (#682). Hashed only when set, matching control's
+    /// `NetmapVersion`: a netmap with no retiring Estavelle keeps the version
+    /// it has always had.
+    pub retiring: bool,
 }
 
 /// One authenticated subnet or exit-route offer as the version hash sees it.
+// Each bool is a wire scalar `NetmapVersion` hashes on its own; folding them
+// into an enum would hide that one-to-one mapping.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
 pub struct RouteView<'a> {
     pub route_id: &'a str,
@@ -230,6 +273,8 @@ pub struct RouteView<'a> {
     /// `NetmapVersion`, which hashes this unconditionally in the same
     /// position, the same scalar treatment `masquerade`/`keep_route` get.
     pub aven_offline: bool,
+    /// ADR-0080 (#682). Hashed only when set, like `RelayView::retiring`.
+    pub retiring: bool,
 }
 
 /// One structured resolver, as the version hash sees it — ADR-0034. Shared by
@@ -409,28 +454,8 @@ pub fn netmap_version(content: &NetmapContent<'_>) -> u64 {
     push(&mut h, b"karst-ssh-filter");
     h.update(u32::from(content.ssh_filter_present).to_be_bytes());
     push_rules(&mut h, content.ssh_filter);
-    push(&mut h, b"karst-estavelles");
-    for relay in content.estavelles {
-        push(&mut h, relay.address.as_bytes());
-        push(&mut h, relay.tls_server_name.as_bytes());
-        push(&mut h, relay.estavelle_id);
-        push(&mut h, relay.identity_key);
-        push(&mut h, relay.region.as_bytes());
-    }
-    push(&mut h, b"karst-routes");
-    for route in content.routes {
-        push(&mut h, route.route_id.as_bytes());
-        push(&mut h, route.prefix.as_bytes());
-        push(&mut h, route.aven_id);
-        h.update(route.metric.to_be_bytes());
-        h.update(route.kind.to_be_bytes());
-        h.update(u32::from(route.masquerade).to_be_bytes());
-        h.update(u32::from(route.keep_route).to_be_bytes());
-        h.update(route.role.to_be_bytes());
-        push(&mut h, route.dns_zone.as_bytes());
-        push(&mut h, route.pinned_egress_ip.as_bytes());
-        h.update(u32::from(route.aven_offline).to_be_bytes());
-    }
+    push_relays(&mut h, content.estavelles);
+    push_routes(&mut h, content.routes);
     push(&mut h, b"karst-dns");
     push(&mut h, content.dns.zone.as_bytes());
     h.update(u32::from(content.dns.magic_dns).to_be_bytes());

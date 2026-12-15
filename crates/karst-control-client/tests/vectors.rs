@@ -176,8 +176,13 @@ struct VersionRelay {
     estavelle_id: String,
     identity_key: String,
     region: String,
+    /// ADR-0080 (#682). Hashed only when set, so absent and false agree.
+    #[serde(default)]
+    retiring: bool,
 }
 
+// The bools are the wire offer's own scalars, kept one to one with it.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Deserialize, Debug, Clone)]
 struct VersionRoute {
     route_id: String,
@@ -200,6 +205,9 @@ struct VersionRoute {
     /// route whose candidates are not all offline.
     #[serde(default)]
     aven_offline: bool,
+    /// ADR-0080 (#682), as `VersionRelay::retiring`.
+    #[serde(default)]
+    retiring: bool,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -715,6 +723,7 @@ fn version_of(c: &VersionCase, held: &VersionInputs) -> u64 {
             estavelle_id: &held.estavelle_ids[i],
             identity_key: &held.estavelle_keys[i],
             region: &r.region,
+            retiring: r.retiring,
         })
         .collect();
 
@@ -737,6 +746,7 @@ fn version_of(c: &VersionCase, held: &VersionInputs) -> u64 {
             dns_zone: &route.dns_zone,
             pinned_egress_ip: &route.pinned_egress_ip,
             aven_offline: route.aven_offline,
+            retiring: route.retiring,
         })
         .collect();
 

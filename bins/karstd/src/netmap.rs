@@ -398,6 +398,9 @@ pub struct Estavelle {
     pub estavelle_id: [u8; ESTAVELLE_ID_LEN],
     pub identity_key: Vec<u8>,
     pub region: String,
+    /// Still serving, but being replaced (ADR-0080, #682): never chosen as
+    /// home while another Estavelle is eligible, and moved off when held.
+    pub retiring: bool,
 }
 
 impl fmt::Debug for Estavelle {
@@ -457,6 +460,7 @@ impl Estavelle {
             estavelle_id,
             identity_key: relay.identity_key.clone(),
             region: relay.region.clone(),
+            retiring: relay.retiring,
         })
     }
 
@@ -472,6 +476,7 @@ impl Estavelle {
             // never stores it, so a round trip through this node's own
             // netmap cache drops it rather than carrying it as dead weight.
             location: None,
+            retiring: self.retiring,
         }
     }
 }
@@ -1127,6 +1132,7 @@ impl Netmap {
                 estavelle_id: &r.estavelle_id,
                 identity_key: &r.identity_key,
                 region: &r.region,
+                retiring: r.retiring,
             })
             .collect();
         let routes: Vec<_> = self
@@ -1421,6 +1427,7 @@ mod tests {
             estavelle_id: h.finalize().to_vec(),
             identity_key,
             region: "test".to_owned(),
+            retiring: false,
             location: None,
         }
     }
@@ -1953,6 +1960,7 @@ mod tests {
             estavelle_id: vec![0x11; ESTAVELLE_ID_LEN],
             identity_key: vec![0x22; 32],
             region: "test".to_owned(),
+            retiring: false,
             location: None,
         };
         assert!(matches!(
@@ -1979,6 +1987,7 @@ mod tests {
             estavelle_id: vec![0x11; ESTAVELLE_ID_LEN],
             identity_key: vec![0x22; RELAY_IDENTITY_KEY_LEN],
             region: "test".to_owned(),
+            retiring: false,
             location: None,
         };
         assert!(

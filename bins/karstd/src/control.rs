@@ -1405,6 +1405,11 @@ impl Client {
             // failing closed instead of going dormant when the offer is kept
             // but flagged offline rather than withdrawn.
             exit_availability_schema: 1,
+            // This node understands `KarstEstavelle.retiring` and
+            // `KarstRouteOffer.retiring` — ADR-0080 (#682): it moves its
+            // home off a retiring Estavelle and ranks a retiring route
+            // candidate last, using either only when there is nothing else.
+            retiring_schema: 1,
             software: Some(pb::KarstSoftwareIdentity {
                 version: crate::VERSION.to_owned(),
                 revision: crate::REVISION.to_owned(),

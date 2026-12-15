@@ -62,6 +62,8 @@ fn canonical_zone(raw: &str) -> Option<String> {
     Some(name.to_ascii_lowercase())
 }
 
+// The bools are the wire offer's own scalars, kept one to one with it.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
     pub route_id: String,
@@ -109,6 +111,11 @@ pub struct Offer {
     /// `false` for every other offer (a subnet route, an AVEN-role offer,
     /// or one from a server that has not shipped this field).
     pub aven_offline: bool,
+    /// ADR-0080 (#682): this candidate still serves but is being replaced.
+    /// Ranked below every candidate of its route that is not, in both
+    /// [`select_effective`] and [`exit_owners`]; still used when it is the
+    /// only one. `false` from a server that has not shipped the field.
+    pub retiring: bool,
 }
 
 impl Offer {
@@ -197,6 +204,7 @@ impl Offer {
             keep_route: wire.keep_route,
             role,
             aven_offline: wire.aven_offline,
+            retiring: wire.retiring,
         })
     }
 
@@ -220,6 +228,7 @@ impl Offer {
             dns_zone: self.dns_zone_text.clone(),
             pinned_egress_ip: self.pinned_egress_ip_text.clone(),
             aven_offline: self.aven_offline,
+            retiring: self.retiring,
         }
     }
 
@@ -258,7 +267,16 @@ impl Offer {
             dns_zone: &self.dns_zone_text,
             pinned_egress_ip: &self.pinned_egress_ip_text,
             aven_offline: self.aven_offline,
+            retiring: self.retiring,
         }
+    }
+
+    /// The order HA candidates are preferred in, best first: one that is not
+    /// retiring (ADR-0080) before one that is, then the lowest metric, then
+    /// the smallest gateway id. A pure function of the offer, so every node
+    /// given the same candidates picks the same winner.
+    fn rank(&self) -> (bool, u32, &[u8]) {
+        (self.retiring, self.metric, &self.aven_id)
     }
 }
 
@@ -332,8 +350,9 @@ pub fn parse_all(wire: Vec<pb::KarstRouteOffer>, self_id: &[u8]) -> Result<Vec<O
 /// not prefix, because distinct exit routes are distinct exits a client
 /// chooses between; [`exit_owners`] then picks the one that owns the default
 /// prefix. Candidates that agree on kind, masquerade, and `keep_route`
-/// (already enforced by `parse_all`) are one HA family: the lowest metric
-/// wins, tied by the lexicographically smallest gateway id — a pure
+/// (already enforced by `parse_all`) are one HA family: a candidate that is
+/// not retiring (ADR-0080) beats one that is, then the lowest metric wins,
+/// tied by the lexicographically smallest gateway id — a pure
 /// function of the candidate set, so every recipient presented with the
 /// same candidates picks the same winner and no two of them can disagree
 /// about who the effective gateway is.
@@ -374,7 +393,7 @@ pub fn exit_owners(
             match (chosen(candidate), chosen(current)) {
                 (true, false) => true,
                 (false, true) => false,
-                _ => (candidate.metric, &candidate.aven_id) < (current.metric, &current.aven_id),
+                _ => candidate.rank() < current.rank(),
             }
         };
         owners
@@ -396,7 +415,7 @@ fn select_effective_inner(offers: &[Offer]) -> Vec<Offer> {
         winners
             .entry(offer.group_key())
             .and_modify(|best| {
-                if (offer.metric, &offer.aven_id) < (best.metric, &best.aven_id) {
+                if offer.rank() < best.rank() {
                     *best = offer;
                 }
             })
@@ -438,6 +457,7 @@ mod tests {
             dns_zone: String::new(),
             pinned_egress_ip: String::new(),
             aven_offline: false,
+            retiring: false,
         }
     }
 
@@ -828,5 +848,75 @@ mod tests {
         assert_eq!(owners(None), ["oregon"], "lowest metric, as before");
         assert_eq!(owners(Some("denver")), ["denver"]);
         assert_eq!(owners(Some("unknown")), ["oregon"]);
+    }
+
+    // ── ADR-0080: retiring candidates (issue #682) ──────────────────────────
+
+    fn exit_candidate(aven: &[u8], metric: u32, retiring: bool) -> pb::KarstRouteOffer {
+        let mut offer = wire(
+            "0.0.0.0/0",
+            pb::KarstRouteKind::Exit,
+            pb::KarstRouteRole::Recipient,
+        );
+        offer.route_id = "exit-one".to_owned();
+        offer.aven_id = aven.to_vec();
+        offer.metric = metric;
+        offer.retiring = retiring;
+        offer
+    }
+
+    #[test]
+    fn retiring_survives_parsing_the_round_trip_and_the_view() {
+        let parsed = Offer::from_wire(exit_candidate(b"old", 100, true), b"client").unwrap();
+        assert!(parsed.retiring);
+        assert!(parsed.to_wire().retiring);
+        assert!(parsed.view().retiring);
+    }
+
+    /// The acceptance case: a route whose candidate is retiring switches to
+    /// its other candidate, and the route (so the exit the user selected) is
+    /// the same one. The retiring candidate loses even with the better metric.
+    #[test]
+    fn a_retiring_candidate_gives_way_and_the_selected_exit_stays_the_same_route() {
+        let offers = parse_all(
+            vec![
+                exit_candidate(b"old", 10, true),
+                exit_candidate(b"new", 100, false),
+            ],
+            b"client",
+        )
+        .unwrap();
+        let effective = select_effective(&offers);
+        assert_eq!(effective.len(), 1);
+        assert_eq!(effective[0].aven_id, b"new");
+        assert_eq!(effective[0].route_id, "exit-one");
+        let owners: Vec<String> = exit_owners(&effective, Some("exit-one"))
+            .into_iter()
+            .collect();
+        assert_eq!(owners, ["exit-one"]);
+    }
+
+    /// With no alternative, a retiring candidate is still used.
+    #[test]
+    fn a_retiring_candidate_with_no_alternative_is_still_used() {
+        let offers = parse_all(vec![exit_candidate(b"old", 10, true)], b"client").unwrap();
+        let effective = select_effective(&offers);
+        assert_eq!(effective.len(), 1);
+        assert_eq!(effective[0].aven_id, b"old");
+    }
+
+    /// Between exits, with no selection, one whose winner is retiring gives
+    /// way to one that is not; a selected exit still wins regardless.
+    #[test]
+    fn an_unselected_default_exit_avoids_a_retiring_one() {
+        let mut a = exit_candidate(b"aven-a", 10, true);
+        a.route_id = "exit-a".to_owned();
+        let mut b = exit_candidate(b"aven-b", 100, false);
+        b.route_id = "exit-b".to_owned();
+        let effective = select_effective(&parse_all(vec![a, b], b"client").unwrap());
+        let owners =
+            |selected| -> Vec<String> { exit_owners(&effective, selected).into_iter().collect() };
+        assert_eq!(owners(None), ["exit-b"]);
+        assert_eq!(owners(Some("exit-a")), ["exit-a"]);
     }
 }

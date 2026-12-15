@@ -1061,7 +1061,7 @@ fn run_engine(
         {
             scope.spawn(move || {
                 while !common.shutdown.requested() {
-                    if let Some(relay) = common.engine.estavelles().first().cloned() {
+                    if let Some(relay) = first_eligible_home(&common.engine.estavelles()) {
                         common.engine.set_home_estavelle(Some(relay.estavelle_id));
                         relay_worker(
                             RelayContext {
@@ -1935,8 +1935,10 @@ fn probe_relays(
     let Some(relay) = relay else {
         return;
     };
-    let registry: Vec<crate::home::RelayId> =
-        engine.estavelles().iter().map(|r| r.estavelle_id).collect();
+    // ADR-0080 (#682): a retiring Estavelle is not somewhere to be homed while
+    // there is anywhere else. Leaving it out of what the selector may hold
+    // makes `retain` release a choice on one, and the worker then moves.
+    let registry = eligible_homes(&engine.estavelles());
 
     // Read before `Rotation::round` below, which is the only thing that can
     // end a sweep: whether the change this round produces belongs to one
@@ -2509,9 +2511,38 @@ fn home_target(
         // a node peers are no longer told to look for** — and the first is not,
         // because the relay held is exactly where it should be until something
         // has been measured.
-        None if registry.iter().any(|r| r.estavelle_id == current) => None,
-        None => registry.first().cloned(),
+        //
+        // A retiring relay counts as withdrawn here while there is anywhere
+        // else to go (ADR-0080): it still serves, but it is going away.
+        None if eligible_homes(registry).contains(&current) => None,
+        None => first_eligible_home(registry),
     }
+}
+
+/// The relays this node may be homed on (ADR-0080, #682): every one that is
+/// not retiring, or, when all of them are, all of them. Retiring is a
+/// preference, never a withdrawal: a node whose only relays are being
+/// replaced keeps using them.
+fn eligible_homes(registry: &[crate::netmap::Estavelle]) -> Vec<RelayId> {
+    let serving: Vec<RelayId> = registry
+        .iter()
+        .filter(|r| !r.retiring)
+        .map(|r| r.estavelle_id)
+        .collect();
+    if serving.is_empty() {
+        registry.iter().map(|r| r.estavelle_id).collect()
+    } else {
+        serving
+    }
+}
+
+/// The first relay, in registry order, that [`eligible_homes`] allows.
+fn first_eligible_home(registry: &[crate::netmap::Estavelle]) -> Option<crate::netmap::Estavelle> {
+    let eligible = eligible_homes(registry);
+    registry
+        .iter()
+        .find(|r| eligible.contains(&r.estavelle_id))
+        .cloned()
 }
 
 /// How long to keep reading after the relay has closed a connection this node
@@ -2766,6 +2797,9 @@ fn relay_worker(mut context: RelayContext<'_>, outbound: tokio::sync::mpsc::Rece
     // §7.6: set by a relay's `Restarting`, and what keeps a planned drain off
     // the dead-relay path.
     let mut restart = crate::home::Restart::default();
+    // A connection to the relay the home is moving to, opened while the old
+    // one was still up (ADR-0080's make-before-break, #682).
+    let mut predialed: Option<(crate::netmap::Estavelle, crate::relay::Connection)> = None;
     while !context.common.shutdown.requested() {
         let registry = context.common.engine.estavelles();
         if registry.is_empty() {
@@ -2829,21 +2863,28 @@ fn relay_worker(mut context: RelayContext<'_>, outbound: tokio::sync::mpsc::Rece
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .reset(context.relay.estavelle_id);
-        let session = crate::relay::Session::from_control_handle(
-            &context.common.node_id,
-            &context.relay,
-            random_seed(),
-        );
-        let Some(session) = session else {
-            tracing::warn!("karstd: invalid node handle; the relay path is disabled");
-            return;
+        let ready = predialed
+            .take()
+            .filter(|(relay, _)| *relay == context.relay);
+        let connected = if let Some((_, connection)) = ready {
+            Ok(connection)
+        } else {
+            let session = crate::relay::Session::from_control_handle(
+                &context.common.node_id,
+                &context.relay,
+                random_seed(),
+            );
+            let Some(session) = session else {
+                tracing::warn!("karstd: invalid node handle; the relay path is disabled");
+                return;
+            };
+            runtime.block_on(connect_preferring_quic(
+                &context,
+                &tls,
+                quic_tls.as_ref(),
+                session,
+            ))
         };
-        let connected = runtime.block_on(connect_preferring_quic(
-            &context,
-            &tls,
-            quic_tls.as_ref(),
-            session,
-        ));
         let connection = match connected {
             Ok(c) => c,
             // **Said once per outage, not once per attempt.** A relay that
@@ -2905,8 +2946,10 @@ fn relay_worker(mut context: RelayContext<'_>, outbound: tokio::sync::mpsc::Rece
         let closing = AtomicBool::new(false);
         let peer_failed = AtomicBool::new(false);
         let notice = Mutex::new(None);
+        let next_home = Mutex::new(None);
         runtime.block_on(async {
             tokio::join!(
+                relay_move_loop(&context, &closing, &tls, quic_tls.as_ref(), &next_home),
                 relay_send_loop(&context, &closing, &peer_failed, sender, &mut outbound),
                 relay_receive_loop(
                     &context,
@@ -2919,6 +2962,9 @@ fn relay_worker(mut context: RelayContext<'_>, outbound: tokio::sync::mpsc::Rece
             )
         });
         let notice = notice
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        predialed = next_home
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -2959,6 +3005,66 @@ fn relay_worker(mut context: RelayContext<'_>, outbound: tokio::sync::mpsc::Rece
     }
 }
 
+/// Carry out a home move make-before-break (ADR-0080, #682): when §9.2, or a
+/// relay starting to retire, moves the choice, open the connection to the new
+/// relay while this one keeps carrying traffic both ways, hand it to the
+/// worker in `ready`, and only then end this one.
+///
+/// The worker publishes the new home once it takes the connection over, so
+/// peers are only ever pointed at a relay the node is already on, and
+/// `handover` keeps the old one reachable until they have all heard. A dial
+/// that fails ends this connection all the same: the worker then dials
+/// as it did before this existed, and its failure handling applies.
+async fn relay_move_loop(
+    context: &RelayContext<'_>,
+    closing: &AtomicBool,
+    tls: &Arc<rustls::ClientConfig>,
+    quic_tls: Option<&quinn::ClientConfig>,
+    ready: &Mutex<Option<(crate::netmap::Estavelle, crate::relay::Connection)>>,
+) {
+    if !context.is_home() {
+        return;
+    }
+    while !closing.load(Ordering::Relaxed) && !context.common.shutdown.requested() {
+        tokio::time::sleep(TICK).await;
+        // A relay the netmap withdrew is the send loop's to leave: there is
+        // nothing to keep open on one that is no longer listed.
+        if !relay_registration_current(context) {
+            continue;
+        }
+        let Some(next) = moved_home(context) else {
+            continue;
+        };
+        let next_context = RelayContext {
+            common: context.common,
+            relay: next.clone(),
+            role: RelayRole::Home,
+        };
+        let session = crate::relay::Session::from_control_handle(
+            &context.common.node_id,
+            &next,
+            random_seed(),
+        );
+        if let Some(session) = session {
+            match connect_preferring_quic(&next_context, tls, quic_tls, session).await {
+                Ok(connection) => {
+                    *ready
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some((next, connection));
+                }
+                Err(e) => tracing::debug!(
+                    "karstd: could not open the next home relay {} before leaving {} ({e})",
+                    next.address,
+                    context.relay.address
+                ),
+            }
+        }
+        closing.store(true, Ordering::Relaxed);
+        return;
+    }
+}
+
 /// Drain the queue onto the relay until it breaks or the daemon stops.
 async fn relay_send_loop(
     context: &RelayContext<'_>,
@@ -2977,7 +3083,7 @@ async fn relay_send_loop(
         // and `handover` keeps this relay reachable for peers that have not
         // yet heard.
         if move_check.due(now_ms(context.common.started))
-            && (!relay_registration_current(context) || moved_home(context).is_some())
+            && (closing.load(Ordering::Relaxed) || !relay_registration_current(context))
         {
             closing.store(true, Ordering::Relaxed);
             return;
@@ -2988,11 +3094,13 @@ async fn relay_send_loop(
             if closing.load(Ordering::Relaxed) {
                 return;
             }
-            // §9.2 moved the choice. End this connection so the worker can open
-            // the next one — checked on the idle path rather than per datagram,
-            // because a relay change is a thing that happens in minutes and a
-            // lock taken per packet is a thing that happens in nanoseconds.
-            if !relay_registration_current(context) || moved_home(context).is_some() {
+            // The netmap withdrew this relay. End this connection so the worker
+            // can open the next one — checked on the idle path rather than per
+            // datagram, because a relay change is a thing that happens in
+            // minutes and a lock taken per packet is a thing that happens in
+            // nanoseconds. A move to a relay still listed is
+            // `relay_move_loop`'s, which opens the next connection first.
+            if !relay_registration_current(context) {
                 closing.store(true, Ordering::Relaxed);
                 return;
             }
@@ -8093,6 +8201,7 @@ mod probe_tests {
             estavelle_id: h.finalize().into(),
             identity_key,
             region: "test".to_owned(),
+            retiring: false,
         }
     }
 
@@ -8760,6 +8869,49 @@ mod probe_tests {
     fn nothing_measured_yet_moves_nothing() {
         let registry = vec![relay(1), relay(2)];
         assert!(home_target(None, relay(1).estavelle_id, &registry).is_none());
+    }
+
+    fn retiring(tag: u8) -> crate::netmap::Estavelle {
+        crate::netmap::Estavelle {
+            retiring: true,
+            ..relay(tag)
+        }
+    }
+
+    /// ADR-0080 (#682): a retiring relay is left for one that is not, at
+    /// once, without waiting for a measurement to beat it.
+    #[test]
+    fn a_retiring_home_is_left_for_one_that_is_not() {
+        let registry = vec![retiring(1), relay(2)];
+        let target = home_target(None, relay(1).estavelle_id, &registry).expect("a move");
+        assert_eq!(target.estavelle_id, relay(2).estavelle_id);
+    }
+
+    /// Retiring is a preference, not a withdrawal: with nowhere else to go the
+    /// node keeps the relay it is on.
+    #[test]
+    fn a_retiring_home_with_no_alternative_is_kept() {
+        let registry = vec![retiring(1), retiring(2)];
+        assert!(home_target(None, relay(1).estavelle_id, &registry).is_none());
+        assert_eq!(eligible_homes(&[retiring(1)]), vec![relay(1).estavelle_id]);
+    }
+
+    /// A node choosing a home for the first time, or after losing one, never
+    /// picks a retiring relay while another is listed, wherever it sits in
+    /// the registry.
+    #[test]
+    fn a_retiring_relay_is_never_chosen_while_another_is_eligible() {
+        let registry = vec![retiring(1), relay(2), relay(3)];
+        assert_eq!(
+            eligible_homes(&registry),
+            vec![relay(2).estavelle_id, relay(3).estavelle_id]
+        );
+        assert_eq!(
+            first_eligible_home(&registry).map(|r| r.estavelle_id),
+            Some(relay(2).estavelle_id)
+        );
+        let target = home_target(None, relay(9).estavelle_id, &registry).expect("a home");
+        assert_eq!(target.estavelle_id, relay(2).estavelle_id);
     }
 
     // ── asking for a netmap from outside the refresh loop (#690) ─────────

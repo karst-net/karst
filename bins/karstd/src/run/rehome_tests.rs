@@ -126,6 +126,7 @@ fn start_relay(
             estavelle_id: karst_estavelle::sign::estavelle_id(&identity_key),
             identity_key,
             region: "test".to_owned(),
+            retiring: false,
         },
         ctx,
         serving,
@@ -267,11 +268,17 @@ fn move_under_traffic(
         let (engine, two, sent) = (rig.engine, rig.two, rig.sent);
         let start = Instant::now();
         change(rig.engine, rig.home, rig.one, rig.two);
-        wait_for("the node to reach relay 2", MOVE_BOUND, || {
-            two.ctx.local_clients() == 1
-        });
+        // Connected first, published after (make-before-break, #682): the
+        // move is done when both are true.
+        wait_for(
+            "the node to reach relay 2 and publish it",
+            MOVE_BOUND,
+            || {
+                two.ctx.local_clients() == 1
+                    && engine.home_estavelle() == Some(two.relay.estavelle_id)
+            },
+        );
         let took = start.elapsed();
-        assert_eq!(engine.home_estavelle(), Some(two.relay.estavelle_id));
         // The queue filled while the connection was being replaced, so the
         // feeder was refused for a moment. What matters is that nothing was
         // lost for good: the new connection takes the same queue over and
@@ -364,6 +371,81 @@ fn a_relay_that_announced_a_restart_is_waited_for_not_abandoned() {
             );
             assert_eq!(rig.two.ctx.local_clients(), 0);
             std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+}
+
+/// #682's first acceptance case, on the real worker under unbroken traffic: a
+/// node homed on a relay that starts retiring moves to the other one, and the
+/// new connection is up before the old one closes (make-before-break), so
+/// there is no moment with the node on neither.
+#[test]
+fn a_busy_home_on_a_retiring_relay_moves_without_a_gap() {
+    with_two_relays("retiring", |rig| {
+        let start = Instant::now();
+        let mut old = rig.one.relay.clone();
+        old.retiring = true;
+        rig.engine
+            .reconfigure(&config(vec![old, rig.two.relay.clone()]));
+        // What the next probe round does with that netmap.
+        rig.home
+            .lock()
+            .unwrap()
+            .retain(&super::eligible_homes(&rig.engine.estavelles()));
+
+        let (mut joined, mut left) = (None, None);
+        while joined.is_none() || left.is_none() {
+            assert!(
+                start.elapsed() < MOVE_BOUND,
+                "no move within {MOVE_BOUND:?}: on relay 2 at {joined:?}, off relay 1 at {left:?}"
+            );
+            // Relay 1 first: a sample that sees it empty before relay 2 has
+            // the node is exactly the gap this test exists to catch.
+            if left.is_none() && rig.one.ctx.local_clients() == 0 {
+                left = Some(start.elapsed());
+            }
+            if joined.is_none() && rig.two.ctx.local_clients() == 1 {
+                joined = Some(start.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            joined <= left,
+            "relay 1 let the node go at {left:?}, before relay 2 had it at {joined:?}"
+        );
+        assert_eq!(
+            rig.engine.home_estavelle(),
+            Some(rig.two.relay.estavelle_id)
+        );
+        let at_move = rig.sent.load(Ordering::Relaxed);
+        wait_for(
+            "traffic to flow on the new relay",
+            Duration::from_secs(5),
+            || rig.sent.load(Ordering::Relaxed) > at_move,
+        );
+    });
+}
+
+/// A relay retiring with nowhere else to go keeps the node: retiring is a
+/// preference, never a withdrawal.
+#[test]
+fn a_home_on_the_only_relay_stays_when_it_retires() {
+    with_two_relays("retiring-alone", |rig| {
+        let mut old = rig.one.relay.clone();
+        old.retiring = true;
+        rig.engine.reconfigure(&config(vec![old]));
+        rig.home
+            .lock()
+            .unwrap()
+            .retain(&super::eligible_homes(&rig.engine.estavelles()));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            assert_eq!(rig.one.ctx.local_clients(), 1, "left the only relay");
+            assert_eq!(
+                rig.engine.home_estavelle(),
+                Some(rig.one.relay.estavelle_id)
+            );
+            std::thread::sleep(Duration::from_millis(20));
         }
     });
 }

@@ -205,6 +205,7 @@ func project(tx *gorm.DB, account string, strict bool) ([]Service, []*proto.Kars
 			if base64.RawURLEncoding.EncodeToString(relay.EstavelleId) != service.PonorID {
 				return nil, nil, fmt.Errorf("%w: service %s Ponor identity changed", ErrInvalid, service.ID)
 			}
+			relay.Retiring = backend.Retiring
 			relays = append(relays, relay)
 		}
 		seenPonor[service.PonorID] = true

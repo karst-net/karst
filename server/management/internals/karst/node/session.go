@@ -4,6 +4,7 @@
 package node
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"time"
@@ -214,6 +215,42 @@ func (s *Store) ConnectedHandles(handles []string) (map[string]struct{}, error) 
 		connected[h] = struct{}{}
 	}
 	return connected, nil
+}
+
+// RetiringHandles reports which of the given devices are marked retiring
+// (ADR-0080, #682): Avens still serving, whose routes nodes should prefer
+// another candidate for. One query regardless of how many are asked about.
+func (s *Store) RetiringHandles(handles []string) (map[string]struct{}, error) {
+	if len(handles) == 0 {
+		return nil, nil
+	}
+	var rows []string
+	err := s.db.Model(&Identity{}).
+		Where("handle IN ? AND retiring = ?", handles, true).
+		Pluck("handle", &rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("node: retiring handles: %w", err)
+	}
+	retiring := make(map[string]struct{}, len(rows))
+	for _, h := range rows {
+		retiring[h] = struct{}{}
+	}
+	return retiring, nil
+}
+
+// SetRetiring marks a device retiring, or no longer retiring (ADR-0080,
+// #682). It does not push the change: the caller, which knows the account,
+// asks for a netmap refresh.
+func (s *Store) SetRetiring(ctx context.Context, handle string, retiring bool) error {
+	result := s.db.WithContext(ctx).Model(&Identity{}).Where("handle = ?", handle).Update("retiring", retiring)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		_, err := s.Get(handle)
+		return err
+	}
+	return nil
 }
 
 // SessionsForHandles returns sessions for the given devices, newest first.
