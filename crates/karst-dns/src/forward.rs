@@ -8,6 +8,8 @@ mod dot;
 mod tls;
 mod udp;
 
+pub use udp::{RESEND_AT as UDP_RESEND_AT, TIMEOUT as UDP_TIMEOUT};
+
 use std::io;
 
 use crate::{message, Transport, Upstream};
