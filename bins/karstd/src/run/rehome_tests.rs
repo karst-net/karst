@@ -450,6 +450,33 @@ fn a_home_on_the_only_relay_stays_when_it_retires() {
     });
 }
 
+/// #685's acceptance case, against two real relays: a relay that announces
+/// its retirement is left for the other one within seconds, not after the
+/// restart grace window and the failed dials that follow it.
+#[test]
+fn a_relay_that_announced_its_retirement_is_left_within_seconds() {
+    with_two_relays("retired", |rig| {
+        // Gone for good: stop it accepting, then tell its clients.
+        rig.one.serving.abort();
+        let addr: std::net::SocketAddr = rig.one.relay.address.parse().expect("address");
+        wait_for(
+            "the relay to stop accepting",
+            Duration::from_secs(5),
+            || std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err(),
+        );
+        rig.rt.block_on(rig.one.ctx.announce_retirement());
+        let took = wait_for(
+            "the node to be homed on relay 2",
+            Duration::from_secs(5),
+            || {
+                rig.two.ctx.local_clients() == 1
+                    && rig.engine.home_estavelle() == Some(rig.two.relay.estavelle_id)
+            },
+        );
+        assert!(took < Duration::from_secs(3), "{took:?}");
+    });
+}
+
 /// #690, end to end on the real worker: a node whose registry lists only a
 /// relay that no longer has it (replaced while the node was away, say) asks
 /// for a netmap instead of retrying for ever, and once that netmap names a

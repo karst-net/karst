@@ -25,7 +25,7 @@ use std::sync::Arc;
 use base64ct::{Base64, Encoding as _};
 use karst_estavelle::config::Config;
 use karst_estavelle::roster::FileRoster;
-use karst_estavelle::server::{metrics_loop, serve_until, Ctx};
+use karst_estavelle::server::{metrics_loop, serve_until, Ctx, ShutdownNotice};
 use karst_estavelle::sign::{node_id, Identity, PonorVerifier, SEED_LEN};
 use karst_estavelle::tls;
 use karst_estavelle_proto::consts::ID_LEN;
@@ -47,7 +47,7 @@ struct Harness {
     ca_pem: String,
     relay: Arc<Identity>,
     /// Ends `serve_until`, as a shutdown signal would.
-    stop: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    stop: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<ShutdownNotice>>>,
     /// The serving task, so a test can see that it returned.
     serving: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     _dir: TempDir,
@@ -56,9 +56,13 @@ struct Harness {
 impl Harness {
     /// Ask the relay to shut down and wait for it to finish draining.
     async fn shut_down(&self) {
+        self.stop_with(ShutdownNotice::Restart).await;
+    }
+
+    async fn stop_with(&self, notice: ShutdownNotice) {
         let stop = self.stop.lock().unwrap().take().expect("stopped once");
         let serving = self.serving.lock().unwrap().take().expect("serving");
-        let _ = stop.send(());
+        let _ = stop.send(notice);
         tokio::time::timeout(std::time::Duration::from_secs(10), serving)
             .await
             .expect("the relay did not return after its shutdown")
@@ -152,11 +156,12 @@ async fn start_with_ctx(tag: &str, roster_text: &str) -> (Harness, Arc<Ctx>, std
 
     // A dropped sender must not read as a shutdown: most tests never stop the
     // relay and just let the harness go at the end.
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<ShutdownNotice>();
     let serving = tokio::spawn(async move {
         let shutdown = async move {
-            if stopped.await.is_err() {
-                std::future::pending::<()>().await;
+            match stopped.await {
+                Ok(notice) => notice,
+                Err(_) => std::future::pending::<ShutdownNotice>().await,
             }
         };
         let _ = serve_until(listener, ctx, shutdown).await;
@@ -401,6 +406,28 @@ async fn a_packet_crosses_the_relay_over_a_real_socket() {
         Frame::RecvPacket {
             src_id: nid(&alice),
             payload: &payload,
+        }
+    );
+}
+
+/// §7.6, ADR-0080 (#685): a relay stopped for good says so — `Restarting(0,
+/// 0)`, no window to come back in — so its clients move on at once.
+#[tokio::test]
+async fn a_retiring_relay_tells_clients_not_to_come_back() {
+    let alice = identity(0x22);
+    let h = start("retire", &[(&alice, "acme")]).await;
+    let (mut a, _) = connect(&h).await;
+    handshake(&h, &mut a, &alice).await;
+
+    h.stop_with(ShutdownNotice::Retire).await;
+
+    let got = a.frame().await;
+    let (frame, _) = decode(&got).expect("decodes").expect("complete");
+    assert_eq!(
+        frame,
+        Frame::Restarting {
+            reconnect_in_ms: 0,
+            try_for_ms: 0
         }
     );
 }

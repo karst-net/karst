@@ -2255,6 +2255,36 @@ fn wait_out_restart(
     sleep_for(context.common.shutdown, Duration::from_millis(wait));
 }
 
+/// Whether a §7.6 notice says the relay is not coming back: `try_for_ms = 0`,
+/// no window in which to retry it (ADR-0080, #685).
+fn is_retirement((_, try_for_ms): (u32, u32)) -> bool {
+    try_for_ms == 0
+}
+
+/// The most a node waits before leaving a retiring relay. Long enough that a
+/// relay's clients do not all arrive at their next relay in the same instant,
+/// short enough that "right away" stays true.
+const RETIREMENT_JITTER_MS: u64 = 1_000;
+
+/// How long to wait before leaving a retiring relay: the notice's own
+/// `reconnect_in_ms` plus jitter drawn from `entropy`, never more than
+/// [`RETIREMENT_JITTER_MS`] past it.
+fn retirement_wait((reconnect_in_ms, _): (u32, u32), entropy: u64) -> u64 {
+    u64::from(reconnect_in_ms) + entropy % RETIREMENT_JITTER_MS
+}
+
+/// Leave a relay that announced its retirement for the next one, after a
+/// jitter and without counting it a failure or waiting out a grace window.
+fn leave_retiring_relay(context: &mut RelayContext<'_>, notice: (u32, u32)) {
+    let wait = retirement_wait(notice, u64::from_le_bytes(first_eight(&random_seed())));
+    tracing::info!(
+        relay = %context.relay.address,
+        "relay is retiring; moving to another relay in {wait} ms"
+    );
+    sleep_for(context.common.shutdown, Duration::from_millis(wait));
+    abandon_relay(context);
+}
+
 /// Wait for `duration`, in `TICK`-sized pieces so a shutdown is noticed.
 fn sleep_for(shutdown: &Shutdown, duration: Duration) {
     let deadline = Instant::now() + duration;
@@ -2955,6 +2985,15 @@ fn relay_worker(mut context: RelayContext<'_>, outbound: tokio::sync::mpsc::Rece
             return;
         }
 
+        // §7.6: a relay retiring for good (ADR-0080, #685). The home moves
+        // now, not after a grace window and backoff spent on a relay that is
+        // not coming back.
+        if let Some(notice) = notice.filter(|n| is_retirement(*n) && context.is_home()) {
+            leave_retiring_relay(&mut context, notice);
+            backoff = RELAY_BACKOFF_MIN;
+            failures = 0;
+            continue;
+        }
         // §7.6: a planned drain.
         if let Some(notice) = notice {
             wait_out_restart(&context, &mut restart, notice);
@@ -8802,6 +8841,30 @@ mod probe_tests {
 
     /// Before anything has been measured the relay held is exactly where it
     /// should be. Moving then would be churn for its own sake.
+    /// §7.6 (#685): only `try_for_ms = 0` is a retirement; any window to
+    /// come back in is a restart, waited out as before.
+    #[test]
+    fn a_notice_with_no_retry_window_is_a_retirement() {
+        assert!(is_retirement((0, 0)));
+        assert!(is_retirement((2_000, 0)));
+        assert!(!is_retirement((2_000, 60_000)));
+    }
+
+    /// A retiring relay's clients leave within a second of its notice, spread
+    /// over that second rather than all at once.
+    #[test]
+    fn leaving_a_retiring_relay_waits_only_a_bounded_jitter() {
+        let waits: Vec<u64> = (0..64u64)
+            .map(|e| retirement_wait((0, 0), e.wrapping_mul(0x9E37_79B9_7F4A_7C15)))
+            .collect();
+        assert!(waits.iter().all(|w| *w < RETIREMENT_JITTER_MS));
+        assert!(
+            waits.windows(2).any(|w| w.first() != w.last()),
+            "no jitter at all"
+        );
+        assert_eq!(retirement_wait((500, 0), 0), 500);
+    }
+
     #[test]
     fn nothing_measured_yet_moves_nothing() {
         let registry = vec![relay(1), relay(2)];

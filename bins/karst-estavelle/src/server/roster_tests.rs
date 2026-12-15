@@ -150,7 +150,7 @@ async fn exercise_roster_lease() {
     let server = tokio::spawn(serve_until(
         listener,
         Arc::clone(&ctx),
-        std::future::pending(),
+        std::future::pending::<()>(),
     ));
     let watcher = tokio::spawn(roster_loop_with_timing(
         source,

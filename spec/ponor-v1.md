@@ -569,6 +569,18 @@ jitter before reconnecting and keep retrying for `try_for_ms`. Without the
 jitter a restart produces a synchronized reconnect storm, which is the failure
 mode where a relay that was merely restarting becomes a relay that is down.
 
+**`try_for_ms = 0` means the relay is not coming back** (ADR-0080). A relay
+being retired for good — its instance replaced or destroyed — SHOULD send
+`Restarting(0, 0)`. A client receiving a notice with `try_for_ms = 0` SHOULD
+move its home connection to another eligible relay at once: after a jitter of
+at most one second, so a relay's clients do not all arrive at the next one in
+the same instant, and without the grace window or backoff a restart gets. With
+no other relay to go to it keeps trying this one as it would any unreachable
+relay. A client that predates this rule reads the same frame as a restart
+whose window has already closed: it reconnects after its usual jitter, and its
+ordinary failure handling moves it on once the relay refuses it, which is
+slower but never wrong.
+
 ### 7.7 `ReflectOffer` — the UDP reflector
 
 A relay MAY run an AVEN reflector (`aven-v1.md` §7.6): a UDP service that tells
