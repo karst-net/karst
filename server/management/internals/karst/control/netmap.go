@@ -32,6 +32,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/regionallow"
 	"github.com/netbirdio/netbird/management/internals/karst/routetelemetry"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
+	"github.com/netbirdio/netbird/management/server/telemetry"
 	"github.com/netbirdio/netbird/management/server/types"
 	nbroute "github.com/netbirdio/netbird/route"
 	"github.com/netbirdio/netbird/shared/management/proto"
@@ -64,6 +65,9 @@ type PeerLister interface {
 // netmap in plaintext would hand every PSK in the network to anything
 // terminating TLS in front of the server.
 type NetmapHandler struct {
+	// Metrics counts requests reporting a home Estavelle that is no longer
+	// registered (#691). Nil-safe.
+	Metrics *telemetry.KarstMetrics
 	// ComplianceIngestion advertises schema 1 only when its handler/store are wired.
 	ComplianceIngestion bool
 	// CompliancePermit advertises compliance_permit_schema 1 only when
@@ -493,6 +497,18 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 			}
 		}
 	}
+	// The account's registry, before the per-device access filter below:
+	// a peer's home is checked against what the account has, not against
+	// what this node may itself use. A home missing from it is a relay that
+	// was replaced or withdrawn while the peer that reported it was offline,
+	// or since; sending it on would have every peer dial a dead relay (#691).
+	registered := make(map[string]bool, len(relays))
+	for _, relay := range relays {
+		registered[string(relay.GetEstavelleId())] = true
+	}
+	if home := req.GetHomeEstavelle(); len(home) > 0 && !registered[string(home)] {
+		h.Metrics.RecordStaleHomeEstavelle(ctx, accountID)
+	}
 	if scoped, ok := h.RelayServices.(interface {
 		FilterForPeer(context.Context, string, []*proto.KarstEstavelle) ([]*proto.KarstEstavelle, error)
 	}); ok {
@@ -626,8 +642,11 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 			KemPublicKey: id.KemPublicKey,
 
 			// Where to reach this peer when no direct path exists. Empty for a
-			// peer holding no relay, which is a peer reachable only directly.
-			HomeEstavelle: id.HomeEstavelle,
+			// peer holding no relay, which is a peer reachable only directly,
+			// and for one whose reported relay is no longer registered: its
+			// peers fall back to direct paths and their own discovery
+			// instead of dialing a relay that is gone (#691).
+			HomeEstavelle: registeredHome(id.HomeEstavelle, registered),
 		}
 		if sendCandidates {
 			// This peer's own self-reported candidate list, redistributed —
@@ -1527,4 +1546,13 @@ func writeField(h hash.Hash, field []byte) {
 	binary.BigEndian.PutUint32(l[:], uint32(len(field)))
 	h.Write(l[:])
 	h.Write(field)
+}
+
+// registeredHome is home if it names an Estavelle in registered, and nil
+// otherwise: a home that is not registered is no home (#691).
+func registeredHome(home []byte, registered map[string]bool) []byte {
+	if len(home) == 0 || !registered[string(home)] {
+		return nil
+	}
+	return home
 }
