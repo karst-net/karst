@@ -40,6 +40,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/cplocation"
 	"github.com/netbirdio/netbird/management/internals/karst/ephemeralanchor"
 	"github.com/netbirdio/netbird/management/internals/karst/estavellealloc"
+	"github.com/netbirdio/netbird/management/internals/karst/estavelleprobe"
 	"github.com/netbirdio/netbird/management/internals/karst/estavellereg"
 	"github.com/netbirdio/netbird/management/internals/karst/estavelleroster"
 	"github.com/netbirdio/netbird/management/internals/karst/estavelleservice"
@@ -225,6 +226,14 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	deriver, err := psk.NewDeriver(master)
 	if err != nil {
 		return nil, fmt.Errorf("karst: psk deriver: %w", err)
+	}
+	// ADR-0080 (#686): the external check an Estavelle replacement must
+	// pass before it is admitted. KARST_RELAY_ALLOCATE_PROBE_CA_PEM is the
+	// probe's counterpart of karstd's estavelle_ca_file: a CA, beside the
+	// system roots, that the replacement's TLS certificate may chain to.
+	estavelleProber, err := estavelleprobe.New(db, master, os.Getenv("KARST_RELAY_ALLOCATE_PROBE_CA_PEM"))
+	if err != nil {
+		return nil, fmt.Errorf("karst: estavelle probe: %w", err)
 	}
 
 	nodes, err := node.NewStore(db)
@@ -545,6 +554,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 			// LatestTelemetry -- issue #560's zero-downtime replacement
 			// "admitting" check reuses it rather than a second dependency.
 			Telemetry:           relayStore,
+			Probe:               estavelleProber,
 			ControlAPIBase:      relayAllocateControlAPIBase,
 			ControlAPICACertPEM: relayAllocateControlAPICACertPEM,
 		}, relayAllocatePollInterval, func(err error) {
@@ -629,7 +639,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		karstapi.RegisterAvenAllocationEndpoints(router, s.PermissionsManager(), avenAllocationStore, karstapi.AvenAllocationOptions{Audit: auditLog})
 		karstapi.RegisterRolloutEndpoints(router, s.PermissionsManager(), rolloutStore, nodes, karstapi.RolloutOptions{Audit: auditLog})
 		estavelletelemetry.RegisterEndpoints(router, relayStore)
-		estavelleroster.RegisterEndpoints(router, roster.NodeSource{Nodes: nodes}, relayServiceStore, relayStore)
+		estavelleroster.RegisterEndpoints(router, roster.NodeSource{Nodes: nodes}, relayServiceStore, relayStore, estavelleProber)
 		estavelleusage.RegisterUploadEndpoint(router, usageRelayStore)
 		karstapi.RegisterEstavelleCreditEndpoint(router, usageRelayStore, billingStore)
 	}}); err != nil {
