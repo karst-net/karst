@@ -3478,7 +3478,7 @@ fn on_demand_hub<'scope>(
             continue;
         }
         let now = now_ms(common.started);
-        if open.route(estavelle_id, now).is_none() {
+        if open.peek(estavelle_id).is_none() {
             // The registry is the only place a relay id becomes something
             // dialable. A peer publishing one this node does not have is
             // already filtered out when the roster is built, so reaching here
@@ -3528,7 +3528,18 @@ fn on_demand_hub<'scope>(
             });
             open.insert(estavelle_id, tx, last);
         }
-        let Some(queue) = open.route(estavelle_id, now) else {
+        // Only a peer's datagram, or this node's own measurement, is use of
+        // the path. A `Pong` answers the relay's ping, which it sends every
+        // client every 30 s; a `Hold` only opened the connection. Neither
+        // keeps it open, or a node would never leave the relay it moved off
+        // (#684).
+        let used = matches!(item, Relayed::Packet { .. } | Relayed::Ping(_));
+        let queue = if used {
+            open.route(estavelle_id, now)
+        } else {
+            open.peek(estavelle_id)
+        };
+        let Some(queue) = queue else {
             continue;
         };
         if queue.try_send(item).is_err() {
