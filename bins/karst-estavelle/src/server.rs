@@ -646,27 +646,70 @@ pub async fn serve_on(
 /// future is first polled**, so a caller that creates it before accepting
 /// anything can never miss a signal that arrives in between — and a test can
 /// signal its own process without racing the registration.
-pub fn shutdown_signal() -> impl std::future::Future<Output = ()> + Send {
+///
+/// What the shutdown tells clients (`ponor-v1.md` §7.6) depends on how it was
+/// asked for. `SIGUSR2` always means the relay is retiring and not coming
+/// back: it is what an orchestrator destroying this instance sends (ADR-0080,
+/// #685). `SIGINT`/`SIGTERM` mean a restart, unless
+/// `KARST_ESTAVELLE_SHUTDOWN_NOTICE=retire` says this deployment's
+/// terminations are permanent.
+pub fn shutdown_signal() -> impl std::future::Future<Output = ShutdownNotice> + Send {
+    let default = ShutdownNotice::from_env(std::env::var(SHUTDOWN_NOTICE_ENV).ok().as_deref());
     #[cfg(unix)]
     let signals = {
         use tokio::signal::unix::{signal, SignalKind};
         (
             signal(SignalKind::interrupt()),
             signal(SignalKind::terminate()),
+            signal(SignalKind::user_defined2()),
         )
     };
     async move {
         #[cfg(unix)]
-        if let (Ok(mut interrupt), Ok(mut terminate)) = signals {
-            tokio::select! {
-                _ = interrupt.recv() => {}
-                _ = terminate.recv() => {}
-            }
-            return;
+        if let (Ok(mut interrupt), Ok(mut terminate), Ok(mut retire)) = signals {
+            return tokio::select! {
+                _ = interrupt.recv() => default,
+                _ = terminate.recv() => default,
+                _ = retire.recv() => ShutdownNotice::Retire,
+            };
         }
         // Not Unix, or the handlers could not be installed: fall back to the
         // portable one rather than run with no way to stop gracefully.
         let _ = tokio::signal::ctrl_c().await;
+        default
+    }
+}
+
+/// The environment variable that makes an ordinary stop a retirement.
+pub const SHUTDOWN_NOTICE_ENV: &str = "KARST_ESTAVELLE_SHUTDOWN_NOTICE";
+
+/// What a stopping relay tells its clients — `ponor-v1.md` §7.6.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShutdownNotice {
+    /// Coming back: wait, then reconnect here.
+    #[default]
+    Restart,
+    /// Not coming back (ADR-0080): move to another relay now.
+    Retire,
+}
+
+impl ShutdownNotice {
+    /// [`SHUTDOWN_NOTICE_ENV`]'s value: `retire` makes a stop a retirement;
+    /// anything else, or nothing, keeps today's restart.
+    #[must_use]
+    pub fn from_env(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some(v) if v.eq_ignore_ascii_case("retire") => Self::Retire,
+            _ => Self::Restart,
+        }
+    }
+}
+
+/// A shutdown future that resolves to `()` asks for a restart, as every
+/// shutdown did before retirement existed.
+impl From<()> for ShutdownNotice {
+    fn from((): ()) -> Self {
+        Self::Restart
     }
 }
 
@@ -681,7 +724,7 @@ pub fn shutdown_signal() -> impl std::future::Future<Output = ()> + Send {
 pub async fn serve_until(
     listener: TcpListener,
     ctx: Arc<Ctx>,
-    shutdown: impl std::future::Future<Output = ()>,
+    shutdown: impl std::future::Future<Output = impl Into<ShutdownNotice>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     eprintln!(
         "karst-estavelle: listening on {} (estavelle_id {})",
@@ -711,9 +754,17 @@ pub async fn serve_until(
                 // cliff. FINDINGS 58.
                 tokio::spawn(Box::pin(async move { serve(stream, peer, ctx).await }));
             }
-            () = &mut shutdown => {
-                eprintln!("karst-estavelle: shutting down");
-                ctx.announce_restart().await;
+            notice = &mut shutdown => {
+                match notice.into() {
+                    ShutdownNotice::Restart => {
+                        eprintln!("karst-estavelle: shutting down");
+                        ctx.announce_restart().await;
+                    }
+                    ShutdownNotice::Retire => {
+                        eprintln!("karst-estavelle: retiring; shutting down for good");
+                        ctx.announce_retirement().await;
+                    }
+                }
                 return Ok(());
             }
         }
@@ -746,8 +797,19 @@ impl Ctx {
     /// What a graceful shutdown does first; public so a test can drive it
     /// without sending the process a signal.
     pub async fn announce_restart(&self) {
-        let told =
-            self.with_hub(|hub| hub.begin_restart(RESTART_RECONNECT_IN_MS, RESTART_TRY_FOR_MS));
+        self.announce(RESTART_RECONNECT_IN_MS, RESTART_TRY_FOR_MS)
+            .await;
+    }
+
+    /// Send `Restarting(0, 0)` — §7.6's retirement notice, ADR-0080 — to
+    /// every client, then wait as [`Self::announce_restart`] does: clients
+    /// move to another relay at once instead of waiting for this one.
+    pub async fn announce_retirement(&self) {
+        self.announce(0, 0).await;
+    }
+
+    async fn announce(&self, reconnect_in_ms: u32, try_for_ms: u32) {
+        let told = self.with_hub(|hub| hub.begin_restart(reconnect_in_ms, try_for_ms));
         self.wake_dirty();
         if told == 0 {
             return;
@@ -1345,3 +1407,23 @@ pub(crate) async fn next_frame(
 
 #[cfg(test)]
 mod roster_tests;
+
+#[cfg(test)]
+mod shutdown_notice_tests {
+    use super::ShutdownNotice;
+
+    #[test]
+    fn only_retire_makes_an_ordinary_stop_a_retirement() {
+        assert_eq!(ShutdownNotice::from_env(None), ShutdownNotice::Restart);
+        assert_eq!(ShutdownNotice::from_env(Some("")), ShutdownNotice::Restart);
+        assert_eq!(
+            ShutdownNotice::from_env(Some("restart")),
+            ShutdownNotice::Restart
+        );
+        assert_eq!(
+            ShutdownNotice::from_env(Some(" Retire ")),
+            ShutdownNotice::Retire
+        );
+        assert_eq!(ShutdownNotice::from(()), ShutdownNotice::Restart);
+    }
+}
