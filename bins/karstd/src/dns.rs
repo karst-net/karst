@@ -1290,25 +1290,44 @@ mod tests {
     ) -> std::io::Result<(Runtime, SocketAddr)> {
         let mut attempt = 0;
         loop {
-            let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
-            let address = probe.local_addr()?;
-            drop(probe);
+            let (udp, tcp) = free_port_for_both_transports()?;
+            let address = udp.local_addr()?;
+            drop((udp, tcp));
             match Runtime::start(address, resolver.clone(), Arc::new(|_: &str, _: &[_]| {})) {
                 Ok(runtime) => return Ok((runtime, address)),
-                Err(e)
-                    if (e.kind() == std::io::ErrorKind::AddrInUse
-                        // Windows reserves ranges of ephemeral ports for
-                        // system services; a free-port probe can land inside
-                        // one and `bind` reports WSAEACCES rather than
-                        // WSAEADDRINUSE. Treat that candidate as unavailable
-                        // and probe another, but still fail after the bounded
-                        // retry count if the listener really cannot bind.
-                        || (cfg!(windows)
-                            && e.kind() == std::io::ErrorKind::PermissionDenied))
-                        && attempt < 9 =>
-                {
-                    attempt += 1;
-                }
+                // Something took the port in the gap between the probe's drop
+                // and this bind: probe again, a bounded number of times.
+                Err(e) if port_unavailable(&e) && attempt < 9 => attempt += 1,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// A bind that failed because the port cannot be had right now, rather
+    /// than because the listener is broken: in use, or (on Windows) inside
+    /// a reserved range, which `bind` reports as WSAEACCES.
+    fn port_unavailable(error: &std::io::Error) -> bool {
+        error.kind() == std::io::ErrorKind::AddrInUse
+            || (cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+
+    /// A loopback port bound for both UDP and TCP at once, held by the two
+    /// sockets returned.
+    ///
+    /// **UDP picks, TCP follows** (#708). Windows reserves blocks of ports
+    /// per protocol (`netsh int ipv4 show excludedportrange`) and assigns an
+    /// ephemeral port only outside its own protocol's blocks. A port TCP
+    /// assigned can sit in a block reserved for UDP, which fails every UDP
+    /// bind there with WSAEACCES, so probing with TCP could keep choosing
+    /// ports the runtime's UDP listener can never have. Letting UDP assign
+    /// the port and then checking TCP on it finds one both can use.
+    fn free_port_for_both_transports() -> std::io::Result<(UdpSocket, TcpListener)> {
+        let mut attempt = 0;
+        loop {
+            let udp = UdpSocket::bind("127.0.0.1:0")?;
+            match TcpListener::bind(udp.local_addr()?) {
+                Ok(tcp) => return Ok((udp, tcp)),
+                Err(e) if port_unavailable(&e) && attempt < 49 => attempt += 1,
                 Err(e) => return Err(e),
             }
         }
@@ -1645,8 +1664,11 @@ mod tests {
 
     #[test]
     fn occupied_tcp_port_reports_endpoint_and_releases_udp() {
-        let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+        // A port UDP can have, so the only bind that fails is the TCP one this
+        // test occupies on purpose (#708).
+        let (udp, occupied) = free_port_for_both_transports().unwrap();
         let address = occupied.local_addr().unwrap();
+        drop(udp);
         let resolver = Resolver::new(
             Config::new(vec![], vec![], vec![], "karst", true).unwrap(),
             [],
