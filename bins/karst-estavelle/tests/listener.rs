@@ -219,6 +219,12 @@ impl Conn {
 
 /// TLS-connect, upgrade, and return the connection with the negotiated group.
 async fn connect(h: &Harness) -> (Conn, Option<rustls::NamedGroup>) {
+    let tcp = TcpStream::connect(h.addr).await.expect("connect");
+    connect_over(h, tcp).await
+}
+
+/// [`connect`], over a TCP connection the caller opened.
+async fn connect_over(h: &Harness, tcp: TcpStream) -> (Conn, Option<rustls::NamedGroup>) {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(h.ca.clone()).expect("trust the test CA");
 
@@ -230,7 +236,6 @@ async fn connect(h: &Harness) -> (Conn, Option<rustls::NamedGroup>) {
         .with_no_client_auth();
 
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-    let tcp = TcpStream::connect(h.addr).await.expect("connect");
     let name = rustls::pki_types::ServerName::try_from("relay.test").expect("name");
     let mut tls = connector.connect(name, tcp).await.expect("tls handshake");
 
@@ -537,19 +542,31 @@ async fn a_shutdown_reaches_a_client_that_never_stops_sending() {
     assert!(told, "the busy client was closed without being told why");
 }
 
-/// #707: a client still sending when the relay closes, and slow to read,
-/// must still find the notice. Closing a socket with unread data in it makes
-/// the kernel reset the connection, and a reset discards what the client had
-/// not read yet, the notice included; so the relay reads on, discarding, until
-/// the client closes or `CLOSE_LINGER_MAX` passes, before letting the socket
-/// go.
+/// #707: the notice must reach a client even when the relay closes with a
+/// backlog queued for it and the client's own packets still arriving.
+///
+/// Closing a socket with unread data in its receive buffer makes the kernel
+/// reset the connection, and on Linux a reset also discards whatever the
+/// closing side had written but not yet sent: here, the backlog with the
+/// notice at its end. The client keeps a small receive buffer and stops
+/// reading for a while, so that backlog builds up in the relay's send buffer,
+/// keeps sending throughout, and starts reading again just after the relay is
+/// told to stop. The relay must hold the socket open, reading and discarding,
+/// until the client has had the chance to read it all.
 #[tokio::test]
-async fn a_client_that_reads_late_still_finds_the_notice() {
+async fn a_notice_behind_a_backlog_survives_the_close() {
     let alice = identity(0x23);
-    let h = start("shutdown-late-reader", &[(&alice, "acme")]).await;
-    let (mut a, _) = connect(&h).await;
+    let h = start("shutdown-backlog", &[(&alice, "acme")]).await;
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket
+        .set_recv_buffer_size(4096)
+        .expect("small receive buffer");
+    let tcp = socket.connect(h.addr).await.expect("connect");
+    let (mut a, _) = connect_over(&h, tcp).await;
     handshake(&h, &mut a, &alice).await;
 
+    // Every packet is to a peer that is not there, so the relay answers each
+    // with a `PeerGone`: a steady stream back to a client that is not reading.
     let payload = [7u8; 64];
     let packet = Frame::SendPacket {
         dst_id: [9; ID_LEN],
@@ -565,37 +582,32 @@ async fn a_client_that_reads_late_still_finds_the_notice() {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
     });
-    let mut buf = a.buf;
-    let mut chunk = [0u8; 4096];
-    for _ in 0..5 {
-        let n = read.read(&mut chunk).await.expect("read");
-        assert_ne!(n, 0);
-        buf.extend_from_slice(&chunk[..n]);
-    }
-
-    // Stop reading, stop the relay, and keep sending past the moment it closes.
-    h.shut_down().await;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
-    let mut told = false;
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            while let Some((frame, used)) = decode(&buf).expect("decodable") {
-                if matches!(frame, Frame::Restarting { .. }) {
-                    told = true;
+    let mut buf = a.buf;
+    let reader = async {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let mut chunk = [0u8; 4096];
+        let mut told = false;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                while let Some((frame, used)) = decode(&buf).expect("decodable") {
+                    told |= matches!(frame, Frame::Restarting { .. });
+                    buf.drain(..used);
                 }
-                buf.drain(..used);
+                if told {
+                    return;
+                }
+                match read.read(&mut chunk).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
             }
-            if told {
-                return;
-            }
-            match read.read(&mut chunk).await {
-                Ok(0) | Err(_) => return,
-                Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            }
-        }
-    })
-    .await;
+        })
+        .await;
+        told
+    };
+    let ((), told) = tokio::join!(h.shut_down(), reader);
     writer.abort();
     assert!(told, "the notice was lost to the close");
 }
