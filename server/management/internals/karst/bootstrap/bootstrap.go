@@ -40,6 +40,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/cplocation"
 	"github.com/netbirdio/netbird/management/internals/karst/ephemeralanchor"
 	"github.com/netbirdio/netbird/management/internals/karst/estavellealloc"
+	"github.com/netbirdio/netbird/management/internals/karst/estavelleprobe"
 	"github.com/netbirdio/netbird/management/internals/karst/estavellereg"
 	"github.com/netbirdio/netbird/management/internals/karst/estavelleroster"
 	"github.com/netbirdio/netbird/management/internals/karst/estavelleservice"
@@ -226,6 +227,14 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	if err != nil {
 		return nil, fmt.Errorf("karst: psk deriver: %w", err)
 	}
+	// ADR-0080 (#686): the external check an Estavelle replacement must
+	// pass before it is admitted. KARST_RELAY_ALLOCATE_PROBE_CA_PEM is the
+	// probe's counterpart of karstd's estavelle_ca_file: a CA, beside the
+	// system roots, that the replacement's TLS certificate may chain to.
+	estavelleProber, err := estavelleprobe.New(db, master, os.Getenv("KARST_RELAY_ALLOCATE_PROBE_CA_PEM"))
+	if err != nil {
+		return nil, fmt.Errorf("karst: estavelle probe: %w", err)
+	}
 
 	nodes, err := node.NewStore(db)
 	if err != nil {
@@ -319,7 +328,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	// GitHub issue #681: a change to the Estavelle registry, its grants or a
 	// route's candidates is pushed to the account's nodes rather than left
 	// for their next 60 s poll.
-	netmapPush := newNetmapPusher(sql, s.PeersUpdateManager())
+	netmapPush := newNetmapPusher(sql, s.PeersUpdateManager(), nodes)
 	relayStore, err := estavellereg.NewStore(db)
 	if err != nil {
 		return nil, fmt.Errorf("karst: relay store: %w", err)
@@ -545,6 +554,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 			// LatestTelemetry -- issue #560's zero-downtime replacement
 			// "admitting" check reuses it rather than a second dependency.
 			Telemetry:           relayStore,
+			Probe:               estavelleProber,
 			ControlAPIBase:      relayAllocateControlAPIBase,
 			ControlAPICACertPEM: relayAllocateControlAPICACertPEM,
 		}, relayAllocatePollInterval, func(err error) {
@@ -629,7 +639,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		karstapi.RegisterAvenAllocationEndpoints(router, s.PermissionsManager(), avenAllocationStore, karstapi.AvenAllocationOptions{Audit: auditLog})
 		karstapi.RegisterRolloutEndpoints(router, s.PermissionsManager(), rolloutStore, nodes, karstapi.RolloutOptions{Audit: auditLog})
 		estavelletelemetry.RegisterEndpoints(router, relayStore)
-		estavelleroster.RegisterEndpoints(router, roster.NodeSource{Nodes: nodes}, relayServiceStore, relayStore)
+		estavelleroster.RegisterEndpoints(router, roster.NodeSource{Nodes: nodes}, relayServiceStore, relayStore, estavelleProber)
 		estavelleusage.RegisterUploadEndpoint(router, usageRelayStore)
 		karstapi.RegisterEstavelleCreditEndpoint(router, usageRelayStore, billingStore)
 	}}); err != nil {
@@ -666,6 +676,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		// same Policy/PolicyStore fallback NetmapHandler uses below.
 		permit: &control.PermitHandler{Store: complianceStore, Peers: peers, Draft: complianceDraftStore.CurrentDraft, Policy: pol, PolicyStore: policyStore},
 		netmap: &control.NetmapHandler{
+			Metrics:             karstMetrics,
 			ComplianceIngestion: true,
 			CompliancePermit:    true,
 			Nodes:               nodes,

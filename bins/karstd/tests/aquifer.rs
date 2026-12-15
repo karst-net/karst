@@ -5859,7 +5859,11 @@ fn ipv6_gateway_forwards_specific_and_default_prefixes_with_independent_consent(
     );
 }
 
-fn gateway_dns_probe(tcp: bool) -> bool {
+/// One query to node B's DNS stub for a fresh `egress.test` name, which only
+/// the Gateway DNS upstream answers. `Err` says why it did not get the
+/// fixture's answer: a refused or timed-out socket, a short read, or the
+/// response code karstd sent (SERVFAIL when its one upstream attempt was lost).
+fn gateway_dns_probe(tcp: bool) -> Result<(), String> {
     // Unique names and zero-TTL fixture answers prevent cached success after
     // consent withdrawal. Query the actual stub socket, not `dns query` (explain).
     let script = format!(
@@ -5883,14 +5887,46 @@ if {tcp}:
 else:
  s.send(query); reply=s.recv(4096)
 ident,flags,_,answers,_,_=struct.unpack('!HHHHHH',reply[:12])
-assert ident==1234 and flags&32768 and flags&15==0 and answers>0 and bytes([198,51,100,7]) in reply
+assert ident==1234 and flags&32768 and flags&15==0 and answers>0 and bytes([198,51,100,7]) in reply, 'id %d rcode %d answers %d' % (ident,flags&15,answers)
 ",
         tcp = if tcp { "True" } else { "False" }
     );
-    Command::new("ip")
+    let out = Command::new("ip")
         .args(["netns", "exec", NS_B, "python3", "-c", &script])
         .output()
-        .is_ok_and(|out| out.status.success())
+        .map_err(|error| format!("running the probe: {error}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    Err(stderr
+        .lines()
+        .last()
+        .unwrap_or("no output")
+        .trim()
+        .to_owned())
+}
+
+/// Waits for a [`gateway_dns_probe`] to succeed, printing each failure.
+///
+/// karstd makes one 2s attempt at its upstream per query, so a single packet
+/// lost on the overlay (a session resync, a path change) turns a query into
+/// SERVFAIL even though the path works. That is what a real stub resolver
+/// retries through, so the positive checks retry too; the negative checks
+/// stay single-shot, as a lost packet can only make them pass.
+fn wait_for_gateway_dns(net: &Aquifer, what: &str, tcp: bool) {
+    wait_for(
+        net,
+        what,
+        Duration::from_secs(20),
+        || match gateway_dns_probe(tcp) {
+            Ok(()) => true,
+            Err(why) => {
+                eprintln!("{what}: not yet: {why}");
+                false
+            }
+        },
+    );
 }
 
 #[test]
@@ -5940,19 +5976,20 @@ fn ipv6_gateway_dns_upstream_requires_consent_and_stops_after_withdrawal() {
         || field(&status(&net, "b", NS_B), "offers").as_deref() == Some("1"),
     );
     assert!(
-        !gateway_dns_probe(false),
+        gateway_dns_probe(false).is_err(),
         "DNS must not reach the exit-only upstream before consent"
     );
     aven_exit_action(&net, "use", Some("dns-exit-v6"));
-    wait_for(
+    wait_for_gateway_dns(
         &net,
         "UDP stub query through IPv6 Gateway DNS upstream",
-        Duration::from_secs(20),
-        || gateway_dns_probe(false),
+        false,
     );
-    assert!(
-        gateway_dns_probe(true),
-        "TCP stub queries must use the same Gateway DNS path"
+    // TCP stub queries must use the same Gateway DNS path.
+    wait_for_gateway_dns(
+        &net,
+        "TCP stub query through IPv6 Gateway DNS upstream",
+        true,
     );
     aven_exit_action(&net, "disable", None);
     wait_for(
@@ -5962,11 +5999,11 @@ fn ipv6_gateway_dns_upstream_requires_consent_and_stops_after_withdrawal() {
         || field(&status(&net, "b", NS_B), "exit_route_active").as_deref() == Some("false"),
     );
     assert!(
-        !gateway_dns_probe(false),
+        gateway_dns_probe(false).is_err(),
         "a fresh DNS name must fail after exit withdrawal"
     );
     assert!(
-        !gateway_dns_probe(true),
+        gateway_dns_probe(true).is_err(),
         "TCP stub must not bypass exit withdrawal"
     );
 }
