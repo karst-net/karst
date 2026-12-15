@@ -850,9 +850,20 @@ fn userspace_forward(
             last_error = Some(std::io::Error::other(error.to_string()));
             continue;
         }
-        let deadline = Instant::now() + Duration::from_secs(2);
+        // The same resend schedule as karst-dns's host-socket forwarder
+        // (#702): a lost datagram on the overlay costs a resend, not the
+        // client's answer.
+        let started = Instant::now();
+        let deadline = started + karst_dns::forward::UDP_TIMEOUT;
+        let mut resends = karst_dns::forward::UDP_RESEND_AT
+            .iter()
+            .map(|after| started + *after)
+            .peekable();
         let mut response = Vec::new();
         while Instant::now() < deadline {
+            if resends.next_if(|at| *at <= Instant::now()).is_some() {
+                let _ = stack.udp_send(socket, request, upstream.addr);
+            }
             if let Some(source) = stack.udp_recv(socket, &mut response) {
                 if source != upstream.addr {
                     response.clear();
@@ -1868,7 +1879,46 @@ mod tests {
 
     #[test]
     fn userspace_split_dns_reaches_an_overlay_only_resolver() {
-        use hickory_proto::op::{Message, MessageType, OpCode, Query};
+        let (response, _) = userspace_split_dns_query(false);
+        assert_eq!(response.metadata.id, 72);
+        assert_eq!(response.metadata.message_type, MessageType::Response);
+    }
+
+    /// #702: the overlay loses the first copy of the forwarded query; the
+    /// resend is answered, and the client gets its answer rather than a
+    /// SERVFAIL after the whole upstream timeout.
+    #[test]
+    fn userspace_split_dns_survives_a_lost_query() {
+        // The relays block until a stack has a packet, so a forwarder that
+        // never resends would hang this exchange rather than fail it: run it
+        // on a thread and give it a bound.
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(userspace_split_dns_query(true));
+        });
+        let (response, took) = received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the forwarder never resent the lost query");
+        assert_eq!(response.metadata.id, 72);
+        assert_eq!(
+            response.metadata.response_code,
+            hickory_proto::op::ResponseCode::NoError
+        );
+        assert!(
+            took < karst_dns::forward::UDP_TIMEOUT,
+            "answered only after {took:?}"
+        );
+    }
+
+    use hickory_proto::op::MessageType;
+
+    /// One split-DNS query from a client stack, through the userspace DNS
+    /// stack, to an overlay-only resolver on a third stack. With
+    /// `lose_first`, the DNS stack's first packet towards the resolver is
+    /// dropped instead of relayed. Returns the client's answer and how long
+    /// it took.
+    fn userspace_split_dns_query(lose_first: bool) -> (hickory_proto::op::Message, Duration) {
+        use hickory_proto::op::{Message, OpCode, Query};
         use hickory_proto::rr::{Name, RecordType};
 
         let dns =
@@ -1923,10 +1973,21 @@ mod tests {
             )
             .expect("send query");
 
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(3);
         let mut answer = Vec::new();
+        let mut lost = !lose_first;
         while Instant::now() < deadline {
             relay(&client, &dns);
+            if !lost {
+                // The first copy of the forwarded query, lost on the way.
+                // `recv_segments` waits for it, as `relay` waits below for
+                // the next one: only a resend lets this exchange continue.
+                let mut buffer = vec![0; karst_proto::consts::TUNNEL_MTU];
+                let mut dropped = Vec::new();
+                let _ = dns.recv_segments(&mut buffer, &mut dropped);
+                lost = true;
+            }
             relay(&dns, &upstream);
             let mut forwarded = Vec::new();
             if let Some(source) = upstream.udp_recv(upstream_socket, &mut forwarded) {
@@ -1949,9 +2010,9 @@ mod tests {
                 break;
             }
         }
+        let took = started.elapsed();
         let response = karst_dns::message::decode(&answer).expect("split DNS response");
-        assert_eq!(response.metadata.id, 72);
-        assert_eq!(response.metadata.message_type, MessageType::Response);
         runtime.stop();
+        (response, took)
     }
 }
