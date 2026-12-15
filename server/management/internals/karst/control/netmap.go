@@ -65,6 +65,11 @@ type PeerLister interface {
 // netmap in plaintext would hand every PSK in the network to anything
 // terminating TLS in front of the server.
 type NetmapHandler struct {
+	// HomeMoved, when set, is called with a node's account when the home
+	// Estavelle it reports differs from the one recorded for it: every peer's
+	// netmap names that home, and until a peer re-fetches it sends to the
+	// relay the node left (#684). Production wires the account push.
+	HomeMoved func(accountID string)
 	// Metrics counts requests reporting a home Estavelle that is no longer
 	// registered (#691). Nil-safe.
 	Metrics *telemetry.KarstMetrics
@@ -314,7 +319,8 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 	// A malformed value is refused rather than ignored. Ignoring it would leave
 	// the node believing it had published a relay while every peer kept dialing
 	// the old one — an unreachable node with nothing anywhere saying why.
-	if err := h.Nodes.SetHomeEstavelle(self, req.GetHomeEstavelle()); err != nil {
+	homeMoved, err := h.Nodes.RecordHomeEstavelle(self, req.GetHomeEstavelle())
+	if err != nil {
 		if errors.Is(err, node.ErrBadHomeEstavelle) {
 			return nil, status.Error(codes.InvalidArgument, "malformed home estavelle id")
 		}
@@ -333,6 +339,9 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 	accountID, err := h.Peers.GetAccountIDForPeerKey(ctx, self)
 	if err != nil {
 		return nil, status.Error(codes.NotFound, "node is not registered")
+	}
+	if homeMoved && h.HomeMoved != nil {
+		h.HomeMoved(accountID)
 	}
 	// #683: read before anything the netmap carries, so the generation this
 	// response is recorded at never claims a change it was built without.

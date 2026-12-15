@@ -677,6 +677,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		permit: &control.PermitHandler{Store: complianceStore, Peers: peers, Draft: complianceDraftStore.CurrentDraft, Policy: pol, PolicyStore: policyStore},
 		netmap: &control.NetmapHandler{
 			Metrics:             karstMetrics,
+			HomeMoved:           netmapPush.Notify,
 			ComplianceIngestion: true,
 			CompliancePermit:    true,
 			Nodes:               nodes,

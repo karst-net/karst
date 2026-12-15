@@ -1888,3 +1888,29 @@ func requestNetmapWithHome(t *testing.T, f *netFixture, home []byte) *proto.Kars
 	}
 	return resp
 }
+
+// #684: a node whose reported home moved has its peers pushed, so they stop
+// sending to the relay it left without waiting for their next poll. A report
+// that changes nothing pushes nothing: every node reports its home on every
+// poll.
+func TestAMovedHomeIsPushedToTheAccount(t *testing.T) {
+	f := newNetmapFixture(t, 2)
+	first := bytes.Repeat([]byte{0x31}, 32)
+	second := bytes.Repeat([]byte{0x32}, 32)
+	f.registerEstavelles(first, second)
+	var pushed []string
+	f.handler.HomeMoved = func(accountID string) { pushed = append(pushed, accountID) }
+
+	requestNetmapWithHome(t, f, first)
+	if len(pushed) != 1 || pushed[0] == "" {
+		t.Fatalf("a node's first home pushed %q, want its account once", pushed)
+	}
+	requestNetmapWithHome(t, f, first)
+	if len(pushed) != 1 {
+		t.Fatalf("an unchanged home pushed again: %q", pushed)
+	}
+	requestNetmapWithHome(t, f, second)
+	if len(pushed) != 2 || pushed[1] != pushed[0] {
+		t.Fatalf("a move pushed %q, want the same account a second time", pushed)
+	}
+}

@@ -211,9 +211,13 @@ func TestHomeRelayIsStoredAndReplaced(t *testing.T) {
 		t.Fatalf("stored %x, want %x", rec.HomeEstavelle, first)
 	}
 
+	// Reporting the same home again is not a move; a different one is (#684).
+	if moved, err := s.RecordHomeEstavelle(h, first); err != nil || moved {
+		t.Fatalf("the same home again: moved=%v err=%v, want no move", moved, err)
+	}
 	second := bytes.Repeat([]byte{0x22}, 32)
-	if err := s.SetHomeEstavelle(h, second); err != nil {
-		t.Fatalf("set: %v", err)
+	if moved, err := s.RecordHomeEstavelle(h, second); err != nil || !moved {
+		t.Fatalf("a new home: moved=%v err=%v, want a move", moved, err)
 	}
 	rec, err = s.Get(h)
 	if err != nil {

@@ -3178,8 +3178,8 @@ async fn relay_receive_loop(
                 return;
             }
         };
-        if !events.is_empty() {
-            if let RelayRole::OnDemand { activity } = &context.role {
+        if let RelayRole::OnDemand { activity } = &context.role {
+            if events.iter().any(keeps_on_demand_open) {
                 activity.store(now_ms(context.common.started), Ordering::Relaxed);
             }
         }
@@ -3362,6 +3362,20 @@ fn on_relay_event(context: &RelayContext<'_>, event: crate::relay::Event, reasm:
         context.common.tun,
         Some(context.common.relayed),
     );
+}
+
+/// Whether an event arriving on an on-demand connection is traffic that
+/// should keep it open.
+///
+/// **Only a peer's datagram is.** The relay pings every client it holds every
+/// 30 seconds to measure its round trip (ADR-0045 §4a), and §7.5 obliges a
+/// reply; a connection kept open by that would never go idle at all, so a
+/// node that moved its home would stay on the relay it left for as long as
+/// that relay ran. ADR-0080's replacement waits for exactly that relay to
+/// empty (#684). The rest — a `Pong` to this node's own probe, a `NotHere`,
+/// a notice — is the relay talking, not a peer using the path.
+fn keeps_on_demand_open(event: &crate::relay::Event) -> bool {
+    matches!(event, crate::relay::Event::Packet { .. })
 }
 
 /// How long an on-demand connection is kept after its last datagram.
@@ -8848,6 +8862,32 @@ mod probe_tests {
         assert!(is_retirement((0, 0)));
         assert!(is_retirement((2_000, 0)));
         assert!(!is_retirement((2_000, 60_000)));
+    }
+
+    /// A relay's own pings, every 30 s, must not keep an on-demand connection
+    /// open: a node that moved its home would otherwise stay on the relay it
+    /// left for as long as that relay ran, and a replacement could never see
+    /// it empty (#684). A peer's datagram does keep it open.
+    #[test]
+    fn only_a_peers_datagram_keeps_an_on_demand_connection_open() {
+        use crate::relay::Event;
+        assert!(super::keeps_on_demand_open(&Event::Packet {
+            source_id: [1; 32],
+            payload: vec![0; 4],
+        }));
+        for event in [
+            Event::Ping { token: [0; 8] },
+            Event::Pong { token: [0; 8] },
+            Event::Restarting {
+                reconnect_in_ms: 0,
+                try_for_ms: 0,
+            },
+        ] {
+            assert!(
+                !super::keeps_on_demand_open(&event),
+                "{event:?} kept an on-demand connection open"
+            );
+        }
     }
 
     /// A retiring relay's clients leave within a second of its notice, spread
