@@ -82,6 +82,23 @@ type estavelleGrantStore interface {
 	Retarget(ctx context.Context, id, interimID, targetPonorID string) error
 }
 
+// estavelleProber is estavelleprobe.Prober, narrowed: it confirms from
+// outside a replacement's host that a client really can connect through it
+// (ADR-0080, #686), and owns the roster admission its probe identity needs.
+type estavelleProber interface {
+	Admit(ctx context.Context, estavelleID string, until time.Time) error
+	Revoke(ctx context.Context, estavelleID string) error
+	Probe(ctx context.Context, estavelle estavellereg.StoredEstavelle) error
+}
+
+// probeAdmissionMargin is how long past replaceAdmittingTimeout the probe
+// identity may stay on a replacement's roster, as a ceiling for the case
+// where nothing gets to revoke it (control stopping mid-replacement).
+const probeAdmissionMargin = 5 * time.Minute
+
+// errNoProber is why a replacement is never admitted without a prober.
+var errNoProber = errors.New("no external probe is configured, so no replacement can be confirmed reachable")
+
 // infraConnections is infraconnections.Store's own ActuationDriver
 // (ADR-0067) -- narrowed to exactly what this loop needs to actuate
 // against a connection, so this package depends on infraconnections.Store's
@@ -133,6 +150,10 @@ type AllocateDeps struct {
 	// own doc comment for why TLSServerName/FindByTLSServerName alone are
 	// not enough here, unlike the original provisioning path's grantStep.
 	Telemetry estavelleTelemetryReader
+	// Probe is the external connection check that admits a replacement
+	// (#686). Nil admits no replacement: being registered and reporting
+	// does not show that clients can reach an instance.
+	Probe estavelleProber
 	// ControlAPIBase is the management server's own externally-reachable
 	// API base URL, embedded in every created instance's enroll bundle so
 	// karst-estavelle enroll knows where to call back -- the Rust loop's own
@@ -495,36 +516,76 @@ func replaceProvisionStep(ctx scopedContexts, store *Store, deps AllocateDeps, a
 // full roster.DefaultInterval since this replacement entered the admitting
 // step -- an explicit, checked margin for the control-plane's roster
 // producer to have picked up the new registration at least once, rather
-// than relying on the fresh-telemetry window to imply it incidentally.
-func replacementIsAdmitting(ctx scopedContexts, deps AllocateDeps, driver infraprovision.Driver, allocation Allocation) (bool, error) {
-	name, err := driver.TLSServerName(ctx.infra, allocation.ReplacementInstanceID)
-	if err != nil {
-		return false, err
+// than relying on the fresh-telemetry window to imply it incidentally --
+// AND, last, a real client connection from outside its host (#686): TLS as
+// a client validates it, the signed Ponor handshake checked against the
+// registered identity_key, and a Ping answered.
+//
+// A probe that fails is not an error: like every other check here it is
+// retried each tick until replaceAdmittingTimeout, and probeErr carries the
+// last reason so the timeout can say why.
+func replacementIsAdmitting(ctx scopedContexts, deps AllocateDeps, driver infraprovision.Driver, allocation Allocation) (admitting bool, probeErr error, err error) {
+	estavelle, err := replacementEstavelle(ctx, deps, driver, allocation)
+	if err != nil || estavelle == nil {
+		return false, nil, err // not booted or not registered yet -- retry later
 	}
-	if name == "" {
-		return false, nil // boot window hasn't finished -- retry later
+	if deps.Probe == nil {
+		return false, errNoProber, nil
 	}
-	estavelle, err := deps.Estavelles.FindByTLSServerName(ctx.estavelle, name)
-	if err != nil {
-		if errors.Is(err, estavellereg.ErrNotFound) {
-			return false, nil // not registered yet -- retry later
-		}
-		return false, err
+	// The probe identity joins this Estavelle's roster now, so that by the
+	// time the checks below pass, its roster pull has picked it up.
+	until := allocation.ReplacementUpdatedAt.Add(replaceAdmittingTimeout + probeAdmissionMargin)
+	if err := deps.Probe.Admit(ctx.estavelle, estavelle.ID, until); err != nil {
+		return false, err, nil
 	}
 	if deps.Telemetry == nil {
-		return false, nil
+		return false, nil, nil
 	}
 	record, err := deps.Telemetry.LatestTelemetry(ctx.estavelle, estavelle.ID)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if record == nil || time.Since(record.ReportedAt) > replacementTelemetryFreshWindow {
-		return false, nil // registered, but never (or no longer) self-reporting
+		return false, nil, nil // registered, but never (or no longer) self-reporting
 	}
 	if time.Since(allocation.ReplacementUpdatedAt) < roster.DefaultInterval {
-		return false, nil // give the roster producer's own cycle time to pick this up
+		return false, nil, nil // give the roster producer's own cycle time to pick this up
 	}
-	return true, nil
+	if err := deps.Probe.Probe(ctx.estavelle, *estavelle); err != nil {
+		log.WithError(err).WithField("allocation_id", allocation.ID).Debug("karst: estavelle allocation: replacement probe failed; retrying")
+		return false, err, nil
+	}
+	return true, nil, nil
+}
+
+// replacementEstavelle is the replacement instance's registry entry, or nil
+// while it has not booted or registered.
+func replacementEstavelle(ctx scopedContexts, deps AllocateDeps, driver infraprovision.Driver, allocation Allocation) (*estavellereg.StoredEstavelle, error) {
+	name, err := driver.TLSServerName(ctx.infra, allocation.ReplacementInstanceID)
+	if err != nil || name == "" {
+		return nil, err
+	}
+	estavelle, err := deps.Estavelles.FindByTLSServerName(ctx.estavelle, name)
+	if errors.Is(err, estavellereg.ErrNotFound) {
+		return nil, nil
+	}
+	return estavelle, err
+}
+
+// revokeProbe takes the probe identity off the replacement's roster once
+// its admission is decided either way. Best effort: the admission expires
+// by itself regardless.
+func revokeProbe(ctx scopedContexts, deps AllocateDeps, driver infraprovision.Driver, allocation Allocation) {
+	if deps.Probe == nil {
+		return
+	}
+	estavelle, err := replacementEstavelle(ctx, deps, driver, allocation)
+	if err == nil && estavelle != nil {
+		err = deps.Probe.Revoke(ctx.estavelle, estavelle.ID)
+	}
+	if err != nil {
+		log.WithError(err).WithField("allocation_id", allocation.ID).Warn("karst: estavelle allocation: removing the probe from the replacement's roster failed; it expires by itself")
+	}
 }
 
 // grantReplacement scopes the replacement's Estavelle to the allocation's
@@ -576,13 +637,15 @@ func replaceAdmitStep(ctx scopedContexts, store *Store, deps AllocateDeps, alloc
 	}
 	granted, grantErr := grantReplacement(ctx, deps, driver, allocation)
 	admitting := false
+	var probeErr error
 	if granted {
-		admitting, err = replacementIsAdmitting(ctx, deps, driver, allocation)
+		admitting, probeErr, err = replacementIsAdmitting(ctx, deps, driver, allocation)
 		if err != nil {
 			return failReplacement(ctx.alloc, store, allocation, ReplacementStateAdmitting, err)
 		}
 	}
 	if admitting {
+		revokeProbe(ctx, deps, driver, allocation)
 		_, err = store.TransitionReplacement(ctx.alloc, allocation.ID, allocation.Revision, ReplacementStateAdmitting, ReplacementStateDraining, "")
 		return err
 	}
@@ -593,6 +656,10 @@ func replaceAdmitStep(ctx scopedContexts, store *Store, deps AllocateDeps, alloc
 	if grantErr != nil {
 		cause = fmt.Errorf("%w (last grant error: %v)", cause, grantErr)
 	}
+	if probeErr != nil {
+		cause = fmt.Errorf("%w (no client connection through it succeeded: %v)", cause, probeErr)
+	}
+	revokeProbe(ctx, deps, driver, allocation)
 	if err := deps.Grants.Delete(ctx.grant, replacementGrantID(allocation.ID)); err != nil && !errors.Is(err, estavelleservice.ErrNotFound) {
 		log.WithError(err).WithField("allocation_id", allocation.ID).Warn("karst: estavelle allocation: replacement cleanup: interim grant removal failed")
 	}

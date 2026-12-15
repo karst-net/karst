@@ -226,6 +226,30 @@ func (f fakeTelemetry) LatestTelemetry(context.Context, string) (*estavellereg.E
 // newReplacementDriveEnv is newDriveEnv's own replacement-test sibling:
 // callers need control over Estavelles (two names, old and new) and
 // Telemetry that newDriveEnv's narrower signature does not expose.
+// fakeProber records the probe identity's admissions and answers every
+// probe with err.
+type fakeProber struct {
+	err      error
+	admitted []string
+	revoked  []string
+	probed   []string
+}
+
+func (f *fakeProber) Admit(_ context.Context, estavelleID string, _ time.Time) error {
+	f.admitted = append(f.admitted, estavelleID)
+	return nil
+}
+
+func (f *fakeProber) Revoke(_ context.Context, estavelleID string) error {
+	f.revoked = append(f.revoked, estavelleID)
+	return nil
+}
+
+func (f *fakeProber) Probe(_ context.Context, e estavellereg.StoredEstavelle) error {
+	f.probed = append(f.probed, e.ID)
+	return f.err
+}
+
 func newReplacementDriveEnv(t *testing.T, driver *fakeDriver, estavelles fakeEstavelles, telemetry fakeTelemetry) driveEnv {
 	t.Helper()
 	e := fixture(t)
@@ -245,6 +269,7 @@ func newReplacementDriveEnv(t *testing.T, driver *fakeDriver, estavelles fakeEst
 		Deenroll:         deenr,
 		Grants:           grants,
 		Telemetry:        telemetry,
+		Probe:            &fakeProber{},
 		ControlAPIBase:   "https://control.example",
 	}
 	return driveEnv{env: e, ctx: ctx, deps: deps, driver: driver, grants: grants, deenr: deenr}
@@ -647,4 +672,68 @@ func TestDriveReplacementFailsClosedOnAnUnrecognizedReplacementState(t *testing.
 	bogus.ReplacementState = "not-a-real-step"
 
 	require.Error(t, driveReplacement(de.ctx, de.store, de.deps, bogus))
+}
+
+// #686's acceptance case: a replacement that is registered, reporting and
+// past a roster cycle, but that no client can actually connect through, is
+// never admitted. At the timeout it fails, saying why, with the old
+// instance untouched and the probe off the new one's roster.
+func TestAReplacementNoClientCanReachFailsWithTheOldInstanceUntouched(t *testing.T) {
+	driver := replacementFixtureDriver()
+	de := newReplacementDriveEnv(t, driver, replacementFixtureEstavelles(), fakeTelemetry{})
+	prober := &fakeProber{err: errors.New("TLS with 198.51.100.7:443: certificate signed by unknown authority")}
+	de.deps.Probe = prober
+	ready := bringToReadyWithReplacementFixtures(t, de)
+	replacing, err := de.store.RequestReplace(de.ctx.alloc, ready.ID, ready.Revision, "v2")
+	require.NoError(t, err)
+	require.NoError(t, replaceProvisionStep(de.ctx, de.store, de.deps, *replacing))
+	de.deps.Telemetry = fakeTelemetry{record: &estavellereg.EstavelleTelemetryRecord{AccountID: "a", ID: "relay-2", ReportedAt: time.Now().UTC()}}
+
+	// Everything #563 checked is satisfied; only the probe fails.
+	require.NoError(t, de.db.Model(&Allocation{}).Where("id = ?", ready.ID).
+		Update("replacement_updated_at", time.Now().UTC().Add(-roster.DefaultInterval-time.Second)).Error)
+	waiting, err := de.store.Get(de.ctx.alloc, ready.ID)
+	require.NoError(t, err)
+	require.NoError(t, replaceAdmitStep(de.ctx, de.store, de.deps, *waiting))
+	still, err := de.store.Get(de.ctx.alloc, ready.ID)
+	require.NoError(t, err)
+	require.Equal(t, ReplacementStateAdmitting, still.ReplacementState, "a replacement no client reached is not admitted")
+	require.Equal(t, []string{"relay-2"}, prober.admitted, "the probe joins only the replacement's roster")
+	require.Equal(t, []string{"relay-2"}, prober.probed)
+
+	require.NoError(t, de.db.Model(&Allocation{}).Where("id = ?", ready.ID).
+		Update("replacement_updated_at", time.Now().UTC().Add(-replaceAdmittingTimeout-time.Second)).Error)
+	stuck, err := de.store.Get(de.ctx.alloc, ready.ID)
+	require.NoError(t, err)
+	require.Error(t, replaceAdmitStep(de.ctx, de.store, de.deps, *stuck))
+
+	failed, err := de.store.Get(de.ctx.alloc, ready.ID)
+	require.NoError(t, err)
+	require.Equal(t, ReplacementStateFailed, failed.ReplacementState)
+	require.Contains(t, failed.ReplacementFailureReason, "certificate signed by unknown authority")
+	require.Equal(t, StateReady, failed.State)
+	require.Equal(t, "i-1", failed.InstanceID, "the old instance is still of record")
+	require.NotContains(t, driver.drainedInstanceIDs, "i-1")
+	require.NotContains(t, driver.destroyedInstanceIDs, "i-1")
+	require.Equal(t, []string{"relay-2"}, prober.revoked, "the probe leaves the replacement's roster")
+}
+
+// With no prober configured, no replacement is ever admitted.
+func TestAReplacementIsNeverAdmittedWithoutAProber(t *testing.T) {
+	driver := replacementFixtureDriver()
+	de := newReplacementDriveEnv(t, driver, replacementFixtureEstavelles(), fakeTelemetry{})
+	de.deps.Probe = nil
+	ready := bringToReadyWithReplacementFixtures(t, de)
+	replacing, err := de.store.RequestReplace(de.ctx.alloc, ready.ID, ready.Revision, "v2")
+	require.NoError(t, err)
+	require.NoError(t, replaceProvisionStep(de.ctx, de.store, de.deps, *replacing))
+	de.deps.Telemetry = fakeTelemetry{record: &estavellereg.EstavelleTelemetryRecord{AccountID: "a", ID: "relay-2", ReportedAt: time.Now().UTC()}}
+	require.NoError(t, de.db.Model(&Allocation{}).Where("id = ?", ready.ID).
+		Update("replacement_updated_at", time.Now().UTC().Add(-roster.DefaultInterval-time.Second)).Error)
+	waiting, err := de.store.Get(de.ctx.alloc, ready.ID)
+	require.NoError(t, err)
+	require.NoError(t, replaceAdmitStep(de.ctx, de.store, de.deps, *waiting))
+	still, err := de.store.Get(de.ctx.alloc, ready.ID)
+	require.NoError(t, err)
+	require.Equal(t, ReplacementStateAdmitting, still.ReplacementState)
 }
