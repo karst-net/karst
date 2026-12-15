@@ -3,9 +3,9 @@
 
 //! Socket adapters for the DNS wire handler.
 
-use std::io;
-use std::net::{IpAddr, TcpListener, UdpSocket};
-use std::time::Duration;
+use std::io::{self, Read};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
+use std::time::{Duration, Instant};
 
 use crate::service;
 use crate::Resolver;
@@ -53,21 +53,43 @@ pub fn serve_tcp_once(listener: &TcpListener, resolver: &Resolver) -> io::Result
 
 /// As [`serve_tcp_once`], reporting answered addresses the same way
 /// [`serve_udp_once_with`] does.
+///
+/// Accepts and serves on the calling thread, so a server that must stay
+/// responsive to other clients should accept itself and hand each stream to
+/// [`serve_tcp_stream_with`] on its own thread instead.
 pub fn serve_tcp_once_with(
     listener: &TcpListener,
     resolver: &Resolver,
+    on_answered: impl FnMut(&str, &[(IpAddr, Duration)]),
+) -> io::Result<()> {
+    let (stream, _) = listener.accept()?;
+    serve_tcp_stream_with(stream, resolver, TCP_REQUEST_TIMEOUT, on_answered)
+}
+
+/// How long a TCP client has to deliver its whole request, and to take the
+/// answer: RFC 7766 §6.2.3 asks servers to time out idle connections, and a
+/// legitimate stub sends a query the moment it connects.
+pub const TCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Answer one RFC 7766 length-prefixed request on an accepted stream.
+///
+/// `timeout` bounds the whole request read, not each `read` call: a per-read
+/// timeout lets a client that trickles one byte at a time hold the stream
+/// open indefinitely. Writing the answer gets the same bound. A client that
+/// misses either gets `TimedOut` and the stream is closed (#703).
+pub fn serve_tcp_stream_with(
+    mut stream: TcpStream,
+    resolver: &Resolver,
+    timeout: Duration,
     mut on_answered: impl FnMut(&str, &[(IpAddr, Duration)]),
 ) -> io::Result<()> {
-    let (mut stream, _) = listener.accept()?;
-    // The caller polls a non-blocking listener, and whether an accepted socket
-    // inherits that flag is a platform decision POSIX declines to make: BSD and
-    // macOS inherit it, Linux does not. The reads below are `read_exact`, which
-    // reports `WouldBlock` as a failure rather than waiting, so on an inheriting
-    // platform a request whose bytes had not all arrived by this line would be
-    // dropped — intermittently, and only there. Asked for explicitly so both
-    // platforms answer DNS the same way.
+    // The caller may poll a non-blocking listener, and whether an accepted
+    // socket inherits that flag is a platform decision POSIX declines to make:
+    // BSD and macOS inherit it, Linux does not. The reads below block, with a
+    // deadline, so the flag is cleared explicitly for both platforms to answer
+    // DNS the same way.
     stream.set_nonblocking(false)?;
-    let request = crate::message::read_framed(&mut stream)?;
+    let request = read_framed_by(&mut stream, Instant::now() + timeout)?;
     let response = match service::handle_wire(resolver, &request) {
         Ok(response) => response,
         Err(_) => match service::servfail_wire(&request) {
@@ -76,7 +98,48 @@ pub fn serve_tcp_once_with(
         },
     };
     report_answer(&request, &response, &mut on_answered);
+    stream.set_write_timeout(Some(timeout))?;
     crate::message::write_framed(&mut stream, &response)
+}
+
+/// [`crate::message::read_framed`], finished by `deadline` or not at all.
+fn read_framed_by(stream: &mut TcpStream, deadline: Instant) -> io::Result<Vec<u8>> {
+    let mut prefix = [0u8; 2];
+    read_exact_by(stream, &mut prefix, deadline)?;
+    let mut message = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+    read_exact_by(stream, &mut message, deadline)?;
+    Ok(message)
+}
+
+fn read_exact_by(stream: &mut TcpStream, mut buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+    while !buf.is_empty() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "DNS TCP client did not send its request in time",
+            ));
+        }
+        stream.set_read_timeout(Some(left))?;
+        match stream.read(buf) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => buf = buf.get_mut(n..).unwrap_or_default(),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "DNS TCP client did not send its request in time",
+                ));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Shared by [`serve_udp_once_with`] and [`serve_tcp_once_with`]: decode the
@@ -185,6 +248,100 @@ mod tests {
             hickory_proto::op::ResponseCode::NXDomain
         );
         worker.join().expect("worker").expect("serve");
+    }
+
+    fn tcp_query_wire(id: u16) -> Vec<u8> {
+        let mut request = Message::new(id, MessageType::Query, OpCode::Query);
+        request.metadata.recursion_desired = true;
+        request.add_query(Query::query(
+            Name::from_ascii("missing.aquifer.karst.").expect("name"),
+            RecordType::A,
+        ));
+        let wire = request.to_vec().expect("wire");
+        let mut framed = u16::try_from(wire.len())
+            .expect("size")
+            .to_be_bytes()
+            .to_vec();
+        framed.extend_from_slice(&wire);
+        framed
+    }
+
+    fn karst_resolver() -> Resolver {
+        Resolver::new(
+            Config::new(vec![], vec![], vec![], "aquifer.karst", true).expect("config"),
+            [],
+        )
+    }
+
+    /// #703: a client that connects and sends nothing is dropped at the
+    /// timeout instead of holding the server.
+    #[test]
+    fn a_silent_tcp_client_is_dropped_at_the_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let _client = TcpStream::connect(listener.local_addr().expect("address")).expect("client");
+        let (stream, _) = listener.accept().expect("accept");
+        let started = Instant::now();
+        let error = serve_tcp_stream_with(
+            stream,
+            &karst_resolver(),
+            Duration::from_millis(200),
+            |_, _| {},
+        )
+        .expect_err("a silent client must time out");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    /// The timeout bounds the whole request: trickling a byte at a time,
+    /// each within a per-read timeout, does not extend it.
+    #[test]
+    fn a_trickling_tcp_client_cannot_extend_the_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let trickler = thread::spawn(move || {
+            let mut client = TcpStream::connect(address).expect("client");
+            for byte in tcp_query_wire(3) {
+                if client.write_all(&[byte]).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let (stream, _) = listener.accept().expect("accept");
+        let started = Instant::now();
+        let error = serve_tcp_stream_with(
+            stream,
+            &karst_resolver(),
+            Duration::from_millis(500),
+            |_, _| {},
+        )
+        .expect_err("a trickling client must time out");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
+        let _ = trickler.join();
+    }
+
+    /// A request split across writes, well within the timeout, is answered.
+    #[test]
+    fn a_tcp_request_in_pieces_within_the_timeout_is_answered() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            serve_tcp_stream_with(stream, &karst_resolver(), Duration::from_secs(5), |_, _| {})
+        });
+        let mut client = TcpStream::connect(address).expect("client");
+        let wire = tcp_query_wire(4);
+        client.write_all(&wire[..1]).expect("first byte");
+        thread::sleep(Duration::from_millis(50));
+        client.write_all(&wire[1..]).expect("rest");
+        let mut prefix = [0u8; 2];
+        client.read_exact(&mut prefix).expect("response length");
+        server.join().expect("server").expect("served");
     }
 
     #[test]

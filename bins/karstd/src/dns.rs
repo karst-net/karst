@@ -11,7 +11,7 @@
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -621,6 +621,45 @@ fn bind_retrying<T>(bind: impl Fn() -> std::io::Result<T>) -> std::io::Result<T>
     bind()
 }
 
+/// Most TCP DNS connections served at once. A stub's TCP clients are the
+/// host's own resolver falling back for a large answer, a handful at a time;
+/// past this a new connection is closed straight away, which a client treats
+/// like any refused TCP fallback, rather than queued behind slow ones.
+const MAX_TCP_CONNECTIONS: usize = 32;
+
+/// Serve one accepted TCP DNS connection on a thread of its own, so a client
+/// that is slow to send (or never sends) holds up only itself, for at most
+/// [`karst_dns::listener::TCP_REQUEST_TIMEOUT`], and never the accept loop,
+/// other clients or `Runtime::stop` (#703).
+fn serve_tcp_connection(
+    stream: std::net::TcpStream,
+    in_flight: &Arc<AtomicUsize>,
+    resolver: &Resolver,
+    on_answered: &Arc<AnswerHook>,
+) {
+    if in_flight.fetch_add(1, Ordering::AcqRel) >= MAX_TCP_CONNECTIONS {
+        in_flight.fetch_sub(1, Ordering::AcqRel);
+        return; // dropping the stream closes it
+    }
+    let held = Arc::clone(in_flight);
+    let resolver = resolver.clone();
+    let hook = Arc::clone(on_answered);
+    let spawned = thread::Builder::new()
+        .name("karst-dns-tcp".to_owned())
+        .spawn(move || {
+            let _ = karst_dns::listener::serve_tcp_stream_with(
+                stream,
+                &resolver,
+                karst_dns::listener::TCP_REQUEST_TIMEOUT,
+                |name, addrs| hook(name, addrs),
+            );
+            held.fetch_sub(1, Ordering::AcqRel);
+        });
+    if spawned.is_err() {
+        in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl Runtime {
     /// Bind both DNS transports. The caller supplies an unprivileged address in
     /// tests/userspace mode or the socket-unit/TUN address in kernel mode.
@@ -656,16 +695,16 @@ impl Runtime {
         });
         let tcp_stop = Arc::clone(&stopping);
         let tcp_worker = thread::spawn(move || {
+            let in_flight = Arc::new(AtomicUsize::new(0));
             while !tcp_stop.load(Ordering::Relaxed) {
-                match karst_dns::listener::serve_tcp_once_with(
-                    &tcp,
-                    &tcp_resolver,
-                    |name, addrs| tcp_hook(name, addrs),
-                ) {
+                match tcp.accept() {
+                    Ok((stream, _)) => {
+                        serve_tcp_connection(stream, &in_flight, &tcp_resolver, &tcp_hook);
+                    }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(10));
                     }
-                    _ => {}
+                    Err(_) => {}
                 }
             }
         });
@@ -1686,6 +1725,90 @@ mod tests {
             [],
         );
         start_runtime_on_free_port(&resolver).0.stop();
+    }
+
+    /// One framed TCP query for a name the resolver answers locally (NXDOMAIN
+    /// in its own zone), and how long the answer took.
+    fn tcp_query(address: SocketAddr, id: u16) -> std::io::Result<Duration> {
+        use hickory_proto::op::{Message, MessageType, OpCode, Query};
+        use hickory_proto::rr::{Name, RecordType};
+        use std::io::{Read, Write};
+        let started = std::time::Instant::now();
+        let mut request = Message::new(id, MessageType::Query, OpCode::Query);
+        request.metadata.recursion_desired = true;
+        request.add_query(Query::query(
+            Name::from_ascii("missing.aquifer.karst.").map_err(std::io::Error::other)?,
+            RecordType::A,
+        ));
+        let wire = request.to_vec().map_err(std::io::Error::other)?;
+        let mut client = std::net::TcpStream::connect(address)?;
+        client.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let length = u16::try_from(wire.len()).map_err(std::io::Error::other)?;
+        client.write_all(&length.to_be_bytes())?;
+        client.write_all(&wire)?;
+        let mut prefix = [0u8; 2];
+        client.read_exact(&mut prefix)?;
+        let mut response = vec![0; usize::from(u16::from_be_bytes(prefix))];
+        client.read_exact(&mut response)?;
+        Ok(started.elapsed())
+    }
+
+    /// #703: clients that connect and never send, or send half a length
+    /// prefix, hold up neither another client's TCP query nor shutdown.
+    #[test]
+    fn a_stalled_tcp_client_does_not_block_others_or_stop() {
+        let resolver = Resolver::new(
+            Config::new(vec![], vec![], vec![], "aquifer.karst", true).expect("config"),
+            [],
+        );
+        let (runtime, address) = start_runtime_on_free_port(&resolver);
+        let _silent = std::net::TcpStream::connect(address).expect("silent client");
+        let mut half = std::net::TcpStream::connect(address).expect("half client");
+        std::io::Write::write_all(&mut half, &[0]).expect("one byte of the prefix");
+        std::thread::sleep(Duration::from_millis(100));
+
+        let took = tcp_query(address, 7).expect("a second client is answered");
+        assert!(
+            took < Duration::from_secs(2),
+            "the answer waited {took:?} behind stalled clients"
+        );
+
+        let started = std::time::Instant::now();
+        runtime.stop();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "stop waited {:?} on stalled clients",
+            started.elapsed()
+        );
+    }
+
+    /// Past the connection cap a new client is closed at once, not queued;
+    /// once the stalled ones time out, service resumes.
+    #[test]
+    fn tcp_connections_past_the_cap_are_refused_not_queued() {
+        let resolver = Resolver::new(
+            Config::new(vec![], vec![], vec![], "aquifer.karst", true).expect("config"),
+            [],
+        );
+        let (runtime, address) = start_runtime_on_free_port(&resolver);
+        let stalled: Vec<_> = (0..MAX_TCP_CONNECTIONS)
+            .map(|_| std::net::TcpStream::connect(address).expect("stalled client"))
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        assert!(
+            tcp_query(address, 8).is_err(),
+            "a client past the cap was served"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "a client past the cap was queued"
+        );
+
+        std::thread::sleep(karst_dns::listener::TCP_REQUEST_TIMEOUT + Duration::from_millis(500));
+        tcp_query(address, 9).expect("served again once the stalled clients timed out");
+        drop(stalled);
+        runtime.stop();
     }
 
     #[test]
