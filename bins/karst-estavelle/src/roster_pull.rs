@@ -28,7 +28,14 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::net::TcpStream;
 
 use crate::config::RosterPull as RosterPullConfig;
+use crate::server::Ctx;
 use crate::sign::{roster_pull_signing_input, Identity};
+
+/// The response header by which control says it has marked this relay
+/// retiring (ADR-0080, #684): `1` when it has. Absent means not retiring.
+/// A header rather than part of the roster, so the roster file's format and
+/// every older relay reading it stay as they were.
+pub const RETIRING_HEADER: &str = "karst-estavelle-retiring";
 
 /// How long a whole pull — connect, TLS, request, response — may take
 /// before this tick gives up. `telemetry_loop`'s own reasoning: a stalled
@@ -36,12 +43,9 @@ use crate::sign::{roster_pull_signing_input, Identity};
 /// bounds, not the ordinary case.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Pull one roster every `cfg.interval_secs`, until the process ends.
-pub async fn roster_pull_loop(
-    cfg: RosterPullConfig,
-    identity: Arc<Identity>,
-    roster_path: PathBuf,
-) {
+/// Pull one roster every `cfg.interval_secs`, until the process ends, and
+/// record on `ctx` whether control says this relay is retiring.
+pub async fn roster_pull_loop(cfg: RosterPullConfig, ctx: Arc<Ctx>, roster_path: PathBuf) {
     let tls = match crate::tls::webpki_client_config_with_extra_pem(cfg.ca_pem.as_deref()) {
         Ok(tls) => tls,
         Err(e) => {
@@ -54,11 +58,22 @@ pub async fn roster_pull_loop(
         tick.tick().await;
         match tokio::time::timeout(
             REQUEST_TIMEOUT,
-            pull_once(&cfg, &tls, &identity, &roster_path),
+            pull_once(&cfg, &tls, &ctx.identity, &roster_path),
         )
         .await
         {
-            Ok(Ok(())) => {}
+            Ok(Ok(retiring)) => {
+                if ctx.set_retiring(retiring) {
+                    eprintln!(
+                        "karst-estavelle: roster_pull: control {} this relay retiring",
+                        if retiring {
+                            "has marked"
+                        } else {
+                            "no longer marks"
+                        }
+                    );
+                }
+            }
             Ok(Err(e)) => eprintln!("karst-estavelle: roster_pull: {e}"),
             Err(_) => eprintln!("karst-estavelle: roster_pull: timed out"),
         }
@@ -70,7 +85,7 @@ async fn pull_once(
     tls: &Arc<rustls::ClientConfig>,
     identity: &Identity,
     roster_path: &Path,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let (host, port) = parse_authority(&cfg.control_url)?;
     let estavelle_id = identity.estavelle_id();
     let timestamp = SystemTime::now()
@@ -107,20 +122,22 @@ async fn pull_once(
         url_path_prefix(&cfg.control_url)?
     );
 
-    let roster = post(&host, port, tls, &path, &body).await?;
-    replace_atomically(roster_path, &roster)
+    let (roster, retiring) = post(&host, port, tls, &path, &body).await?;
+    replace_atomically(roster_path, &roster)?;
+    Ok(retiring)
 }
 
 /// Connect, send one HTTPS POST, and return the response body — unlike
 /// `telemetry::post`, which discards it: the body here is the whole
-/// point, not a fire-and-forget acknowledgment.
+/// point, not a fire-and-forget acknowledgment — and whether the
+/// [`RETIRING_HEADER`] said this relay is retiring.
 async fn post(
     host: &str,
     port: u16,
     tls: &Arc<rustls::ClientConfig>,
     path: &str,
     body: &str,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, bool), String> {
     let stream = TcpStream::connect((host, port))
         .await
         .map_err(|e| format!("connect: {e}"))?;
@@ -159,6 +176,7 @@ async fn post(
     let status_line = status_line.trim().to_owned();
 
     let mut content_length = 0usize;
+    let mut retiring = false;
     loop {
         let mut line = String::new();
         reader
@@ -168,14 +186,16 @@ async fn post(
         if line == "\r\n" || line.is_empty() {
             break;
         }
-        if let Some(value) = line
-            .strip_prefix("Content-Length:")
-            .or_else(|| line.strip_prefix("content-length:"))
-        {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let (name, value) = (name.trim(), value.trim());
+        if name.eq_ignore_ascii_case("content-length") {
             content_length = value
-                .trim()
                 .parse()
                 .map_err(|_| format!("malformed Content-Length: {value:?}"))?;
+        } else if name.eq_ignore_ascii_case(RETIRING_HEADER) {
+            retiring = value == "1";
         }
     }
 
@@ -187,7 +207,7 @@ async fn post(
         .read_exact(&mut body)
         .await
         .map_err(|e| format!("read body: {e}"))?;
-    Ok(body)
+    Ok((body, retiring))
 }
 
 /// Writes `contents` to a sibling temp file, then renames it over `path` —
@@ -364,6 +384,8 @@ mod tests {
             for status in [
                 "200 OK\r\nContent-Length: 9\r\n\r\nroster-v1",
                 "500 Oops\r\nContent-Length: 0\r\n\r\n",
+                "200 OK\r\nKarst-Estavelle-Retiring: 1\r\ncontent-length: 9\r\n\r\nroster-v2",
+                "200 OK\r\nContent-Length: 9\r\n\r\nroster-v3",
             ] {
                 let (tcp, _) = listener.accept().await.expect("accept");
                 let tls = acceptor.accept(tcp).await.expect("TLS accept");
@@ -404,10 +426,11 @@ mod tests {
             .expect("client TLS config");
         let identity = Identity::from_seed(&[9; crate::sign::SEED_LEN]);
 
-        pull_once(&cfg, &tls, &identity, &roster_path)
+        let retiring = pull_once(&cfg, &tls, &identity, &roster_path)
             .await
             .expect("first pull succeeds");
         assert_eq!(std::fs::read(&roster_path).expect("read"), b"roster-v1");
+        assert!(!retiring, "no header means not retiring");
 
         let err = pull_once(&cfg, &tls, &identity, &roster_path)
             .await
@@ -418,6 +441,18 @@ mod tests {
             b"roster-v1",
             "a failed pull must leave the previous roster exactly as it was"
         );
+
+        // ADR-0080, #684: control says so in a header, in any case, and
+        // only while it is true.
+        let retiring = pull_once(&cfg, &tls, &identity, &roster_path)
+            .await
+            .expect("third pull succeeds");
+        assert!(retiring, "the header marks the relay retiring");
+        assert_eq!(std::fs::read(&roster_path).expect("read"), b"roster-v2");
+        let retiring = pull_once(&cfg, &tls, &identity, &roster_path)
+            .await
+            .expect("fourth pull succeeds");
+        assert!(!retiring, "and its absence unmarks it");
 
         server.await.expect("server task");
         let _ = std::fs::remove_dir_all(&dir);

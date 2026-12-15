@@ -432,6 +432,44 @@ async fn a_retiring_relay_tells_clients_not_to_come_back() {
     );
 }
 
+/// ADR-0080, #684: once control has marked the relay retiring, an ordinary
+/// stop retires it. Most drivers can only stop an instance with `SIGTERM`,
+/// which would otherwise tell its remaining clients to wait for a relay that
+/// is never coming back.
+#[tokio::test]
+async fn a_stop_after_control_marks_the_relay_retiring_is_a_retirement() {
+    let alice = identity(0x24);
+    let roster = format!(
+        "[[client]]\nidentity_pk = \"{}\"\naquifer = \"acme\"\n",
+        Base64::encode_string(alice.public_key())
+    );
+    let (h, ctx, _dir) = start_with_ctx("retiring-stop", &roster).await;
+    let (mut a, _) = connect(&h).await;
+    handshake(&h, &mut a, &alice).await;
+
+    assert!(!ctx.is_retiring());
+    assert!(ctx.set_retiring(true), "marking it is a change");
+    assert!(!ctx.set_retiring(true), "marking it again is not");
+    assert!(
+        ctx.set_retiring(false),
+        "and control can take the mark back"
+    );
+    assert!(!ctx.is_retiring());
+    assert!(ctx.set_retiring(true));
+
+    h.shut_down().await;
+
+    let got = a.frame().await;
+    let (frame, _) = decode(&got).expect("decodes").expect("complete");
+    assert_eq!(
+        frame,
+        Frame::Restarting {
+            reconnect_in_ms: 0,
+            try_for_ms: 0
+        }
+    );
+}
+
 /// §7.6: a relay that is stopped tells its clients before it closes them, so a
 /// planned stop is a coordinated move rather than a dead relay.
 #[tokio::test]

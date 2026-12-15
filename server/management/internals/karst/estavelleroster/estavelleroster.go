@@ -48,6 +48,15 @@ const maxBodyBytes = 8192
 // tight enough that a captured request is useless within minutes.
 const freshnessWindow = 5 * time.Minute
 
+// RetiringHeader tells the pulling Estavelle that control has marked it
+// retiring (ADR-0080, #684), as "1"; it is absent otherwise. The Estavelle
+// then reports telemetry more often, so a replacement sees its clients
+// leave, and treats an ordinary stop as a retirement, since most drivers
+// can only stop it with SIGTERM. A header rather than a roster field, so
+// the roster's format, and every older Estavelle reading it, stay as they
+// were.
+const RetiringHeader = "Karst-Estavelle-Retiring"
+
 // signedMessageLen is estavelle_id (32 bytes) plus one big-endian 8-byte
 // timestamp — far simpler than estavelletelemetry's own layout because this
 // request carries no payload of its own; the roster it gets back is never
@@ -193,6 +202,9 @@ func (h *handler) pull(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if verified.Retiring {
+		w.Header().Set(RetiringHeader, "1")
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(roster.Render(entries, ""))
 }

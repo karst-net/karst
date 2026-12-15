@@ -122,6 +122,15 @@ relay that is going away for good should send the retirement notice instead
 `KARST_ESTAVELLE_SHUTDOWN_NOTICE=retire` in its environment so that a plain
 `SIGTERM` retires it.
 
+An instance that pulls its roster from control needs neither. Once control
+marks its Estavelle retiring, as a replacement does before stopping it
+(#684), the roster pull's response says so in a `Karst-Estavelle-Retiring: 1`
+header. From then on the relay treats a plain `SIGTERM` as a retirement, and
+reports telemetry every 5 seconds instead of its configured interval, so
+control sees its clients leave without waiting out a whole report. A failed
+pull keeps the last answer, so deenrolling the instance just before stopping
+it doesn't undo this.
+
 A replacement instance is admitted only after control connects to it as a
 client would (ADR-0080, #686): TLS 1.3 to its advertised address with the
 certificate validated against the system roots, the signed Ponor handshake

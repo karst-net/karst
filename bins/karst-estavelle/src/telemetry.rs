@@ -23,6 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64ct::{Base64, Base64UrlUnpadded, Encoding};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
+use tokio::sync::watch;
 
 use crate::cloud_location::{self, DetectedLocation};
 use crate::config::Telemetry as TelemetryConfig;
@@ -40,6 +41,40 @@ pub(crate) const E7: f64 = 1e7;
 /// this bounds, not the ordinary case.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How often a retiring relay reports (ADR-0080, #684), when its configured
+/// interval is longer. A replacement waits for the old instance to report
+/// that its clients have left; at the default 60 s interval that report
+/// would arrive up to a minute after the last client did.
+pub(crate) const RETIRING_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Wait until the next report is due: `interval` after the last one, or
+/// [`RETIRING_INTERVAL`] while control has marked this relay retiring. A
+/// change to that mark ends the wait at once, so a relay that has just been
+/// marked retiring reports straight away instead of after the rest of a
+/// long interval.
+pub(crate) async fn until_next_report(interval: Duration, retiring: &mut watch::Receiver<bool>) {
+    let wait = report_wait(interval, *retiring.borrow_and_update());
+    tokio::select! {
+        () = tokio::time::sleep(wait) => {}
+        changed = retiring.changed() => {
+            if changed.is_err() {
+                // Nothing can mark it any more: wait the interval out.
+                tokio::time::sleep(wait).await;
+            }
+        }
+    }
+}
+
+/// The wait between two reports: [`RETIRING_INTERVAL`] while retiring,
+/// unless the configured interval is shorter still.
+fn report_wait(interval: Duration, retiring: bool) -> Duration {
+    if retiring {
+        interval.min(RETIRING_INTERVAL)
+    } else {
+        interval
+    }
+}
+
 /// Push one report every `interval_secs`, until the process ends.
 pub async fn telemetry_loop(cfg: TelemetryConfig, ctx: Arc<Ctx>) {
     let tls = match crate::tls::webpki_client_config() {
@@ -53,14 +88,15 @@ pub async fn telemetry_loop(cfg: TelemetryConfig, ctx: Arc<Ctx>) {
     // region mid-process, so re-probing on every report would only add
     // latency for an answer that cannot change — ADR-0048.
     let location = cloud_location::detect(&cfg).await;
-    let mut tick = tokio::time::interval(Duration::from_secs(cfg.interval_secs));
+    let interval = Duration::from_secs(cfg.interval_secs);
+    let mut retiring = ctx.retiring_updates();
     loop {
-        tick.tick().await;
         match tokio::time::timeout(REQUEST_TIMEOUT, report_once(&cfg, &tls, &ctx, location)).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => eprintln!("karst-estavelle: telemetry: {e}"),
             Err(_) => eprintln!("karst-estavelle: telemetry: timed out"),
         }
+        until_next_report(interval, &mut retiring).await;
     }
 }
 
@@ -266,6 +302,40 @@ mod tests {
     #![allow(clippy::panic, clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_retiring_relay_reports_more_often_but_never_less() {
+        let minute = Duration::from_secs(60);
+        assert_eq!(report_wait(minute, false), minute);
+        assert_eq!(report_wait(minute, true), RETIRING_INTERVAL);
+        let second = Duration::from_secs(1);
+        assert_eq!(
+            report_wait(second, true),
+            second,
+            "a shorter configured interval is kept"
+        );
+    }
+
+    /// Marked retiring partway through a long wait, the relay reports at
+    /// once rather than after the rest of the interval.
+    #[tokio::test]
+    async fn being_marked_retiring_ends_the_wait_for_the_next_report() {
+        let (mark, mut retiring) = watch::channel(false);
+        let marker = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            mark.send_replace(true);
+            mark
+        });
+        let started = std::time::Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            until_next_report(Duration::from_secs(60), &mut retiring),
+        )
+        .await
+        .expect("the wait ended when the relay was marked retiring");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(marker.await.expect("marker"));
+    }
 
     #[test]
     fn a_control_url_with_no_port_defaults_to_443() {

@@ -260,15 +260,16 @@ fn resource_sample() -> Option<pb::KarstResourceObservation> {
 /// re-check on every tick.
 pub async fn channel_report_loop(cfg: TelemetryConfig, pins: Pins, ctx: Arc<Ctx>) {
     let location = cloud_location::detect(&cfg).await;
-    let mut tick = tokio::time::interval(Duration::from_secs(cfg.interval_secs));
+    let interval = Duration::from_secs(cfg.interval_secs);
+    let mut retiring = ctx.retiring_updates();
     loop {
-        tick.tick().await;
         match tokio::time::timeout(REQUEST_TIMEOUT, report_once(&cfg, &pins, &ctx, location)).await
         {
             Ok(Ok(())) => {}
             Ok(Err(e)) => eprintln!("karst-estavelle: channel report: {e}"),
             Err(_) => eprintln!("karst-estavelle: channel report: timed out"),
         }
+        crate::telemetry::until_next_report(interval, &mut retiring).await;
     }
 }
 
