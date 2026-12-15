@@ -510,3 +510,68 @@ fn scoped_gateway_grants_exclude_local_services_and_require_kernel_readiness() {
     config.filter.set_scoped_ready(false);
     assert!(!gateway.permits_for_test(Direction::In, 0, &outbound, 5));
 }
+
+/// A grant for port 53 on this node.
+fn dns_grant(peer_handle: &str) -> PacketFilter {
+    PacketFilter::compile(
+        &[pb::KarstFilterRule {
+            dst_cidrs: Vec::new(),
+            srcs: vec![peer_handle.to_owned()],
+            ports: vec![pb::KarstPortRange {
+                first: 53,
+                last: 53,
+            }],
+        }],
+        &[],
+        &[peer_handle.as_bytes().to_vec()],
+    )
+}
+
+/// `config_for`, with the DNS stub at `stub`.
+fn node_with_stub(own_range: &str, filter: PacketFilter, stub: [u8; 4]) -> Engine {
+    let mut config = Arc::try_unwrap(config_for(0x02, 0x01, own_range, "100.64.0.2/32", filter))
+        .unwrap_or_else(|_| panic!("config_for returns the only reference"));
+    config.dns.stub_address = std::net::SocketAddr::from((stub, 53));
+    Engine::new(&Arc::new(config))
+}
+
+const STUB_IP: [u8; 4] = [100, 100, 100, 153];
+
+/// The DNS stub is this host's resolver, on a tunnel-interface alias on
+/// macOS and Windows. A peer granted port 53 on this node reaches the node's
+/// own address on 53, never the stub: not by TCP, which could stall its TCP
+/// DNS (#703), and not with Aven forwarding on, which is the default and
+/// skips the overlay-address guard.
+#[test]
+fn a_peer_granted_port_53_cannot_reach_the_dns_stub() {
+    let handle = "peer-handle";
+    let node = node_with_stub("100.64.0.3/24", dns_grant(handle), STUB_IP);
+    assert!(
+        !node.permits_for_test(Direction::In, 0, &tcp(A_IP, EPHEMERAL, STUB_IP, 53), 1_000),
+        "a peer reached the DNS stub"
+    );
+    assert!(
+        node.permits_for_test(Direction::In, 0, &tcp(A_IP, EPHEMERAL, B_IP, 53), 1_000),
+        "the grant no longer reaches the node's own address"
+    );
+}
+
+/// With no policy at all (a static roster) nothing is filtered, but the stub
+/// is still not a peer-facing service.
+#[test]
+fn no_policy_does_not_open_the_dns_stub_to_peers() {
+    let node = node_with_stub("100.64.0.3/24", PacketFilter::unrestricted(), STUB_IP);
+    assert!(!node.permits_for_test(Direction::In, 0, &tcp(A_IP, EPHEMERAL, STUB_IP, 53), 1_000));
+    assert!(node.permits_for_test(Direction::In, 0, &tcp(A_IP, EPHEMERAL, B_IP, 53), 1_000));
+}
+
+/// An operator who puts the stub on the node's own overlay address has made
+/// it a machine service: ordinary ingress decides, as for any other port.
+#[test]
+fn a_stub_on_the_nodes_own_address_follows_ordinary_ingress() {
+    let handle = "peer-handle";
+    let granted = node_with_stub("100.64.0.3/24", dns_grant(handle), B_IP);
+    assert!(granted.permits_for_test(Direction::In, 0, &tcp(A_IP, EPHEMERAL, B_IP, 53), 1_000));
+    let ssh = node_with_stub("100.64.0.3/24", ssh_only(handle), B_IP);
+    assert!(!ssh.permits_for_test(Direction::In, 0, &tcp(A_IP, EPHEMERAL, B_IP, 53), 1_000));
+}
