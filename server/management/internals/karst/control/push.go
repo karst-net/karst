@@ -40,6 +40,12 @@ type AccountNotifier struct {
 	// Coalesce is the window after an account's first change in which
 	// further changes join the same push. Zero means DefaultPushCoalesce.
 	Coalesce time.Duration
+	// Generation, when set, advances the account's netmap generation as a
+	// push goes out (#683). Called then rather than at Notify, because only
+	// by then has every change the push covers committed and, for a
+	// NotifyAfter delay, taken effect: a generation bumped before its change
+	// would count devices as having a netmap they were never sent.
+	Generation func(ctx context.Context, accountID string) (uint64, error)
 
 	mu      sync.Mutex
 	pending map[string]struct{}
@@ -91,6 +97,12 @@ func (n *AccountNotifier) flush(accountID string) {
 	delete(n.pending, accountID)
 	n.mu.Unlock()
 	ctx := context.Background()
+	if n.Generation != nil {
+		if _, err := n.Generation(ctx, accountID); err != nil {
+			// The push still goes out; only cutover confirmation is affected.
+			log.WithContext(ctx).Warnf("karst: netmap push for account %s: bump generation: %v", accountID, err)
+		}
+	}
 	peerIDs, err := n.Peers(ctx, accountID)
 	if err != nil {
 		// Nodes still poll; a missed push delays them by at most REFRESH.

@@ -334,6 +334,12 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 	if err != nil {
 		return nil, status.Error(codes.NotFound, "node is not registered")
 	}
+	// #683: read before anything the netmap carries, so the generation this
+	// response is recorded at never claims a change it was built without.
+	generation, generationErr := h.Nodes.CurrentNetmapGeneration(ctx, accountID)
+	if generationErr != nil {
+		log.WithContext(ctx).Warnf("karst: netmap generation for account %s: %v", accountID, generationErr)
+	}
 
 	// **A netmap is not free to hand out.** It carries every peer's handle,
 	// data-plane keys, addresses and endpoints, and a per-pair PSK for each one
@@ -749,6 +755,15 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 	}
 
 	resp.Version = NetmapVersion(resp)
+
+	// Recorded for an unchanged answer too: a node told "unchanged" holds
+	// this very content. Advisory, like the observations above: a failure
+	// costs only cutover confirmation, never the node its netmap.
+	if generationErr == nil {
+		if err := h.Nodes.RecordNetmapDelivery(ctx, self, generation, time.Now()); err != nil {
+			log.WithContext(ctx).Warnf("karst: netmap delivery for %s: %v", self, err)
+		}
+	}
 
 	// A delta, when the node told us what it holds.
 	//
