@@ -983,6 +983,40 @@ pub(crate) async fn establish_ponor<S: Stream>(
     }
 }
 
+/// The longest a connection this relay closed is held open, read and
+/// discarded, waiting for the client to close its side (#707).
+///
+/// Closing a TCP socket with unread data in its receive buffer makes the
+/// kernel answer with a reset instead of an orderly close, and on Linux that
+/// reset also throws away whatever this side had written but not yet sent.
+/// When a busy client's answers have backed up, that unsent tail holds the
+/// last frames this relay wrote: a `Restarting` notice (`ponor-v1.md` §7.6),
+/// a retirement, or a `Close` reason. A busy client is still sending when the
+/// relay closes, so without this it could lose the notice and treat a planned
+/// restart as a dead relay. A client that has read the close closes its own
+/// side at once, which ends the wait early. QUIC needs none of this: its
+/// `poll_shutdown` already waits for the peer to acknowledge the finish.
+///
+/// Short enough that a client which never closes cannot hold a restart's
+/// drain (`RESTART_FLUSH_MAX`) to its bound, long enough for one that is
+/// reading to take the frames before the socket goes.
+const CLOSE_LINGER_MAX: Duration = Duration::from_secs(1);
+
+/// Read and discard until the client closes, fails, or [`CLOSE_LINGER_MAX`]
+/// passes. The connection still counts as connected meanwhile, so a restart's
+/// drain waits for it before the process exits and closes it hard.
+async fn linger(tls: &mut impl Stream) {
+    let mut discard = vec![0u8; CHUNK];
+    let _ = tokio::time::timeout(CLOSE_LINGER_MAX, async {
+        while let Ok(n) = tls.read(&mut discard).await {
+            if n == 0 {
+                return;
+            }
+        }
+    })
+    .await;
+}
+
 /// The steady state: read frames, hand them to the hub, write what it queues.
 pub(crate) async fn drive(
     mut tls: impl Stream,
@@ -1017,6 +1051,9 @@ pub(crate) async fn drive(
     // sits unconsumed until something else happens to be sent on the same
     // connection — which, on a fresh mesh link with nothing queued yet in
     // either direction, can be indefinitely.
+    // Whether this relay chose to end the connection (a restart or retirement
+    // notice, a replacement, a revocation), as opposed to the client leaving.
+    let mut closed_here = false;
     if consume(&mut buf, id, &admitted, &ctx) {
         ctx.wake_dirty();
 
@@ -1045,6 +1082,7 @@ pub(crate) async fn drive(
             }
             let closing = ctx.with_hub(|hub| (hub.close_reason(id), hub.pending(id)));
             if closing.0.is_some() && closing.1 == 0 {
+                closed_here = true;
                 break;
             }
 
@@ -1094,6 +1132,9 @@ pub(crate) async fn drive(
 
     // Best effort: a peer that is already gone cannot be told anything.
     let _ = tls.shutdown().await;
+    if closed_here {
+        linger(&mut tls).await;
+    }
 
     let released = {
         let mut g = match ctx.shared.lock() {
