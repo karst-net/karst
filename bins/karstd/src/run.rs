@@ -3364,6 +3364,13 @@ fn on_relay_event(context: &RelayContext<'_>, event: crate::relay::Event, reasm:
     );
 }
 
+/// Whether a request to an on-demand relay is worth dialing it for, when no
+/// connection to it is open. Everything but a `Pong` is: see the pool
+/// thread's own comment where this is checked (#684).
+fn opens_a_connection(item: &Relayed) -> bool {
+    !matches!(item, Relayed::Pong(_))
+}
+
 /// Whether an event arriving on an on-demand connection is traffic that
 /// should keep it open.
 ///
@@ -3479,6 +3486,17 @@ fn on_demand_hub<'scope>(
         }
         let now = now_ms(common.started);
         if open.peek(estavelle_id).is_none() {
+            // **A `Pong` never opens a connection.** The ping it answers came
+            // on one that has since closed, and the relay that sent it is
+            // waiting on nothing a new connection could deliver: a relay
+            // matches a `Pong` to the connection its `Ping` went out on.
+            // Dialing for it is worse than waste: the relay pings every
+            // client every 30 s, so a held connection closing just after a
+            // ping would be reopened for another idle period, and a node
+            // could keep going back to a relay it left (#684).
+            if !opens_a_connection(&item) {
+                continue;
+            }
             // The registry is the only place a relay id becomes something
             // dialable. A peer publishing one this node does not have is
             // already filtered out when the roster is built, so reaching here
@@ -3500,16 +3518,9 @@ fn on_demand_hub<'scope>(
                 match item {
                     Relayed::Packet { .. } => "to reach a peer that published it as its home relay",
                     Relayed::Ping(_) => "to measure it against the relay this node holds",
-                    // Bounded, named waste rather than a case worth
-                    // special-casing: the connection this reply was for has
-                    // already closed, so this dials one just to deliver a
-                    // stale `Pong` nobody is still waiting for — it then
-                    // idles out on the ordinary `ON_DEMAND_IDLE_MS` sweep
-                    // above, the same as any other connection with nothing
-                    // left to say.
-                    Relayed::Pong(_) =>
-                        "to answer a ping it received there, though that \
-                                          connection has since closed",
+                    // Never dialed for (see the check above); named only so
+                    // the match stays exhaustive.
+                    Relayed::Pong(_) => "to answer a ping",
                     Relayed::Hold => "to stay reachable there while peers learn this node moved",
                 }
             );
@@ -8873,6 +8884,22 @@ mod probe_tests {
         assert!(is_retirement((0, 0)));
         assert!(is_retirement((2_000, 0)));
         assert!(!is_retirement((2_000, 60_000)));
+    }
+
+    /// A relay pings its clients every 30 s; a ping that arrives just as a
+    /// held connection closes must not have its `Pong` dial the relay again,
+    /// or the node goes back to the relay it left for another idle period
+    /// (#684). Everything else still opens a connection.
+    #[test]
+    fn a_pong_never_reopens_a_closed_on_demand_connection() {
+        use super::{opens_a_connection, Relayed};
+        assert!(!opens_a_connection(&Relayed::Pong([0; 8])));
+        assert!(opens_a_connection(&Relayed::Ping([0; 8])));
+        assert!(opens_a_connection(&Relayed::Hold));
+        assert!(opens_a_connection(&Relayed::Packet {
+            destination: [1; 32],
+            payload: vec![0; 4],
+        }));
     }
 
     /// A relay's own pings, every 30 s, must not keep an on-demand connection
