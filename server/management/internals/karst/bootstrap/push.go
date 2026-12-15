@@ -5,12 +5,14 @@ package bootstrap
 
 import (
 	"context"
+	"os"
 	"time"
 
 	log "github.com/sirupsen/logrus"
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
 	"github.com/netbirdio/netbird/management/internals/karst/control"
+	"github.com/netbirdio/netbird/management/internals/karst/estavellealloc"
 	"github.com/netbirdio/netbird/management/internals/karst/node"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/route"
@@ -44,6 +46,45 @@ func newNetmapPusher(sql *store.SqlStore, updates network_map.PeersUpdateManager
 			return ids, nil
 		},
 	}
+}
+
+// accountDeviceHandles lists the device handles of every node in an
+// account, connected or not: a device's handle is its peer key. A
+// replacement's confirming step counts, of these, the online ones that have
+// been sent the old Estavelle's retirement.
+func accountDeviceHandles(sql *store.SqlStore) estavellealloc.AccountDevices {
+	return func(ctx context.Context, accountID string) ([]string, error) {
+		peers, err := sql.GetAccountPeers(ctx, store.LockingStrengthNone, accountID, "", "")
+		if err != nil {
+			return nil, err
+		}
+		handles := make([]string, 0, len(peers))
+		for _, p := range peers {
+			handles = append(handles, p.Key)
+		}
+		return handles, nil
+	}
+}
+
+// replaceConfirmDeadlineEnv overrides estavellealloc.DefaultReplaceConfirmDeadline:
+// how long a replacement waits for the old instance's clients to move before
+// stopping it anyway. A Go duration, such as 15m.
+const replaceConfirmDeadlineEnv = "KARST_RELAY_REPLACE_CONFIRM_DEADLINE"
+
+// replaceConfirmDeadline reads replaceConfirmDeadlineEnv. Unset means the
+// default; a value that is not a positive duration is logged and ignored,
+// rather than stopping control from starting over a tuning knob.
+func replaceConfirmDeadline() time.Duration {
+	value := os.Getenv(replaceConfirmDeadlineEnv)
+	if value == "" {
+		return 0
+	}
+	deadline, err := time.ParseDuration(value)
+	if err != nil || deadline <= 0 {
+		log.Warnf("karst: %s=%q is not a positive duration; using the default, %s", replaceConfirmDeadlineEnv, value, estavellealloc.DefaultReplaceConfirmDeadline)
+		return 0
+	}
+	return deadline
 }
 
 // gatewaySessionPush returns control.Service's session hook: when a node

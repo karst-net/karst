@@ -22,6 +22,28 @@ test("admitting is still unknown, not yet a warning -- the old instance hasn't b
   expect(replacementStatus(allocation("admitting"))?.state).toBe("unknown");
 });
 
+test("moving clients is still unknown -- the previous instance still serves", () => {
+  expect(replacementStatus(allocation("advertising"))?.state).toBe("unknown");
+  expect(replacementStatus(allocation("confirming"))?.state).toBe("unknown");
+});
+
+test("confirming counts the clients left and the devices the retirement reached", () => {
+  const label = replacementStatus(allocation("confirming", { replacement_clients_remaining: 3, replacement_devices_reached: 4, replacement_devices_online: 5 }))?.label;
+  expect(label).toContain("3 clients remaining");
+  expect(label).toContain("4 of 5 online devices updated");
+  expect(replacementStatus(allocation("confirming", { replacement_clients_remaining: 1 }))?.label).toContain("1 client remaining");
+});
+
+test("confirming says nothing it has not read yet, rather than showing zero", () => {
+  expect(replacementStatus(allocation("confirming"))?.label).toBe("Moving clients to the replacement");
+});
+
+test("retiring names the clients a deadline left behind, and only them", () => {
+  expect(replacementStatus(allocation("retiring", { replacement_clients_remaining: 2 }))?.label).toContain("2 clients had not moved");
+  expect(replacementStatus(allocation("retiring", { replacement_clients_remaining: 0 }))?.label).toBe("Retiring previous instance");
+  expect(replacementStatus(allocation("retiring"))?.state).toBe("warning");
+});
+
 test("draining and destroying are warnings -- the old instance is being torn down", () => {
   expect(replacementStatus(allocation("draining"))?.state).toBe("warning");
   expect(replacementStatus(allocation("destroying"))?.state).toBe("warning");

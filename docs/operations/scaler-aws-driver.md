@@ -133,6 +133,19 @@ control that CA as `KARST_RELAY_ALLOCATE_PROBE_CA_PEM` (PEM text), as clients
 are given it through `estavelle_ca_file`; without it the probe fails, and so
 would those clients.
 
+Once the new instance is admitted, the old one's clients are moved before it
+stops (ADR-0080, #684). Control marks the old Estavelle retiring and pushes
+the change, so each node moves its home to the new instance. It then waits
+until the old instance reports no clients and every online device in the
+account has been sent the change, or until a deadline passes, 10 minutes
+unless `KARST_RELAY_REPLACE_CONFIRM_DEADLINE` (a Go duration, such as `15m`)
+says otherwise. The console shows the clients left and the devices reached
+meanwhile. Only then is the old instance deenrolled, the allocation's grant
+moved to the new one, and the old instance stopped and destroyed. Devices
+still on it at the deadline, such as one that is asleep, are named in the
+console and move when it stops, by the notice it sends or their own failure
+handling.
+
 ## Configuring `karst-scaler drive` to use this driver
 
 ```toml

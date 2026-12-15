@@ -98,7 +98,7 @@ func TestReplacementKeepsTheAllocationsAccessScopeOnTheNewEstavelle(t *testing.T
 	scoped(oldRelay.ID, "precondition, the original Estavelle")
 
 	// Drive the replacement through to cutover, as
-	// TestReplacementFullSequenceCutsOverOnlyAfterTheOldInstanceIsGone does.
+	// TestReplacementMovesClientsBeforeTheOldInstanceStops does.
 	replacing, err := de.store.RequestReplace(de.ctx.alloc, ready.ID, ready.Revision, "v2")
 	require.NoError(t, err)
 	require.NoError(t, replaceProvisionStep(de.ctx, de.store, de.deps, *replacing))
@@ -112,10 +112,17 @@ func TestReplacementKeepsTheAllocationsAccessScopeOnTheNewEstavelle(t *testing.T
 		require.NoError(t, run(de.ctx, de.store, de.deps, *current), fmt.Sprintf("state %q", current.ReplacementState))
 	}
 	step(replaceAdmitStep)
-	// The overlap: both instances serve, and both are scoped.
+	// The overlap: both instances serve, and both are scoped, through the
+	// whole time the old one's clients are being moved.
 	scoped(newRelay.ID, "while both run, the replacement Estavelle")
 	scoped(oldRelay.ID, "while both run, the original Estavelle")
-	step(replaceDrainStep)
+	step(replaceAdvertiseStep)
+	scoped(newRelay.ID, "while clients move, the replacement Estavelle")
+	scoped(oldRelay.ID, "while clients move, the original Estavelle")
+	de.deps.ConfirmDeadline = time.Nanosecond
+	step(replaceConfirmStep)
+	step(replaceRetireStep)
+	scoped(newRelay.ID, "once the original stops, the replacement Estavelle")
 	step(replaceDestroyStep)
 	final, err := de.store.Get(de.ctx.alloc, ready.ID)
 	require.NoError(t, err)

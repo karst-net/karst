@@ -52,6 +52,16 @@ type fakeDriver struct {
 	// Destroy was called at all.
 	drainedInstanceIDs   []string
 	destroyedInstanceIDs []string
+	// ops, when set, is a log shared with the other fakes, for tests that
+	// assert the order of calls across them.
+	ops *[]string
+}
+
+// logOp appends op to a shared operation log, if there is one.
+func logOp(ops *[]string, op string) {
+	if ops != nil {
+		*ops = append(*ops, op)
+	}
 }
 
 func (f *fakeDriver) Create(_ context.Context, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
@@ -77,6 +87,7 @@ func (f *fakeDriver) TLSServerName(_ context.Context, instanceID string) (string
 func (f *fakeDriver) Drain(_ context.Context, instanceID string) error {
 	f.drained = true
 	f.drainedInstanceIDs = append(f.drainedInstanceIDs, instanceID)
+	logOp(f.ops, "drain "+instanceID)
 	return f.drainErr
 }
 
@@ -138,11 +149,59 @@ func (f fakeEstavelles) FindByTLSServerName(_ context.Context, name string) (*es
 type fakeDeenroll struct {
 	err     error
 	deleted []string
+	// deletedIDs records Delete, by registry ID.
+	deletedIDs []string
+	ops        *[]string
 }
 
 func (f *fakeDeenroll) DeleteByTLSServerName(_ context.Context, name string) error {
 	f.deleted = append(f.deleted, name)
 	return f.err
+}
+
+func (f *fakeDeenroll) Delete(_ context.Context, id string) error {
+	f.deletedIDs = append(f.deletedIDs, id)
+	logOp(f.ops, "deenroll "+id)
+	return f.err
+}
+
+// fakeRetirer is estavelleRetirer's fake.
+type fakeRetirer struct {
+	err      error
+	retiring map[string]bool
+}
+
+func (f *fakeRetirer) SetRetiring(_ context.Context, id string, retiring bool) error {
+	if f.err != nil {
+		return f.err
+	}
+	if f.retiring == nil {
+		f.retiring = map[string]bool{}
+	}
+	f.retiring[id] = retiring
+	return nil
+}
+
+// fakeCutover is cutoverTracker's fake: each bump advances generation, and
+// progress reports reached of online, recording what it was asked.
+type fakeCutover struct {
+	generation      uint64
+	bumps           int
+	reached, online int
+	err             error
+	askedHandles    []string
+	askedGeneration uint64
+}
+
+func (f *fakeCutover) BumpNetmapGeneration(context.Context, string) (uint64, error) {
+	f.bumps++
+	f.generation++
+	return f.generation, nil
+}
+
+func (f *fakeCutover) CutoverProgress(_ context.Context, handles []string, generation uint64) (int, int, error) {
+	f.askedHandles, f.askedGeneration = handles, generation
+	return f.reached, f.online, f.err
 }
 
 type fakeGrants struct {
@@ -153,6 +212,7 @@ type fakeGrants struct {
 
 	retargetErr error
 	retargeted  [][3]string
+	ops         *[]string
 }
 
 func (f *fakeGrants) Create(_ context.Context, s estavelleservice.Service) (*estavelleservice.Service, error) {
@@ -170,6 +230,7 @@ func (f *fakeGrants) Delete(_ context.Context, id string) error {
 
 func (f *fakeGrants) Retarget(_ context.Context, id, interimID, target string) error {
 	f.retargeted = append(f.retargeted, [3]string{id, interimID, target})
+	logOp(f.ops, "retarget "+target)
 	return f.retargetErr
 }
 
@@ -178,11 +239,14 @@ func (f *fakeGrants) Retarget(_ context.Context, id, interimID, target string) e
 // everything downstream of it faked.
 type driveEnv struct {
 	env
-	ctx    scopedContexts
-	deps   AllocateDeps
-	driver *fakeDriver
-	grants *fakeGrants
-	deenr  *fakeDeenroll
+	ctx     scopedContexts
+	deps    AllocateDeps
+	driver  *fakeDriver
+	grants  *fakeGrants
+	deenr   *fakeDeenroll
+	retirer *fakeRetirer
+	cutover *fakeCutover
+	ops     *[]string
 }
 
 func newDriveEnv(t *testing.T, driver *fakeDriver, relay *estavellereg.StoredEstavelle) driveEnv {
@@ -214,11 +278,18 @@ func newDriveEnv(t *testing.T, driver *fakeDriver, relay *estavellereg.StoredEst
 type fakeTelemetry struct {
 	record *estavellereg.EstavelleTelemetryRecord
 	err    error
+	// byID, when non-nil, answers by Estavelle ID instead of always with
+	// record: a replacement's tests read the new instance's telemetry and
+	// the old one's.
+	byID map[string]*estavellereg.EstavelleTelemetryRecord
 }
 
-func (f fakeTelemetry) LatestTelemetry(context.Context, string) (*estavellereg.EstavelleTelemetryRecord, error) {
+func (f fakeTelemetry) LatestTelemetry(_ context.Context, id string) (*estavellereg.EstavelleTelemetryRecord, error) {
 	if f.err != nil {
 		return nil, f.err
+	}
+	if f.byID != nil {
+		return f.byID[id], nil
 	}
 	return f.record, nil
 }
@@ -253,8 +324,12 @@ func (f *fakeProber) Probe(_ context.Context, e estavellereg.StoredEstavelle) er
 func newReplacementDriveEnv(t *testing.T, driver *fakeDriver, estavelles fakeEstavelles, telemetry fakeTelemetry) driveEnv {
 	t.Helper()
 	e := fixture(t)
-	grants := &fakeGrants{}
-	deenr := &fakeDeenroll{}
+	ops := &[]string{}
+	driver.ops = ops
+	grants := &fakeGrants{ops: ops}
+	deenr := &fakeDeenroll{ops: ops}
+	retirer := &fakeRetirer{}
+	cutover := &fakeCutover{generation: 40}
 	base := context.Background()
 	ctx := scopedContexts{
 		alloc:     WithAccount(base, "a"),
@@ -270,9 +345,14 @@ func newReplacementDriveEnv(t *testing.T, driver *fakeDriver, estavelles fakeEst
 		Grants:           grants,
 		Telemetry:        telemetry,
 		Probe:            &fakeProber{},
-		ControlAPIBase:   "https://control.example",
+		Retiring:         retirer,
+		Cutover:          cutover,
+		Devices: func(context.Context, string) ([]string, error) {
+			return []string{"device-1", "device-2"}, nil
+		},
+		ControlAPIBase: "https://control.example",
 	}
-	return driveEnv{env: e, ctx: ctx, deps: deps, driver: driver, grants: grants, deenr: deenr}
+	return driveEnv{env: e, ctx: ctx, deps: deps, driver: driver, grants: grants, deenr: deenr, retirer: retirer, cutover: cutover, ops: ops}
 }
 
 func TestProvisionStepMovesRequestedToProvisioning(t *testing.T) {
@@ -535,10 +615,10 @@ func TestReplaceAdmitStepNeverAdvancesWithoutFreshTelemetryAndARosterCycle(t *te
 	require.NoError(t, err)
 	require.NoError(t, replaceAdmitStep(de.ctx, de.store, de.deps, *backdated))
 
-	nowDraining, err := de.store.Get(de.ctx.alloc, ready.ID)
+	nowAdvertising, err := de.store.Get(de.ctx.alloc, ready.ID)
 	require.NoError(t, err)
-	require.Equal(t, ReplacementStateDraining, nowDraining.ReplacementState)
-	require.False(t, driver.drained, "entering draining must not itself call Drain -- that is replaceDrainStep's own job")
+	require.Equal(t, ReplacementStateAdvertising, nowAdvertising.ReplacementState)
+	require.False(t, driver.drained, "admitting the replacement never stops the old instance")
 }
 
 func TestReplaceAdmitStepTimesOutCleansUpReplacementAndNeverTouchesOldInstance(t *testing.T) {
@@ -571,95 +651,235 @@ func TestReplaceAdmitStepTimesOutCleansUpReplacementAndNeverTouchesOldInstance(t
 	require.Equal(t, []string{"i-2"}, driver.destroyedInstanceIDs, "the old instance must never be destroyed by a stuck replacement")
 }
 
-func TestReplacementFullSequenceCutsOverOnlyAfterTheOldInstanceIsGone(t *testing.T) {
-	driver := replacementFixtureDriver()
-	de := newReplacementDriveEnv(t, driver, replacementFixtureEstavelles(), fakeTelemetry{})
-	ready := bringToReadyWithReplacementFixtures(t, de)
-
+// advanceToAdvertising requests a replacement and drives it to advertising:
+// the new instance (relay-2) is created, reports, and is admitted.
+func advanceToAdvertising(t *testing.T, de *driveEnv) *Allocation {
+	t.Helper()
+	ready := bringToReadyWithReplacementFixtures(t, *de)
 	replacing, err := de.store.RequestReplace(de.ctx.alloc, ready.ID, ready.Revision, "v2")
 	require.NoError(t, err)
 	require.NoError(t, replaceProvisionStep(de.ctx, de.store, de.deps, *replacing))
-	afterProvision, err := de.store.Get(de.ctx.alloc, ready.ID)
-	require.NoError(t, err)
-
-	de.deps.Telemetry = fakeTelemetry{record: &estavellereg.EstavelleTelemetryRecord{AccountID: "a", ID: "relay-2", ReportedAt: time.Now().UTC()}}
+	de.deps.Telemetry = fakeTelemetry{byID: map[string]*estavellereg.EstavelleTelemetryRecord{
+		"relay-2": {AccountID: "a", ID: "relay-2", ReportedAt: time.Now().UTC()},
+	}}
 	require.NoError(t, de.db.Model(&Allocation{}).Where("id = ?", ready.ID).
 		Update("replacement_updated_at", time.Now().UTC().Add(-roster.DefaultInterval-time.Second)).Error)
 	backdated, err := de.store.Get(de.ctx.alloc, ready.ID)
 	require.NoError(t, err)
 	require.NoError(t, replaceAdmitStep(de.ctx, de.store, de.deps, *backdated))
-	_ = afterProvision
-	draining, err := de.store.Get(de.ctx.alloc, ready.ID)
+	advertising, err := de.store.Get(de.ctx.alloc, ready.ID)
 	require.NoError(t, err)
-	require.Equal(t, ReplacementStateDraining, draining.ReplacementState)
+	require.Equal(t, ReplacementStateAdvertising, advertising.ReplacementState)
+	return advertising
+}
 
-	require.NoError(t, replaceDrainStep(de.ctx, de.store, de.deps, *draining))
-	require.Equal(t, []string{"i-1"}, driver.drainedInstanceIDs, "only the old instance is drained")
-	destroying, err := de.store.Get(de.ctx.alloc, ready.ID)
+// advanceToConfirming is advanceToAdvertising, then the advertising step.
+func advanceToConfirming(t *testing.T, de *driveEnv) *Allocation {
+	t.Helper()
+	advertising := advanceToAdvertising(t, de)
+	require.NoError(t, replaceAdvertiseStep(de.ctx, de.store, de.deps, *advertising))
+	confirming, err := de.store.Get(de.ctx.alloc, advertising.ID)
 	require.NoError(t, err)
+	require.Equal(t, ReplacementStateConfirming, confirming.ReplacementState)
+	return confirming
+}
+
+// reportOldInstance makes relay-1 (the old instance) report clients now.
+func reportOldInstance(de *driveEnv, clients int) {
+	de.deps.Telemetry.(fakeTelemetry).byID["relay-1"] = &estavellereg.EstavelleTelemetryRecord{
+		AccountID: "a", ID: "relay-1", ReportedAt: time.Now().UTC().Add(time.Second), LocalClients: clients,
+	}
+}
+
+func get(t *testing.T, de driveEnv, id string) *Allocation {
+	t.Helper()
+	got, err := de.store.Get(de.ctx.alloc, id)
+	require.NoError(t, err)
+	return got
+}
+
+// ADR-0080, #684: the old instance's clients are moved to the new one before
+// it stops. It is marked retiring and the move confirmed, and only then is it
+// deenrolled, its grant moved, and it stopped, in that order.
+func TestReplacementMovesClientsBeforeTheOldInstanceStops(t *testing.T) {
+	driver := replacementFixtureDriver()
+	de := newReplacementDriveEnv(t, driver, replacementFixtureEstavelles(), fakeTelemetry{})
+	advertising := advanceToAdvertising(t, &de)
+	require.Empty(t, de.retirer.retiring, "nothing is marked retiring before the replacement is admitting")
+
+	// Advertise: the old Estavelle is marked retiring, and the generation
+	// that carries it is recorded.
+	require.NoError(t, replaceAdvertiseStep(de.ctx, de.store, de.deps, *advertising))
+	require.Equal(t, map[string]bool{"relay-1": true}, de.retirer.retiring)
+	confirming := get(t, de, advertising.ID)
+	require.Equal(t, ReplacementStateConfirming, confirming.ReplacementState)
+	require.Equal(t, uint64(41), confirming.ReplacementAdvertGeneration)
+	require.Equal(t, advertising.Revision+1, confirming.Revision, "recording the generation is not a step of its own")
+	require.Empty(t, driver.drainedInstanceIDs)
+
+	// Clients still on the old instance: keep waiting, and say how many.
+	de.cutover.reached, de.cutover.online = 2, 2
+	reportOldInstance(&de, 3)
+	require.NoError(t, replaceConfirmStep(de.ctx, de.store, de.deps, *confirming))
+	waiting := get(t, de, advertising.ID)
+	require.Equal(t, ReplacementStateConfirming, waiting.ReplacementState)
+	require.Equal(t, 3, *waiting.ReplacementClientsRemaining)
+	require.Equal(t, 2, *waiting.ReplacementDevicesReached)
+	require.Equal(t, 2, *waiting.ReplacementDevicesOnline)
+	require.Equal(t, confirming.Revision, waiting.Revision, "progress does not make the console's revision stale")
+	require.Equal(t, []string{"device-1", "device-2"}, de.cutover.askedHandles)
+	require.Equal(t, uint64(41), de.cutover.askedGeneration)
+	require.Empty(t, driver.drainedInstanceIDs)
+
+	// All gone, and every online device has the advert: retire it.
+	reportOldInstance(&de, 0)
+	require.NoError(t, replaceConfirmStep(de.ctx, de.store, de.deps, *waiting))
+	retiring := get(t, de, advertising.ID)
+	require.Equal(t, ReplacementStateRetiring, retiring.ReplacementState)
+	require.Empty(t, driver.drainedInstanceIDs, "confirming never stops anything")
+
+	require.NoError(t, replaceRetireStep(de.ctx, de.store, de.deps, *retiring))
+	require.Equal(t, []string{"deenroll relay-1", "retarget relay-2", "drain i-1"}, *de.ops,
+		"deenrolled before its grant moves (never registered without one), and both before it stops")
+	destroying := get(t, de, advertising.ID)
 	require.Equal(t, ReplacementStateDestroying, destroying.ReplacementState)
 
-	// GitHub issue #611: the old stack is still deleting. Deenroll it, keep
-	// waiting, and do not cut over yet.
+	// GitHub issue #611: the old stack is still deleting. Keep waiting, and
+	// do not cut over yet.
 	driver.destroyErr = fmt.Errorf("stack i-1 is DELETE_IN_PROGRESS after 2m0s: %w", infraprovision.ErrStillDeleting)
 	require.NoError(t, replaceDestroyStep(de.ctx, de.store, de.deps, *destroying))
-	stillDestroying, err := de.store.Get(de.ctx.alloc, ready.ID)
-	require.NoError(t, err)
+	stillDestroying := get(t, de, advertising.ID)
 	require.Equal(t, ReplacementStateDestroying, stillDestroying.ReplacementState, stillDestroying.ReplacementFailureReason)
 	require.Equal(t, "i-1", stillDestroying.InstanceID, "no cutover while the old instance is still being deleted")
-	require.Equal(t, []string{"old.aws.karst.internal"}, de.deenr.deleted)
 
 	driver.destroyErr, driver.destroyName = nil, ""
 	require.NoError(t, replaceDestroyStep(de.ctx, de.store, de.deps, *stillDestroying))
 	require.Equal(t, []string{"i-1", "i-1"}, driver.destroyedInstanceIDs, "only the old instance is destroyed")
-	require.Equal(t, []string{"old.aws.karst.internal"}, de.deenr.deleted)
 
-	final, err := de.store.Get(de.ctx.alloc, ready.ID)
-	require.NoError(t, err)
+	final := get(t, de, advertising.ID)
 	require.Empty(t, final.ReplacementState)
 	require.Equal(t, "i-2", final.InstanceID, "cutover: the new instance is now of record")
 	require.Equal(t, "relay-2", final.EstavelleID)
 	require.Equal(t, "ghcr.io/karst-net/karst-estavelle:v2", final.RunningImage)
+	require.Nil(t, final.ReplacementClientsRemaining, "a finished replacement leaves no progress behind")
+	require.Zero(t, final.ReplacementAdvertGeneration)
 }
 
-func TestRetryReplacementAfterFailedDrainResumesWithoutRecreating(t *testing.T) {
+// A telemetry report from before the old instance was marked retiring says
+// nothing about whether its clients have left since.
+func TestConfirmingIgnoresAReportFromBeforeTheAdvert(t *testing.T) {
+	driver := replacementFixtureDriver()
+	de := newReplacementDriveEnv(t, driver, replacementFixtureEstavelles(), fakeTelemetry{})
+	confirming := advanceToConfirming(t, &de)
+	de.cutover.reached, de.cutover.online = 2, 2
+	de.deps.Telemetry.(fakeTelemetry).byID["relay-1"] = &estavellereg.EstavelleTelemetryRecord{
+		AccountID: "a", ID: "relay-1", ReportedAt: confirming.ReplacementUpdatedAt.Add(-time.Second), LocalClients: 0,
+	}
+
+	require.NoError(t, replaceConfirmStep(de.ctx, de.store, de.deps, *confirming))
+	got := get(t, de, confirming.ID)
+	require.Equal(t, ReplacementStateConfirming, got.ReplacementState)
+	require.Nil(t, got.ReplacementClientsRemaining)
+}
+
+// An empty old instance is not enough: a device that has not been sent the
+// advert may still pick it as its home.
+func TestConfirmingWaitsForTheAdvertToReachOnlineDevices(t *testing.T) {
+	driver := replacementFixtureDriver()
+	de := newReplacementDriveEnv(t, driver, replacementFixtureEstavelles(), fakeTelemetry{})
+	confirming := advanceToConfirming(t, &de)
+	reportOldInstance(&de, 0)
+	de.cutover.reached, de.cutover.online = 1, 2
+
+	require.NoError(t, replaceConfirmStep(de.ctx, de.store, de.deps, *confirming))
+	require.Equal(t, ReplacementStateConfirming, get(t, de, confirming.ID).ReplacementState)
+
+	de.cutover.reached = 2
+	require.NoError(t, replaceConfirmStep(de.ctx, de.store, de.deps, *get(t, de, confirming.ID)))
+	require.Equal(t, ReplacementStateRetiring, get(t, de, confirming.ID).ReplacementState)
+}
+
+// A device that never moves must not hold a replacement open: at the
+// deadline the old instance is retired anyway, and who was left is kept.
+func TestConfirmingRetiresAtTheDeadlineAndKeepsTheStragglers(t *testing.T) {
+	driver := replacementFixtureDriver()
+	de := newReplacementDriveEnv(t, driver, replacementFixtureEstavelles(), fakeTelemetry{})
+	de.deps.ConfirmDeadline = time.Minute
+	confirming := advanceToConfirming(t, &de)
+	reportOldInstance(&de, 2)
+	de.cutover.reached, de.cutover.online = 3, 5
+
+	require.NoError(t, replaceConfirmStep(de.ctx, de.store, de.deps, *confirming))
+	require.Equal(t, ReplacementStateConfirming, get(t, de, confirming.ID).ReplacementState)
+
+	require.NoError(t, de.db.Model(&Allocation{}).Where("id = ?", confirming.ID).
+		Update("replacement_updated_at", time.Now().UTC().Add(-2*time.Minute)).Error)
+	reportOldInstance(&de, 2)
+	require.NoError(t, replaceConfirmStep(de.ctx, de.store, de.deps, *get(t, de, confirming.ID)))
+	retiring := get(t, de, confirming.ID)
+	require.Equal(t, ReplacementStateRetiring, retiring.ReplacementState)
+	require.Equal(t, 2, *retiring.ReplacementClientsRemaining)
+	require.Equal(t, 3, *retiring.ReplacementDevicesReached)
+	require.Equal(t, 5, *retiring.ReplacementDevicesOnline)
+}
+
+// Without a way to mark the old instance retiring its clients cannot be moved
+// first, so the replacement stops there, with the old instance untouched.
+func TestAdvertisingFailsClosedWithoutARetirer(t *testing.T) {
+	driver := replacementFixtureDriver()
+	de := newReplacementDriveEnv(t, driver, replacementFixtureEstavelles(), fakeTelemetry{})
+	de.deps.Retiring = nil
+	advertising := advanceToAdvertising(t, &de)
+
+	require.Error(t, replaceAdvertiseStep(de.ctx, de.store, de.deps, *advertising))
+	failed := get(t, de, advertising.ID)
+	require.Equal(t, ReplacementStateFailed, failed.ReplacementState)
+	require.Equal(t, ReplacementStateAdvertising, failed.ReplacementFailedStep)
+	require.Equal(t, "i-1", failed.InstanceID)
+	require.Empty(t, driver.drainedInstanceIDs)
+	require.Empty(t, de.deenr.deletedIDs)
+}
+
+// Retrying a failed retirement resumes it without creating anything again.
+func TestRetryReplacementAfterAFailedStopResumesWithoutRecreating(t *testing.T) {
 	driver := replacementFixtureDriver()
 	driver.drainErr = errors.New("stop instances: throttled")
 	de := newReplacementDriveEnv(t, driver, replacementFixtureEstavelles(), fakeTelemetry{})
-	ready := bringToReadyWithReplacementFixtures(t, de)
-
-	replacing, err := de.store.RequestReplace(de.ctx.alloc, ready.ID, ready.Revision, "v2")
-	require.NoError(t, err)
-	require.NoError(t, replaceProvisionStep(de.ctx, de.store, de.deps, *replacing))
-	de.deps.Telemetry = fakeTelemetry{record: &estavellereg.EstavelleTelemetryRecord{AccountID: "a", ID: "relay-2", ReportedAt: time.Now().UTC()}}
-	require.NoError(t, de.db.Model(&Allocation{}).Where("id = ?", ready.ID).
-		Update("replacement_updated_at", time.Now().UTC().Add(-roster.DefaultInterval-time.Second)).Error)
-	backdated, err := de.store.Get(de.ctx.alloc, ready.ID)
-	require.NoError(t, err)
-	require.NoError(t, replaceAdmitStep(de.ctx, de.store, de.deps, *backdated))
-	draining, err := de.store.Get(de.ctx.alloc, ready.ID)
-	require.NoError(t, err)
-	require.Equal(t, ReplacementStateDraining, draining.ReplacementState)
+	de.deps.ConfirmDeadline = time.Nanosecond
+	confirming := advanceToConfirming(t, &de)
+	require.NoError(t, replaceConfirmStep(de.ctx, de.store, de.deps, *confirming))
+	retiring := get(t, de, confirming.ID)
+	require.Equal(t, ReplacementStateRetiring, retiring.ReplacementState)
 	require.Equal(t, 2, driver.createCalls, "exactly the original create plus the one replacement create so far")
 
-	err = replaceDrainStep(de.ctx, de.store, de.deps, *draining)
-	require.Error(t, err)
-	failed, err2 := de.store.Get(de.ctx.alloc, ready.ID)
-	require.NoError(t, err2)
+	require.Error(t, replaceRetireStep(de.ctx, de.store, de.deps, *retiring))
+	failed := get(t, de, confirming.ID)
 	require.Equal(t, ReplacementStateFailed, failed.ReplacementState)
-	require.Equal(t, ReplacementStateDraining, failed.ReplacementFailedStep)
+	require.Equal(t, ReplacementStateRetiring, failed.ReplacementFailedStep)
 	require.Equal(t, StateReady, failed.State)
 
-	retried, err := de.store.RetryReplacement(de.ctx.alloc, ready.ID, failed.Revision)
+	retried, err := de.store.RetryReplacement(de.ctx.alloc, confirming.ID, failed.Revision)
 	require.NoError(t, err)
-	require.Equal(t, ReplacementStateDraining, retried.ReplacementState)
+	require.Equal(t, ReplacementStateRetiring, retried.ReplacementState)
 
 	driver.drainErr = nil
-	require.NoError(t, replaceDrainStep(de.ctx, de.store, de.deps, *retried))
-	require.Equal(t, 2, driver.createCalls, "retrying a failed drain must never call Create again")
-	destroying, err := de.store.Get(de.ctx.alloc, ready.ID)
-	require.NoError(t, err)
-	require.Equal(t, ReplacementStateDestroying, destroying.ReplacementState)
+	require.NoError(t, replaceRetireStep(de.ctx, de.store, de.deps, *retried))
+	require.Equal(t, 2, driver.createCalls, "retrying a failed retirement must never call Create again")
+	require.Equal(t, ReplacementStateDestroying, get(t, de, confirming.ID).ReplacementState)
+}
+
+// A replacement left at the step before ADR-0080 (draining) still finishes:
+// it retires the old instance the new way, then destroys it.
+func TestAReplacementLeftDrainingFinishesAsRetiring(t *testing.T) {
+	driver := replacementFixtureDriver()
+	de := newReplacementDriveEnv(t, driver, replacementFixtureEstavelles(), fakeTelemetry{})
+	advertising := advanceToAdvertising(t, &de)
+	require.NoError(t, de.db.Model(&Allocation{}).Where("id = ?", advertising.ID).
+		Update("replacement_state", ReplacementStateDraining).Error)
+
+	require.NoError(t, driveReplacement(de.ctx, de.store, de.deps, *get(t, de, advertising.ID)))
+	require.Equal(t, []string{"deenroll relay-1", "retarget relay-2", "drain i-1"}, *de.ops)
+	require.Equal(t, ReplacementStateDestroying, get(t, de, advertising.ID).ReplacementState)
 }
 
 func TestDriveReplacementFailsClosedOnAnUnrecognizedReplacementState(t *testing.T) {
