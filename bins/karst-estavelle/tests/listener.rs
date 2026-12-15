@@ -537,6 +537,69 @@ async fn a_shutdown_reaches_a_client_that_never_stops_sending() {
     assert!(told, "the busy client was closed without being told why");
 }
 
+/// #707: a client still sending when the relay closes, and slow to read,
+/// must still find the notice. Closing a socket with unread data in it makes
+/// the kernel reset the connection, and a reset discards what the client had
+/// not read yet, the notice included; so the relay reads on, discarding, until
+/// the client closes or `CLOSE_LINGER_MAX` passes, before letting the socket
+/// go.
+#[tokio::test]
+async fn a_client_that_reads_late_still_finds_the_notice() {
+    let alice = identity(0x23);
+    let h = start("shutdown-late-reader", &[(&alice, "acme")]).await;
+    let (mut a, _) = connect(&h).await;
+    handshake(&h, &mut a, &alice).await;
+
+    let payload = [7u8; 64];
+    let packet = Frame::SendPacket {
+        dst_id: [9; ID_LEN],
+        payload: &payload,
+    }
+    .to_vec();
+    let (mut read, mut write) = tokio::io::split(a.tls);
+    let writer = tokio::spawn(async move {
+        loop {
+            if write.write_all(&packet).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    });
+    let mut buf = a.buf;
+    let mut chunk = [0u8; 4096];
+    for _ in 0..5 {
+        let n = read.read(&mut chunk).await.expect("read");
+        assert_ne!(n, 0);
+        buf.extend_from_slice(&chunk[..n]);
+    }
+
+    // Stop reading, stop the relay, and keep sending past the moment it closes.
+    h.shut_down().await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    let mut told = false;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            while let Some((frame, used)) = decode(&buf).expect("decodable") {
+                if matches!(frame, Frame::Restarting { .. }) {
+                    told = true;
+                }
+                buf.drain(..used);
+            }
+            if told {
+                return;
+            }
+            match read.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+    })
+    .await;
+    writer.abort();
+    assert!(told, "the notice was lost to the close");
+}
+
 #[tokio::test]
 async fn a_ping_is_answered() {
     let alice = identity(0x21);
