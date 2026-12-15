@@ -76,8 +76,12 @@ type admissionStore interface {
 // authorization the same way estavelletelemetry's own route already does
 // — ADR-0021. Call this beside estavelletelemetry.RegisterEndpoints, on
 // the same router, passing roster.NodeSource{Nodes: nodes} as source.
-func RegisterEndpoints(router *mux.Router, source roster.Source, services admissionStore, estavelles relays) {
-	h := &handler{source: source, services: services, relays: estavelles}
+//
+// probes, when not nil, adds control's external probe identity to the
+// roster of an Estavelle whose replacement admission is being probed
+// (ADR-0080, #686); see estavelleprobe.
+func RegisterEndpoints(router *mux.Router, source roster.Source, services admissionStore, estavelles relays, probes ProbeRoster) {
+	h := &handler{source: source, services: services, relays: estavelles, probes: probes}
 	router.HandleFunc("/karst/v1/estavelles/{estavelleId}/roster", h.pull).Methods(http.MethodPost)
 }
 
@@ -85,6 +89,15 @@ type handler struct {
 	source   roster.Source
 	services admissionStore
 	relays   relays
+	probes   ProbeRoster
+}
+
+// ProbeRoster is what an external probe adds to one Estavelle's roster:
+// nothing, except while that Estavelle is being probed. Its entries bypass
+// account access scoping, which is about devices; the probe is not one, and
+// sits in an aquifer of its own that reaches none.
+type ProbeRoster interface {
+	RosterEntries(estavelleID string) ([]roster.Entry, error)
 }
 
 // request is the body's shape — estavelle_id and timestamp together are
@@ -165,6 +178,14 @@ func (h *handler) pull(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
 		return
+	}
+	if h.probes != nil {
+		probe, err := h.probes.RosterEntries(verified.ID)
+		if err != nil {
+			util.WriteError(r.Context(), err, w)
+			return
+		}
+		entries = append(entries, probe...)
 	}
 	if err := h.services.RefreshAdmissionLease(verified.ID); err != nil {
 		util.WriteError(r.Context(), err, w)

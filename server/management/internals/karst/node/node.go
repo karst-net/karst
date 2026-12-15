@@ -112,6 +112,12 @@ type Identity struct {
 	// Its route offers carry KarstRouteOffer.retiring to nodes that
 	// understand it, which rank it below every other candidate.
 	Retiring bool `gorm:"not null;default:false"`
+	// NetmapGeneration is the newest account netmap generation this device
+	// has been sent a netmap at, and NetmapDeliveredAt when (#683, ADR-0080).
+	// Recorded for an orchestrator to confirm a cutover reached devices; it
+	// says nothing about what the device chose from that netmap.
+	NetmapGeneration  uint64 `gorm:"not null;default:0"`
+	NetmapDeliveredAt *time.Time
 
 	// Candidates is this node's own self-reported AVEN candidate list
 	// (`karst_control.proto`'s `KarstNetmapRequest.candidates`), order
@@ -217,7 +223,7 @@ func NewStore(db *gorm.DB) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("node: nil database")
 	}
-	if err := db.AutoMigrate(&Identity{}, &SessionObservation{}, &EnrollmentOwner{}, &InvitationAssignee{}, &DeviceSession{}); err != nil {
+	if err := db.AutoMigrate(&Identity{}, &SessionObservation{}, &EnrollmentOwner{}, &InvitationAssignee{}, &DeviceSession{}, &NetmapGeneration{}); err != nil {
 		return nil, fmt.Errorf("node: migrate: %w", err)
 	}
 	return &Store{db: db}, nil

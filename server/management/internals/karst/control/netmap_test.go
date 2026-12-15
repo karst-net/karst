@@ -9,11 +9,14 @@ import (
 	"crypto/mlkem"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	pb "google.golang.org/protobuf/proto"
@@ -29,6 +32,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/policy"
 	"github.com/netbirdio/netbird/management/internals/karst/psk"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
+	"github.com/netbirdio/netbird/management/server/telemetry"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
 
@@ -84,7 +88,9 @@ type netFixture struct {
 	self    *identity.Key
 	selfH   string
 	peerH   []string
+	peerK   []*identity.Key
 	peers   *fakePeers
+	nodes   *node.Store
 }
 
 func newNetmapFixture(t *testing.T, peerCount int) *netFixture {
@@ -130,6 +136,7 @@ func newNetmapFixture(t *testing.T, peerCount int) *netFixture {
 	fp.list = append(fp.list, selfPeer)
 
 	var peerH []string
+	var peerK []*identity.Key
 	for i := 0; i < peerCount; i++ {
 		k, err := identity.Generate()
 		if err != nil {
@@ -147,6 +154,7 @@ func newNetmapFixture(t *testing.T, peerCount int) *netFixture {
 		fp.accountOf[h] = "acct"
 		fp.list = append(fp.list, p)
 		peerH = append(peerH, h)
+		peerK = append(peerK, k)
 	}
 
 	master, err := psk.GenerateSoftwareMaster()
@@ -166,7 +174,9 @@ func newNetmapFixture(t *testing.T, peerCount int) *netFixture {
 		self:    self,
 		selfH:   selfH,
 		peerH:   peerH,
+		peerK:   peerK,
 		peers:   fp,
+		nodes:   nodes,
 	}
 }
 
@@ -924,6 +934,7 @@ func TestReportedHomeRelayIsRecorded(t *testing.T) {
 func TestHomeRelayReachesPeers(t *testing.T) {
 	f := newNetmapFixture(t, 2)
 	relay := bytes.Repeat([]byte{0xA3}, 32)
+	f.registerEstavelles(relay)
 	if err := f.handler.Nodes.SetHomeEstavelle(f.peerH[0], relay); err != nil {
 		t.Fatalf("set: %v", err)
 	}
@@ -947,6 +958,82 @@ func TestHomeRelayReachesPeers(t *testing.T) {
 	}
 }
 
+// A home that is no longer registered is no home (#691). A node that was
+// offline while its home Estavelle was replaced reports the old ID when it
+// wakes; its peers must get an empty home for it, and fall back to direct
+// paths, rather than dial a relay that no longer exists. The report is
+// counted, so an operator can see devices returning after a replacement.
+func TestAStaleHomeEstavelleIsNotRedistributed(t *testing.T) {
+	f := newNetmapFixture(t, 2)
+	live := bytes.Repeat([]byte{0xB1}, 32)
+	retired := bytes.Repeat([]byte{0xB2}, 32)
+	f.registerEstavelles(live)
+
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	defer func() { _ = provider.Shutdown(context.Background()) }()
+	metrics, err := telemetry.NewKarstMetrics(context.Background(), provider.Meter("test"))
+	if err != nil {
+		t.Fatalf("metrics: %v", err)
+	}
+	f.handler.Metrics = metrics
+	stale := func() int64 {
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(context.Background(), &rm); err != nil {
+			t.Fatalf("collect: %v", err)
+		}
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if m.Name == "management.karst.netmap.stale_home_estavelle" {
+					var total int64
+					for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+						total += dp.Value
+					}
+					return total
+				}
+			}
+		}
+		return 0
+	}
+
+	homeOf := func(resp *proto.KarstNetmapResponse, handle string) []byte {
+		t.Helper()
+		for _, p := range resp.GetPeers() {
+			if string(p.GetNodeId()) == handle {
+				return p.GetHomeEstavelle()
+			}
+		}
+		t.Fatalf("peer %s missing from the netmap", handle)
+		return nil
+	}
+	setHome := func(id []byte) {
+		t.Helper()
+		if err := f.handler.Nodes.SetHomeEstavelle(f.peerH[0], id); err != nil {
+			t.Fatalf("set home: %v", err)
+		}
+	}
+
+	// A peer's recorded home reaches this node only while it is registered.
+	setHome(live)
+	if got := homeOf(requestNetmapWithHome(t, f, live), f.peerH[0]); !bytes.Equal(got, live) {
+		t.Fatalf("a registered home reached its peer as %x, want %x", got, live)
+	}
+	if got := stale(); got != 0 {
+		t.Fatalf("a registered home was counted as stale %d time(s)", got)
+	}
+	setHome(retired)
+	if got := homeOf(requestNetmapWithHome(t, f, live), f.peerH[0]); len(got) != 0 {
+		t.Fatalf("a deenrolled home reached its peer as %x, want none", got)
+	}
+
+	// This node reporting the deenrolled Estavelle as its own home, as a node
+	// waking after a replacement does, is counted.
+	requestNetmapWithHome(t, f, retired)
+	if got := stale(); got != 1 {
+		t.Fatalf("stale home reports counted: %d, want 1", got)
+	}
+}
+
 // A move must be delivered. The digest and the version both cover the field,
 // so a peer that changes relay comes back in the delta — without that, the
 // server answers "unchanged" forever and every other node keeps dialing a
@@ -957,6 +1044,7 @@ func TestHomeRelayMoveIsDelivered(t *testing.T) {
 	holds := digestsOf(full)
 
 	target := string(full.GetPeers()[1].GetNodeId())
+	f.registerEstavelles(bytes.Repeat([]byte{0x77}, 32))
 	if err := f.handler.Nodes.SetHomeEstavelle(target, bytes.Repeat([]byte{0x77}, 32)); err != nil {
 		t.Fatalf("set: %v", err)
 	}
@@ -1768,4 +1856,35 @@ func TestCompliancePolicyRevisionHookOverridesTheDefault(t *testing.T) {
 			t.Fatal("expected an error")
 		}
 	})
+}
+
+// registerEstavelles puts Estavelles with these IDs in the account's
+// registry, the static list a deployment without an Estavelle store uses.
+func (f *netFixture) registerEstavelles(ids ...[]byte) {
+	for i, id := range ids {
+		f.handler.Estavelles = append(f.handler.Estavelles, &proto.KarstEstavelle{
+			Address:       fmt.Sprintf("127.0.0.%d:443", i+1),
+			TlsServerName: fmt.Sprintf("relay-%d.example.com", i+1),
+			EstavelleId:   id,
+			IdentityKey:   bytes.Repeat([]byte{byte(0x40 + i)}, estavellereg.IdentityKeySize),
+			Region:        "us",
+		})
+	}
+}
+
+func requestNetmapWithHome(t *testing.T, f *netFixture, home []byte) *proto.KarstNetmapResponse {
+	t.Helper()
+	payload, err := pb.Marshal(&proto.KarstNetmapRequest{HomeEstavelle: home})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	raw, err := f.handler.Handle(context.Background(), nil, f.self.Public(), payload)
+	if err != nil {
+		t.Fatalf("netmap: %v", err)
+	}
+	resp := &proto.KarstNetmapResponse{}
+	if err := pb.Unmarshal(raw, resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	return resp
 }

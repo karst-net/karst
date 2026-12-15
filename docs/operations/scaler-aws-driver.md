@@ -114,6 +114,17 @@ verified against a real EC2 instance in this environment** — confirm
 this before relying on it in production, the same caveat the Kubernetes
 driver's own deployment doc gives for a real cluster.
 
+A replacement instance is admitted only after control connects to it as a
+client would (ADR-0080, #686): TLS 1.3 to its advertised address with the
+certificate validated against the system roots, the signed Ponor handshake
+checked against its registered identity key, and a ping. For that, control's
+probe identity is added to the new instance's roster while its admission is
+being checked, in an aquifer of its own that reaches no device, and removed
+afterwards. If instances present a certificate from a private CA, give
+control that CA as `KARST_RELAY_ALLOCATE_PROBE_CA_PEM` (PEM text), as clients
+are given it through `estavelle_ca_file`; without it the probe fails, and so
+would those clients.
+
 ## Configuring `karst-scaler drive` to use this driver
 
 ```toml
