@@ -1922,6 +1922,13 @@ fn spawn_relay(net: &mut Aquifer, tag: &str, port: u16, reflect: bool) -> String
     } else {
         String::new()
     };
+    // Every relay serves metrics on loopback in its namespace, at
+    // [`relay_metrics_port`], so a row can read how many nodes it holds:
+    // what a replacement's confirm step waits on (#684).
+    let metrics = format!(
+        "\n[metrics]\nlisten = \"127.0.0.1:{}\"\n",
+        relay_metrics_port(port)
+    );
     std::fs::write(
         &relay_conf,
         format!(
@@ -1930,7 +1937,7 @@ fn spawn_relay(net: &mut Aquifer, tag: &str, port: u16, reflect: bool) -> String
              roster = \"{}\"\n\
              tls_cert = \"{}\"\n\
              tls_key = \"{}\"\n\
-             {reflect}",
+             {reflect}{metrics}",
             relay_key.display(),
             roster_path.display(),
             cert_path.display(),
@@ -3624,6 +3631,324 @@ fn two_nodes_on_two_relays_reach_each_other() {
         "node A moved relay too, so this row did not test two nodes on two \
          estavelles:\n{}",
         net.log("a.log")
+    );
+}
+
+/// The loopback port a relay listening on `port` serves metrics on.
+fn relay_metrics_port(port: u16) -> u16 {
+    port + 2000
+}
+
+/// How many nodes the relay listening on `port` holds, from its own metrics.
+fn relay_clients(port: u16) -> Option<u64> {
+    let out = Command::new("ip")
+        .args([
+            "netns",
+            "exec",
+            NS_PUB,
+            "curl",
+            "-s",
+            "--max-time",
+            "5",
+            &format!("http://127.0.0.1:{}/metrics", relay_metrics_port(port)),
+        ])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("karst_relay_clients "))
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// `POST /relays` — register a relay, or mark one retiring, in the fixture's
+/// registry, which pushes the change to every node.
+fn fixture_post_relay(address: &str, identity_key_hex: &str, retiring: bool) -> bool {
+    let payload = format!(
+        "{{\"address\":\"{address}\",\"identity_key_hex\":\"{identity_key_hex}\",\"retiring\":{retiring}}}"
+    );
+    Command::new("ip")
+        .args([
+            "netns",
+            "exec",
+            NS_PUB,
+            "curl",
+            "-s",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "-X",
+            "POST",
+            "-H",
+            "content-type: application/json",
+            "-d",
+            &payload,
+            &format!("http://{IP_PUB}:{CONTROL_PORT}/relays"),
+        ])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "200")
+}
+
+/// `DELETE /relays?address=<addr>` — deenroll a relay, pushed the same way.
+fn fixture_delete_relay(address: &str) -> bool {
+    Command::new("ip")
+        .args([
+            "netns",
+            "exec",
+            NS_PUB,
+            "curl",
+            "-s",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "-X",
+            "DELETE",
+            &format!("http://{IP_PUB}:{CONTROL_PORT}/relays?address={address}"),
+        ])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "200")
+}
+
+/// The interval between the datagrams of [`a_relayed_session_survives_its_relay_being_replaced`]'s
+/// stream, in milliseconds.
+const STREAM_INTERVAL_MS: u64 = 20;
+
+/// The longest delivery gap that row accepts. Before ADR-0080 a replacement
+/// cost clients homed on the old relay a two-second reconnect delay at the
+/// very least, and a minute or more of retries in practice; a move made
+/// before the old relay goes costs nothing but a datagram or two in flight.
+const MAX_DELIVERY_GAP_MS: u64 = 1_000;
+
+/// #684's acceptance case (ADR-0080): a relayed session between two nodes
+/// homed on a relay survives that relay being replaced, with no delivery gap.
+///
+/// The replacement is acted out the way control's state machine drives it,
+/// through the fixture's `/relays`, each step pushed to the nodes:
+///
+/// 1. **Stand up** a second relay and register it.
+/// 2. **Advertise:** mark the first one retiring. Both nodes move their
+///    homes to the second, make-before-break (#682).
+/// 3. **Confirm:** wait until the first relay holds no node. A node keeps
+///    its old home as an on-demand connection until nothing has arrived
+///    there for `ON_DEMAND_IDLE_MS`, so this takes a couple of minutes.
+/// 4. **Retire:** deenroll the first relay, then stop it with `SIGTERM`.
+///
+/// Throughout, node A sends node B a numbered UDP datagram every
+/// [`STREAM_INTERVAL_MS`] and B echoes each one, so every datagram the
+/// replacement costs is counted, not just whether a connection survives.
+/// [`Shape::UdpBlocked`] keeps the pair relayed: on a shape where a direct
+/// path could form, the relay would stop carrying the session and the row
+/// would test nothing.
+#[test]
+#[ignore = "needs root, network namespaces and a Go toolchain"]
+#[allow(clippy::too_many_lines)]
+fn a_relayed_session_survives_its_relay_being_replaced() {
+    if !have_prerequisites() {
+        return;
+    }
+    let mut net = Aquifer {
+        dir: std::env::temp_dir().join(format!("karst-aquifer-{}", std::process::id())),
+        services: Vec::new(),
+        nodes: Vec::new(),
+    };
+    let _ = std::fs::remove_dir_all(&net.dir);
+    std::fs::create_dir_all(&net.dir).expect("temp dir");
+
+    let ips = build_topology(&mut net, Shape::UdpBlocked);
+    let (ca, relay_pk) = start_relay(&mut net);
+    let old = format!("{IP_PUB}:{RELAY_PORT}");
+    let new = format!("{IP_PUB}:{RELAY_PORT_2}");
+    let pins = start_server_with_options(
+        &mut net,
+        &[(old.clone(), relay_pk)],
+        "",
+        0,
+        &["--control".to_owned(), format!("{IP_PUB}:{CONTROL_PORT}")],
+    );
+    write_node_configs(&net, &pins, &ca, ips);
+
+    // The usual bring-up: A, then B, then A again so its first netmap names B.
+    start_node(&mut net, "a", NS_A);
+    wait_for(&net, "node A to come up", Duration::from_secs(30), || {
+        net.log("a.log").contains("up, mtu")
+    });
+    start_node(&mut net, "b", NS_B);
+    wait_for(
+        &net,
+        "node B to see its peer",
+        Duration::from_secs(30),
+        || field(&status(&net, "b", NS_B), "name").is_some(),
+    );
+    net.stop_node("a", NS_A);
+    start_node(&mut net, "a", NS_A);
+    wait_for(
+        &net,
+        "both sessions to establish on the relay",
+        Duration::from_secs(60),
+        || {
+            let (a, b) = transports(&net);
+            a.as_deref() == Some("relay") && b.as_deref() == Some("relay")
+        },
+    );
+    wait_for(
+        &net,
+        "the relay to hold both nodes",
+        Duration::from_secs(30),
+        || relay_clients(RELAY_PORT) == Some(2),
+    );
+
+    // B's overlay address, as A's status names it.
+    let ranges = field(&status(&net, "a", NS_A), "allowed_ips").expect("the peer's ranges");
+    let peer_ip = ranges
+        .trim_matches(|c: char| !c.is_ascii_digit())
+        .split('/')
+        .next()
+        .expect("an address")
+        .to_owned();
+
+    // B echoes; A streams, and reports what came back once told to stop.
+    let echo = format!(
+        "import socket\n\
+         s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(('{peer_ip}',22))\n\
+         while True:\n    d,a=s.recvfrom(64); s.sendto(d,a)\n"
+    );
+    net.spawn_service(NS_B, "python3", &["-c", &echo], "echo.log");
+    let stop_stream = net.dir.join("stop-stream");
+    let stream = format!(
+        "import os,socket,sys,time\n\
+         peer,stop,interval=sys.argv[1],sys.argv[2],{STREAM_INTERVAL_MS}/1000\n\
+         s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.setblocking(False)\n\
+         got=set(); sent=0; start=time.time(); due=start\n\
+         def drain():\n\
+         \x20   try:\n\
+         \x20       while True:\n\
+         \x20           d,_=s.recvfrom(64); got.add(int.from_bytes(d[:4],'big'))\n\
+         \x20   except BlockingIOError: pass\n\
+         while not os.path.exists(stop) and time.time()-start<900:\n\
+         \x20   if time.time()>=due:\n\
+         \x20       s.sendto(sent.to_bytes(4,'big'),(peer,22)); sent+=1; due+=interval\n\
+         \x20   drain(); time.sleep(0.002)\n\
+         end=time.time()+2\n\
+         while time.time()<end: drain(); time.sleep(0.01)\n\
+         first=min(got) if got else sent\n\
+         longest=run=0; at=0\n\
+         for i in range(first,sent):\n\
+         \x20   if i in got: run=0\n\
+         \x20   else:\n\
+         \x20       run+=1\n\
+         \x20       if run>longest: longest=run; at=i-run+1\n\
+         tail=sum(1 for i in range(max(first,sent-250),sent) if i in got)\n\
+         print(f'sent={{sent}} received={{len(got)}} first={{first}} longest_gap={{longest}} gap_at_s={{at*interval:.2f}} tail_received={{tail}}')\n"
+    );
+    let streamer = Command::new("ip")
+        .args([
+            "netns",
+            "exec",
+            NS_A,
+            "python3",
+            "-c",
+            &stream,
+            &peer_ip,
+            &stop_stream.to_string_lossy(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the stream");
+    let streaming = Instant::now();
+    std::thread::sleep(Duration::from_secs(5));
+
+    // 1. Stand up the replacement.
+    let relay_pk_2 = spawn_relay(&mut net, "2", RELAY_PORT_2, false);
+    wait_for(
+        &net,
+        "the new relay to serve metrics",
+        Duration::from_secs(30),
+        || relay_clients(RELAY_PORT_2).is_some(),
+    );
+    assert!(
+        fixture_post_relay(&new, &relay_pk_2, false),
+        "registering the new relay"
+    );
+    std::thread::sleep(PUSH_BOUND);
+
+    // 2. Advertise: both nodes move their homes to it.
+    assert!(
+        fixture_post_relay(&old, "", true),
+        "marking the old relay retiring"
+    );
+    let moved = format!("moving home relay from {old} to {new}");
+    wait_for(
+        &net,
+        "both nodes to move their homes to the new relay",
+        Duration::from_secs(60),
+        || net.log("a.log").contains(&moved) && net.log("b.log").contains(&moved),
+    );
+
+    // 3. Confirm: the old relay holds nobody.
+    wait_for(
+        &net,
+        "the old relay to hold no node",
+        Duration::from_secs(240),
+        || relay_clients(RELAY_PORT) == Some(0),
+    );
+
+    // 4. Retire: deenroll it, then stop it as a driver would.
+    assert!(fixture_delete_relay(&old), "deenrolling the old relay");
+    std::thread::sleep(PUSH_BOUND);
+    let relay_conf = net.dir.join("relay.toml");
+    assert!(
+        sh(&["pkill", "-TERM", "-f", &relay_conf.to_string_lossy()]),
+        "stopping the old relay"
+    );
+    // Long enough after the stop for anything still depending on the old
+    // relay to show up as a gap.
+    std::thread::sleep(Duration::from_secs(15));
+
+    std::fs::write(&stop_stream, b"").expect("stop the stream");
+    let out = streamer.wait_with_output().expect("the stream's report");
+    let report = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let value = |key: &str| -> u64 {
+        report
+            .split_whitespace()
+            .find_map(|kv| kv.strip_prefix(&format!("{key}=")))
+            .and_then(|v| v.split('.').next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| {
+                panic!(
+                    "no {key} in the stream's report {report:?}\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            })
+    };
+    eprintln!(
+        "replacement stream over {:?}: {report}",
+        streaming.elapsed()
+    );
+
+    let gap_ms = value("longest_gap") * STREAM_INTERVAL_MS;
+    assert!(
+        value("received") > 0 && value("tail_received") > 200,
+        "the session did not carry on after the old relay stopped: {report}\n\
+         ── a.log ──\n{}\n── b.log ──\n{}",
+        net.log("a.log"),
+        net.log("b.log"),
+    );
+    assert!(
+        gap_ms <= MAX_DELIVERY_GAP_MS,
+        "the replacement cost the session {gap_ms} ms of delivery: {report}\n\
+         ── a.log ──\n{}\n── b.log ──\n{}\n── relay.log ──\n{}\n── relay2.log ──\n{}",
+        net.log("a.log"),
+        net.log("b.log"),
+        net.log("relay.log"),
+        net.log("relay2.log"),
+    );
+    let (a, b) = transports(&net);
+    assert_eq!(
+        (a.as_deref(), b.as_deref()),
+        (Some("relay"), Some("relay")),
+        "the pair left the relay, so this row did not test a relayed session"
     );
 }
 

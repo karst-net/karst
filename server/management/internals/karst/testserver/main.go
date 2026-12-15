@@ -249,6 +249,11 @@ func controlAddr() string {
 //	                                      400 on a malformed or unresolvable
 //	                                      request
 //	DELETE /routes?id=<route_id>     -> 200 deleted / 404 no such route
+//	POST   /relays                   -> {address, identity_key_hex,
+//	                                      retiring} as JSON; registers a
+//	                                      relay, or updates the one at
+//	                                      address, and pushes the change
+//	DELETE /relays?address=<addr>    -> 200 removed / 404 no such relay
 func serveControl(addr string, r *router) {
 	mux := http.NewServeMux()
 	if r.compliance != nil {
@@ -294,6 +299,7 @@ func serveControl(addr string, r *router) {
 		}
 		fmt.Fprintln(w, "removed")
 	})
+	mux.HandleFunc("/relays", r.relays.serve)
 	mux.HandleFunc("/routes", func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method {
 		case http.MethodPost:
