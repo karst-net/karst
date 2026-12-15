@@ -729,6 +729,9 @@ fn run_engine(
     // silently stuck for 18 hours, leaving the netmap frozen and a tunnel
     // stop waiting on it forever.
     let netmap_progress = std::sync::atomic::AtomicU64::new(0);
+    // A netmap fetch asked for from outside the refresh loop: by the wake
+    // detector below, and by a relay worker that has run out of relays (#690).
+    let refresh_request = RefreshRequest::default();
     let exit_node = config
         .exit_node_state_file
         .as_ref()
@@ -974,6 +977,7 @@ fn run_engine(
             relayed,
             started,
             relay_health: &relay_health,
+            refresh: &refresh_request,
         });
 
     std::thread::scope(|scope| {
@@ -1543,6 +1547,7 @@ fn run_engine(
             let control_synchronized_refresh = &control_synchronized;
             let last_synchronized_refresh = &last_synchronized;
             let netmap_progress_refresh = &netmap_progress;
+            let refresh_request_refresh = &refresh_request;
             let allowed_regions_refresh = &allowed_regions;
             let anchor_rtt_refresh = &anchor_rtt_pending;
             let ephemeral_anchors_refresh = &ephemeral_anchors;
@@ -1572,6 +1577,7 @@ fn run_engine(
                     control_synchronized_refresh,
                     last_synchronized_refresh,
                     netmap_progress_refresh,
+                    refresh_request_refresh,
                     allowed_regions_refresh,
                     anchor_rtt_refresh,
                     ephemeral_anchors_refresh,
@@ -1652,6 +1658,11 @@ fn run_engine(
                     gap.as_secs()
                 );
                 next_scan = Instant::now();
+                // The netmap may be as stale as the paths: relays and exits
+                // replaced while this machine slept are only learned from a
+                // fetch, and the refresh timer runs on a clock that stood
+                // still through the sleep (#690).
+                refresh_request.woke();
                 // The relay is a path too, and the connection carrying it went
                 // with the rest. Re-measuring promptly is what keeps a node
                 // that woke on a worse network from staying on a relay it can
@@ -2406,6 +2417,8 @@ struct RelayCommon<'a> {
     started: Instant,
     /// See [`Reachability`]. Keyed by `crate::netmap::Estavelle::address`.
     relay_health: &'a Mutex<HashMap<String, Reachability>>,
+    /// Where a worker with no relay left to try asks for a netmap (#690).
+    refresh: &'a RefreshRequest,
 }
 
 /// Which of §9.1's connections this worker is carrying.
@@ -2547,10 +2560,29 @@ fn next_relay(
 /// for the life of the process, and the relays it *was* admitted to would never
 /// be dialed — nothing measures a relay it has no connection to.
 fn abandon_relay(context: &mut RelayContext<'_>) {
-    let Some(next) = next_relay(
+    let next = next_relay(
         context.relay.estavelle_id,
         &context.common.engine.estavelles(),
-    ) else {
+    );
+    // Nowhere left that might answer: the registry this node holds may
+    // describe relays replaced while it was away, and only a netmap fetch
+    // says where they went. Once a relay it names is reachable, home_target
+    // moves this connection there (#690).
+    let exhausted = {
+        let health = context
+            .common
+            .relay_health
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        relays_exhausted(next.as_ref(), &health)
+    };
+    if exhausted {
+        context
+            .common
+            .refresh
+            .relays_exhausted(now_ms(context.common.started));
+    }
+    let Some(next) = next else {
         return;
     };
     tracing::warn!(
@@ -6095,6 +6127,91 @@ mod netmap_watchdog_tests {
     }
 }
 
+/// A netmap fetch asked for from outside the refresh loop (#690).
+///
+/// Its loop otherwise fetches on a timer and on a push. Neither helps a node
+/// that has just woken, whose timer runs on a clock that stood still while it
+/// slept and whose push channel went with its session, nor one whose relays
+/// have all stopped answering: both need the netmap that says what replaced
+/// what, and both need it now.
+#[derive(Debug, Default)]
+struct RefreshRequest {
+    woke: AtomicBool,
+    relays_exhausted: AtomicBool,
+    /// Engine milliseconds of the last relays-exhausted request accepted;
+    /// 0 for never.
+    last_exhausted_ms: AtomicU64,
+}
+
+/// What was asked for since the refresh loop last looked.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct RequestedRefresh {
+    woke: bool,
+    relays_exhausted: bool,
+}
+
+/// How often a node whose relays all fail may ask for a netmap. A relay
+/// worker reaches its last relay once per backoff round; a fetch a round
+/// would put every node of a fleet whose relays are all down on the control
+/// server every few seconds.
+const RELAYS_EXHAUSTED_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+
+impl RefreshRequest {
+    /// This machine did not run for a while.
+    fn woke(&self) {
+        self.woke.store(true, Ordering::Relaxed);
+    }
+
+    /// No relay this node knows of answers. Ignored within
+    /// [`RELAYS_EXHAUSTED_REFRESH_INTERVAL`] of the last one accepted;
+    /// returns whether this one was.
+    fn relays_exhausted(&self, now_ms: u64) -> bool {
+        let last = self.last_exhausted_ms.load(Ordering::Relaxed);
+        let interval =
+            u64::try_from(RELAYS_EXHAUSTED_REFRESH_INTERVAL.as_millis()).unwrap_or(u64::MAX);
+        if last != 0 && now_ms.saturating_sub(last) < interval {
+            return false;
+        }
+        if self
+            .last_exhausted_ms
+            .compare_exchange(last, now_ms.max(1), Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return false; // another worker's request was accepted first
+        }
+        self.relays_exhausted.store(true, Ordering::Relaxed);
+        true
+    }
+
+    /// Everything asked for since the last call, clearing it.
+    fn take(&self) -> RequestedRefresh {
+        RequestedRefresh {
+            woke: self.woke.swap(false, Ordering::Relaxed),
+            relays_exhausted: self.relays_exhausted.swap(false, Ordering::Relaxed),
+        }
+    }
+}
+
+/// Make a requested fetch due now. Returns whether the held control session
+/// should be dropped first: after a sleep it is almost certainly dead, and a
+/// sync on it would wait out `SYNC_TIMEOUT` before reconnecting (#610).
+fn apply_refresh_request(requested: RequestedRefresh, next: &mut Instant) -> bool {
+    if requested.woke || requested.relays_exhausted {
+        *next = Instant::now();
+    }
+    requested.woke
+}
+
+/// Whether a home worker giving up on its relay has nowhere left to go: no
+/// other relay in the registry, or the next one is already known not to
+/// answer (#690).
+fn relays_exhausted(
+    next: Option<&crate::netmap::Estavelle>,
+    health: &HashMap<String, Reachability>,
+) -> bool {
+    next.is_none_or(|next| health.get(&next.address).is_some_and(|h| !h.reachable))
+}
+
 /// Keep the netmap current, applying changes to the running datapath.
 ///
 /// Its own thread, and the only async code in the daemon: `tonic` needs a
@@ -6132,6 +6249,7 @@ fn refresh_netmap(
     control_synchronized: &std::sync::atomic::AtomicBool,
     last_synchronized: &std::sync::atomic::AtomicU64,
     netmap_progress: &std::sync::atomic::AtomicU64,
+    refresh_request: &RefreshRequest,
     allowed_regions: &Mutex<crate::netmap::AllowedRegions>,
     anchor_rtt: &Mutex<Vec<pb::KarstAnchorRtt>>,
     ephemeral_anchors: &Mutex<crate::netmap::EphemeralAnchors>,
@@ -6202,6 +6320,16 @@ fn refresh_netmap(
         });
         // Never 0: 0 means "not started" to the main loop's stall watchdog.
         netmap_progress.store(now_ms(started).max(1), Ordering::Relaxed);
+        let requested = refresh_request.take();
+        if requested.woke {
+            tracing::info!("karstd: woke from sleep; fetching the netmap now");
+        }
+        if requested.relays_exhausted {
+            tracing::warn!("karstd: no relay in the netmap is reachable; fetching a new one");
+        }
+        if apply_refresh_request(requested, &mut next) {
+            client.drop_connection();
+        }
         if due {
             *last_push
                 .lock()
@@ -8632,6 +8760,100 @@ mod probe_tests {
     fn nothing_measured_yet_moves_nothing() {
         let registry = vec![relay(1), relay(2)];
         assert!(home_target(None, relay(1).estavelle_id, &registry).is_none());
+    }
+
+    // ── asking for a netmap from outside the refresh loop (#690) ─────────
+
+    /// A wake makes the next fetch due at once and drops the session the
+    /// sleep killed, and is acted on once.
+    #[test]
+    fn a_wake_makes_a_fetch_due_on_the_next_tick() {
+        let request = super::RefreshRequest::default();
+        request.woke();
+        let requested = request.take();
+        assert!(requested.woke);
+        let mut next = Instant::now() + Duration::from_secs(60);
+        assert!(
+            super::apply_refresh_request(requested, &mut next),
+            "the session a sleep killed is dropped, not waited on"
+        );
+        assert!(
+            next <= Instant::now(),
+            "the fetch is due now, not at the end of REFRESH"
+        );
+        assert_eq!(
+            request.take(),
+            super::RequestedRefresh::default(),
+            "taken once"
+        );
+    }
+
+    /// Relays all failing make a fetch due without dropping a session that may
+    /// be fine, and no more often than the interval allows.
+    #[test]
+    fn running_out_of_relays_asks_for_a_netmap_at_a_bounded_rate() {
+        let request = super::RefreshRequest::default();
+        let interval =
+            u64::try_from(super::RELAYS_EXHAUSTED_REFRESH_INTERVAL.as_millis()).expect("fits");
+        assert!(request.relays_exhausted(1_000));
+        assert!(
+            !request.relays_exhausted(1_000 + interval - 1),
+            "rate limited"
+        );
+        let requested = request.take();
+        assert!(requested.relays_exhausted && !requested.woke);
+        let mut next = Instant::now() + Duration::from_secs(60);
+        assert!(!super::apply_refresh_request(requested, &mut next));
+        assert!(next <= Instant::now());
+        assert!(
+            request.relays_exhausted(1_000 + interval),
+            "allowed again after the interval"
+        );
+    }
+
+    /// Nothing asked for leaves the timer alone.
+    #[test]
+    fn no_request_leaves_the_refresh_timer_alone() {
+        let later = Instant::now() + Duration::from_secs(60);
+        let mut next = later;
+        assert!(!super::apply_refresh_request(
+            super::RequestedRefresh::default(),
+            &mut next
+        ));
+        assert_eq!(next, later);
+    }
+
+    /// A home worker has run out of relays when there is no other one, or the
+    /// next one is already known not to answer — the case of a node whose
+    /// registry lists only relays replaced while it was offline.
+    #[test]
+    fn relays_are_exhausted_only_when_nothing_else_might_answer() {
+        let mut health = HashMap::new();
+        assert!(super::relays_exhausted(None, &health), "the only relay");
+        let next = relay(2);
+        assert!(
+            !super::relays_exhausted(Some(&next), &health),
+            "never tried"
+        );
+        health.insert(
+            next.address.clone(),
+            super::Reachability {
+                reachable: false,
+                since: Instant::now(),
+            },
+        );
+        assert!(
+            super::relays_exhausted(Some(&next), &health),
+            "already failed"
+        );
+        health.insert(
+            next.address.clone(),
+            super::Reachability {
+                reachable: true,
+                since: Instant::now(),
+            },
+        );
+        assert!(!super::relays_exhausted(Some(&next), &health), "answers");
     }
 
     // ── a relay that will not have this node ────────────────────────────

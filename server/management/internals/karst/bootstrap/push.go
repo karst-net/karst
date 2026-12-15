@@ -25,9 +25,13 @@ const gatewayCloseMargin = time.Second
 // newNetmapPusher builds the account-wide push of GitHub issue #681, reading
 // an account's peers from the store so that, under HA, SendNotification's
 // own publish reaches nodes held by other replicas.
-func newNetmapPusher(sql *store.SqlStore, updates network_map.PeersUpdateManager) *control.AccountNotifier {
+//
+// Each push advances the account's netmap generation (#683), so that an
+// orchestrator can confirm the change it pushed has reached devices.
+func newNetmapPusher(sql *store.SqlStore, updates network_map.PeersUpdateManager, nodes *node.Store) *control.AccountNotifier {
 	return &control.AccountNotifier{
-		Updates: updates,
+		Updates:    updates,
+		Generation: nodes.BumpNetmapGeneration,
 		Peers: func(ctx context.Context, accountID string) ([]string, error) {
 			peers, err := sql.GetAccountPeers(ctx, store.LockingStrengthNone, accountID, "", "")
 			if err != nil {

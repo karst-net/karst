@@ -39,6 +39,11 @@ type KarstMetrics struct {
 	// the eleven pre-existing *_metrics.go files' histograms already do.
 	netmapPushDurationHistogram metric.Int64Histogram
 
+	// staleHomeEstavelleCounter counts netmap requests whose reported home
+	// Estavelle is not in the account's registry: a node returning after the
+	// relay it was homed on was replaced or withdrawn (#691, ADR-0080).
+	staleHomeEstavelleCounter metric.Int64Counter
+
 	mu sync.Mutex
 	// Keyed by account ID. Karst's server-side account model is single-tenant
 	// per deployment in the intended use (PLAN.md §0, bedrock.Scheduler's own
@@ -104,6 +109,14 @@ func NewKarstMetrics(ctx context.Context, meter metric.Meter) (*KarstMetrics, er
 		return nil, err
 	}
 
+	staleHomeEstavelleCounter, err := meter.Int64Counter("management.karst.netmap.stale_home_estavelle",
+		// No WithUnit("1") — see bedrockChainDepthGauge's identical comment.
+		metric.WithDescription("Netmap requests reporting a home Estavelle that is no longer registered to the account"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	m := &KarstMetrics{
 		ctx:                         ctx,
 		bedrockChainDepthGauge:      bedrockChainDepthGauge,
@@ -111,6 +124,7 @@ func NewKarstMetrics(ctx context.Context, meter metric.Meter) (*KarstMetrics, er
 		pskEpochAgeGauge:            pskEpochAgeGauge,
 		relayRegistrySizeGauge:      relayRegistrySizeGauge,
 		netmapPushDurationHistogram: netmapPushDurationHistogram,
+		staleHomeEstavelleCounter:   staleHomeEstavelleCounter,
 		bedrockChainDepth:           make(map[string]int64),
 		bedrockLastAnchoredAt:       make(map[string]time.Time),
 		relayRegistrySize:           make(map[string]int64),
@@ -205,6 +219,15 @@ func (m *KarstMetrics) RecordNetmapPushDuration(ctx context.Context, trigger str
 		return
 	}
 	m.netmapPushDurationHistogram.Record(ctx, d.Milliseconds(), metric.WithAttributes(attribute.String("trigger", trigger)))
+}
+
+// RecordStaleHomeEstavelle counts one netmap request whose reported home
+// Estavelle is not registered to the account (#691).
+func (m *KarstMetrics) RecordStaleHomeEstavelle(ctx context.Context, accountID string) {
+	if m == nil {
+		return
+	}
+	m.staleHomeEstavelleCounter.Add(ctx, 1, metric.WithAttributes(attribute.String("account_id", accountID)))
 }
 
 // SetPSKEpochLastBumpAt records when the PSK rotation epoch last advanced,

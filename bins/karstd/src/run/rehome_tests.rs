@@ -49,6 +49,8 @@ struct Rig<'a> {
     two: &'a LiveRelay,
     sent: &'a AtomicU64,
     rt: &'a tokio::runtime::Runtime,
+    refresh: &'a super::RefreshRequest,
+    dir: &'a Dir,
 }
 
 struct Dir(std::path::PathBuf);
@@ -186,6 +188,7 @@ fn with_two_relays<T>(tag: &str, scenario: impl FnOnce(&Rig<'_>) -> T) -> T {
         dropped: Arc::new(AtomicU64::new(0)),
     };
     let health = Mutex::new(HashMap::new());
+    let refresh = super::RefreshRequest::default();
     let shutdown = Shutdown::default();
     let common = RelayCommon {
         shutdown: &shutdown,
@@ -202,6 +205,7 @@ fn with_two_relays<T>(tag: &str, scenario: impl FnOnce(&Rig<'_>) -> T) -> T {
         relayed: &relayed,
         started: Instant::now(),
         relay_health: &health,
+        refresh: &refresh,
     };
 
     let sent = AtomicU64::new(0);
@@ -245,6 +249,8 @@ fn with_two_relays<T>(tag: &str, scenario: impl FnOnce(&Rig<'_>) -> T) -> T {
             two: &two,
             sent: &sent,
             rt: &rt,
+            refresh: &refresh,
+            dir: &dir,
         })
     });
     drop(rt);
@@ -386,5 +392,53 @@ fn a_relay_that_announced_its_retirement_is_left_within_seconds() {
             },
         );
         assert!(took < Duration::from_secs(3), "{took:?}");
+    });
+}
+
+/// #690, end to end on the real worker: a node whose registry lists only a
+/// relay that no longer has it (replaced while the node was away, say) asks
+/// for a netmap instead of retrying for ever, and once that netmap names a
+/// relay that answers it is homed there within seconds.
+#[test]
+fn a_node_whose_only_relay_is_gone_asks_for_a_netmap_and_moves_to_the_one_it_names() {
+    with_two_relays("exhausted", |rig| {
+        // The registry this node holds names relay 1 alone.
+        rig.engine.reconfigure(&config(vec![rig.one.relay.clone()]));
+        rig.home
+            .lock()
+            .unwrap()
+            .retain(&[rig.one.relay.estavelle_id]);
+        assert!(rig.refresh.take() == super::RequestedRefresh::default());
+
+        // Relay 1 stops admitting it: its connection is closed and every dial
+        // after is refused, with no restart announced to wait out.
+        let empty = rig.dir.0.join("roster-empty.toml");
+        std::fs::write(&empty, "").expect("roster");
+        rig.one
+            .ctx
+            .replace_roster(karst_estavelle::roster::FileRoster::load(&empty).expect("roster"));
+
+        let mut asked = false;
+        wait_for(
+            "the node to ask for a netmap",
+            Duration::from_secs(30),
+            || {
+                asked |= rig.refresh.take().relays_exhausted;
+                asked
+            },
+        );
+
+        // What the fetch it asked for brings: a registry naming relay 2.
+        let fetched = Instant::now();
+        rig.engine.reconfigure(&config(vec![rig.two.relay.clone()]));
+        rig.home
+            .lock()
+            .unwrap()
+            .retain(&[rig.two.relay.estavelle_id]);
+        wait_for("the node to be homed on relay 2", MOVE_BOUND, || {
+            rig.two.ctx.local_clients() == 1
+                && rig.engine.home_estavelle() == Some(rig.two.relay.estavelle_id)
+        });
+        assert!(fetched.elapsed() < MOVE_BOUND, "{:?}", fetched.elapsed());
     });
 }

@@ -131,9 +131,40 @@ func post(t *testing.T, h http.Handler, estavelleID string, req request) *httpte
 }
 
 func newHandler(source roster.Source, services admissionStore, relays relays) http.Handler {
+	return newHandlerWithProbes(source, services, relays, nil)
+}
+
+func newHandlerWithProbes(source roster.Source, services admissionStore, relays relays, probes ProbeRoster) http.Handler {
 	router := mux.NewRouter()
-	RegisterEndpoints(router, source, services, relays)
+	RegisterEndpoints(router, source, services, relays, probes)
 	return router
+}
+
+type fakeProbes map[string][]roster.Entry
+
+func (f fakeProbes) RosterEntries(estavelleID string) ([]roster.Entry, error) {
+	return f[estavelleID], nil
+}
+
+// #686: the probe identity is on the roster of the Estavelle being probed,
+// and on no other.
+func TestTheProbeIdentityJoinsOnlyTheProbedEstavellesRoster(t *testing.T) {
+	probed, other := newTestEstavelle(t), newTestEstavelle(t)
+	relays := &fakeRelays{byID: map[string][]estavellereg.StoredEstavelle{
+		probed.id: {probed.storedEstavelle()},
+		other.id:  {other.storedEstavelle()},
+	}}
+	probe := roster.Entry{Identity: node.Identity{Handle: "probe", PublicKey: []byte("probe-pk")}, AccountID: "karst:estavelle-probe"}
+	h := newHandlerWithProbes(fakeSource{}, &fakeAdmission{}, relays, fakeProbes{probed.id: {probe}})
+
+	w := post(t, h, probed.id, probed.sign(t, time.Now()))
+	if w.Code != http.StatusOK || w.Body.String() != string(roster.Render([]roster.Entry{probe}, "")) {
+		t.Fatalf("probed roster: %d %q", w.Code, w.Body.String())
+	}
+	w = post(t, h, other.id, other.sign(t, time.Now()))
+	if w.Code != http.StatusOK || w.Body.String() != string(roster.Render(nil, "")) {
+		t.Fatalf("another Estavelle's roster: %d %q", w.Code, w.Body.String())
+	}
 }
 
 func TestAValidRequestReturnsTheScopedRosterAndRefreshesTheLease(t *testing.T) {

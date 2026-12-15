@@ -2064,6 +2064,26 @@ impl Engine {
         self.permit(&roster, direction, peer, packet, now_ms)
     }
 
+    /// Whether a peer's packet is addressed to this node's DNS stub.
+    ///
+    /// The stub is this host's own resolver. On macOS and Windows kernel TUN
+    /// it listens on an alias of the tunnel interface (`100.100.100.153`),
+    /// so a packet a peer addresses there would otherwise be delivered to it
+    /// by the host: the overlay-address guard above is skipped while Aven
+    /// forwarding is on (the default), and ordinary ingress grants match
+    /// sender and port, not destination. Such a peer could then use this
+    /// node's resolver, including Gateway DNS upstreams it reaches only
+    /// through a consented exit, and stall its TCP DNS (#703).
+    ///
+    /// No grant makes it reachable: the alias is not a machine address. An
+    /// operator who points `dns.stub_address` at one of the node's own
+    /// overlay addresses has made it one, and ordinary ingress applies.
+    fn addressed_to_dns_stub(roster: &Roster, packet: &[u8]) -> bool {
+        let stub = roster.config.dns.stub_address.ip();
+        ip::destination(packet) == Some(stub)
+            && !roster.config.addresses.iter().any(|a| a.addr == stub)
+    }
+
     /// Evaluate the ACL and count the refusal.
     ///
     /// One function for both directions so the two can never drift into
@@ -2090,6 +2110,10 @@ impl Engine {
                     .any(|address| address.addr == destination)
             })
         {
+            self.stats.acl_denied_in.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        if dir == Direction::In && Self::addressed_to_dns_stub(roster, packet) {
             self.stats.acl_denied_in.fetch_add(1, Ordering::Relaxed);
             return false;
         }
