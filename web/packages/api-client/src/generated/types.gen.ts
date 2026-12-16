@@ -773,6 +773,10 @@ export type AvenAllocation = {
      */
     readonly route_ids?: Array<string>;
     /**
+     * #688: the public IPv4 address the aven egresses from, owned by the allocation and kept across version changes (an Elastic IP on AWS). Absent where the connection's driver gives each instance its own address, or for an aven provisioned before it could, so a version change changes the exit's egress IP.
+     */
+    readonly egress_address?: string;
+    /**
      * #687: the image a replacement in flight is moving to. Empty when none is.
      */
     readonly desired_image?: string;

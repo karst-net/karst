@@ -67,3 +67,15 @@ function confirming(allocation: AvenAllocation): string {
   }
   return parts.length ? ` (${parts.join(", ")})` : "";
 }
+
+/** #688: what a version change does to the exit's egress IP. Where the
+ * allocation owns its egress address (an Elastic IP on AWS), it moves to
+ * the new node and stays the same; anywhere else the new node has its own,
+ * and anything keyed on the current IP (a pinned_egress_ip, a remote
+ * allowlist) has to be updated. */
+export function avenEgressChange(allocation: Pick<AvenAllocation, "egress_address">): { keeps: boolean; text: string } {
+  if (allocation.egress_address) {
+    return { keeps: true, text: `The exit keeps its egress IP, ${allocation.egress_address}: it moves to the new node when clients do. Connections through the current node are reset once at that moment.` };
+  }
+  return { keeps: false, text: "This exit's egress IP will change: the new node gets a public address of its own. Update any pinned egress IP or remote allowlist that names the current one." };
+}

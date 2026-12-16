@@ -68,3 +68,21 @@ test("a failed replacement says the current node still serves and is retried", a
   await row.getByRole("button", { name: "Retry replacement" }).click();
   await expect.poll(() => retried).toEqual({ revision: 9 });
 });
+
+// #688: the dialog says what happens to the exit's egress IP before the
+// change is confirmed.
+test("Change version says whether the exit keeps its egress IP", async ({ page }) => {
+  const kept = { ...base, id: "aven-4", name: "oregon", revision: 2, egress_address: "203.0.113.7" };
+  const changes = { ...base, id: "aven-5", name: "denver", revision: 3 };
+  await openProvisioned(page, [kept, changes]);
+
+  await expect(page.getByRole("row", { name: /oregon/ })).toContainText("Egress 203.0.113.7");
+  await page.getByRole("row", { name: /oregon/ }).getByRole("button", { name: "Change version" }).click();
+  let dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("The exit keeps its egress IP, 203.0.113.7");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  await page.getByRole("row", { name: /denver/ }).getByRole("button", { name: "Change version" }).click();
+  dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("This exit's egress IP will change");
+});
