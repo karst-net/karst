@@ -105,6 +105,20 @@ type Deps struct {
 	// RunWorker sets it. No aven is re-keyed within startupGrace of it.
 	// Zero (tests calling Tick directly) means long ago.
 	StartedAt time.Time
+
+	// What a version replacement (#687) needs. Health and Retiring are
+	// required: without them a replacement fails at its first step rather
+	// than launching an instance it could never admit or cut over to.
+	// Cutover and Devices, when set, let the confirm step see the advert
+	// reach devices; Notify pushes an account's netmaps (the
+	// AccountNotifier) when the old Aven is marked retiring and when it is
+	// removed. ConfirmDeadline zero means DefaultReplaceConfirmDeadline.
+	Health          avenHealth
+	Retiring        avenRetirer
+	Cutover         cutoverTracker
+	Devices         AccountDevices
+	Notify          func(accountID string)
+	ConfirmDeadline time.Duration
 }
 
 // Sessions is the slice of node.Store the health check reads. karstd talks
@@ -177,6 +191,12 @@ func driveOne(ctx scopedContexts, store *Store, deps Deps, allocation Allocation
 	case StateRouting:
 		return routeStep(ctx, store, deps, allocation)
 	case StateReady, StateDegraded:
+		// A replacement in flight takes the place of the health watch: the
+		// health watch could re-key, which deletes every enrolled peer in
+		// the group, the new Aven's included.
+		if allocation.State == StateReady && allocation.replacementInFlight() {
+			return driveReplacement(ctx, store, deps, allocation)
+		}
 		return healthStep(ctx, store, deps, allocation)
 	case StateRekeying:
 		return rekeyStep(ctx, store, deps, allocation)
@@ -319,7 +339,7 @@ func enrollStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 		return failAllocation(ctx.alloc, store, allocation, fmt.Errorf("the enrolled peer reports %s; an aven must be Linux", peer.Meta.GoOS))
 	}
 	_, err = store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateProvisioning, StateRouting, Progress{
-		Reason: "instance enrolled as peer " + peer.ID, PeerID: peer.ID,
+		Reason: "instance enrolled as peer " + peer.ID, PeerID: peer.ID, PeerKey: peer.Key,
 	})
 	return err
 }
@@ -444,7 +464,11 @@ func healthStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 		_, err = store.ResetRekeyAttempts(ctx.alloc, allocation.ID, allocation.Revision)
 	case allocation.State == StateDegraded && connected:
 		_, err = store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateDegraded, StateReady, Progress{Reason: "aven peer " + allocation.PeerID + " is connected again"})
-	case allocation.State == StateDegraded && rekeyDue(deps, allocation):
+	case allocation.State == StateDegraded && rekeyDue(deps, allocation) && allocation.ReplacementState == "":
+		// Never while a replacement exists, even a failed one: re-keying
+		// deletes every enrolled peer in the group, and would leave the new
+		// instance running with nothing to show for it. Deprovision, or
+		// retry the replacement, instead.
 		err = startRekey(ctx, store, deps, allocation, problem)
 	}
 	return err
@@ -512,7 +536,7 @@ func rekeyStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocatio
 		return endRekey(ctx, store, allocation, fmt.Errorf("the enrolled peer reports %s; an aven must be Linux", peer.Meta.GoOS))
 	}
 	_, err = store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateRekeying, StateReady, Progress{
-		Reason: "re-keyed: the instance enrolled as peer " + peer.ID, PeerID: peer.ID,
+		Reason: "re-keyed: the instance enrolled as peer " + peer.ID, PeerID: peer.ID, PeerKey: peer.Key,
 	})
 	return err
 }
@@ -684,10 +708,16 @@ func revokeStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 	if err := deps.Accounts.DeleteAvenEnrollKey(ctx.plain, allocation.AccountID, allocation.EnrollKeyID); err != nil {
 		return failAllocation(ctx.alloc, store, allocation, fmt.Errorf("delete enroll key: %w", err))
 	}
+	if allocation.ReplacementEnrollKeyID != "" {
+		if err := deps.Accounts.DeleteAvenEnrollKey(ctx.plain, allocation.AccountID, allocation.ReplacementEnrollKeyID); err != nil {
+			return failAllocation(ctx.alloc, store, allocation, fmt.Errorf("delete the replacement's enroll key: %w", err))
+		}
+	}
 	peers := []string{}
 	if allocation.PeerID != "" {
 		peers = append(peers, allocation.PeerID)
 	}
+	peers = replacementPeers(allocation, peers)
 	// A node that enrolled after the allocation failed waiting for it is
 	// still in the group and still a live identity: remove it too. Only a
 	// peer that looks like the instance's own enrollment qualifies --
@@ -722,26 +752,40 @@ func revokeStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 	return err
 }
 
-// deprovisionStep destroys the instance, then the group. Idempotent: the
+// deprovisionStep destroys the instance, and a replacement's new instance if
+// one was launched, then the group. Idempotent: the
 // drivers treat an already-gone instance as success, and a missing group is
 // success here. A deletion still under way when the driver's own wait runs
 // out is waited on across ticks, up to infraprovision.DeletionTimeout
 // (GitHub issue #611).
 func deprovisionStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
-	if allocation.InstanceID != "" {
+	var instances []string
+	for _, id := range []string{allocation.InstanceID, allocation.ReplacementInstanceID} {
+		if id != "" && !slices.Contains(instances, id) {
+			instances = append(instances, id)
+		}
+	}
+	if len(instances) > 0 {
 		driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
 		if err != nil {
 			return failAllocation(ctx.alloc, store, allocation, err)
 		}
-		if err := driver.Drain(ctx.infra, allocation.InstanceID); err != nil {
-			return failAllocation(ctx.alloc, store, allocation, err)
-		}
-		if _, err := driver.Destroy(ctx.infra, allocation.InstanceID); err != nil {
-			if errors.Is(err, infraprovision.ErrStillDeleting) && time.Since(allocation.UpdatedAt) <= infraprovision.DeletionTimeout {
-				log.WithField("allocation_id", allocation.ID).Infof("karst: aven allocation: %v; checking again next tick", err)
-				return nil
+		stillDeleting := false
+		for _, id := range instances {
+			if err := driver.Drain(ctx.infra, id); err != nil {
+				return failAllocation(ctx.alloc, store, allocation, err)
 			}
-			return failAllocation(ctx.alloc, store, allocation, err)
+			if _, err := driver.Destroy(ctx.infra, id); err != nil {
+				if errors.Is(err, infraprovision.ErrStillDeleting) && time.Since(allocation.UpdatedAt) <= infraprovision.DeletionTimeout {
+					log.WithField("allocation_id", allocation.ID).Infof("karst: aven allocation: %v; checking again next tick", err)
+					stillDeleting = true
+					continue
+				}
+				return failAllocation(ctx.alloc, store, allocation, err)
+			}
+		}
+		if stillDeleting {
+			return nil
 		}
 	}
 	if err := deps.Accounts.DeleteGroup(ctx.plain, allocation.AccountID, activity.SystemInitiator, allocation.GroupID); err != nil && !isNotFound(err) {

@@ -69,6 +69,30 @@ const (
 	StateFailed         = "failed"
 )
 
+// ReplacementState is an Aven version replacement in flight (#687,
+// ADR-0080), a side-channel on top of StateReady as estavellealloc's is: the
+// allocation's group, routes and State never change, so a client's selected
+// exit is the same route throughout. Empty means none is in flight.
+//
+// The new instance enrolls into the allocation's own group and so becomes a
+// candidate of its routes at once; until it has passed admitting no other
+// node is offered it (HeldAvenCandidates). Once it reports itself forwarding, the
+// old Aven is marked retiring and the change pushed (advertising); the loop
+// waits for the old one's traffic to stop and the advert to reach online
+// devices, or a deadline (confirming); then deletes the old peer and stops
+// its instance (retiring, destroying). A failed replacement keeps the step
+// it failed at and resumes there (RetryReplacement).
+const (
+	ReplacementStateProvisioning = "provisioning"
+	ReplacementStateEnrolling    = "enrolling"
+	ReplacementStateAdmitting    = "admitting"
+	ReplacementStateAdvertising  = "advertising"
+	ReplacementStateConfirming   = "confirming"
+	ReplacementStateRetiring     = "retiring"
+	ReplacementStateDestroying   = "destroying"
+	ReplacementStateFailed       = "failed"
+)
+
 // maxSubnets bounds one allocation's subnet routes -- each is a route row
 // and a netmap entry for every permitted peer.
 const maxSubnets = 16
@@ -110,15 +134,42 @@ type Allocation struct {
 	EnrollKeyID       string   `json:"enroll_key_id,omitempty"`
 	InstanceID        string   `json:"instance_id,omitempty"`
 	PeerID            string   `json:"peer_id,omitempty"`
-	RouteIDs          []string `gorm:"serializer:json" json:"route_ids,omitempty"`
+	// PeerKey is PeerID's peer key, the handle route candidates are known
+	// by. Recorded when the peer is bound; an allocation from before it
+	// existed has it filled in when a replacement starts.
+	PeerKey  string   `json:"-"`
+	RouteIDs []string `gorm:"serializer:json" json:"route_ids,omitempty"`
 	// RekeyAttempts counts ADR-0073 re-keys since the aven was last ready
 	// for rekeyAttemptsResetAfter; RekeyLaunchedAt is set once the current
 	// attempt has restarted the instance, and cleared on leaving rekeying.
 	RekeyAttempts   int        `gorm:"not null;default:0" json:"rekey_attempts,omitempty"`
 	RekeyLaunchedAt *time.Time `json:"-"`
-	Revision        uint64     `gorm:"not null;default:0" json:"revision"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	// DesiredImage and the Replacement fields track one version replacement
+	// (see ReplacementState). The Replacement instance, key and peer are the
+	// new Aven's until CompleteReplacement makes them the allocation's own.
+	DesiredImage             string    `json:"desired_image,omitempty"`
+	ReplacementState         string    `json:"replacement_state,omitempty"`
+	ReplacementInstanceID    string    `json:"replacement_instance_id,omitempty"`
+	ReplacementEnrollKeyID   string    `json:"-"`
+	ReplacementPeerID        string    `json:"replacement_peer_id,omitempty"`
+	ReplacementPeerKey       string    `json:"-"`
+	ReplacementFailedStep    string    `json:"replacement_failed_step,omitempty"`
+	ReplacementFailureReason string    `json:"replacement_failure_reason,omitempty"`
+	ReplacementUpdatedAt     time.Time `json:"-"`
+	// ReplacementAdvertGeneration is the account's netmap generation once
+	// the old Aven was marked retiring: a device whose netmap is at least
+	// this new has been told.
+	ReplacementAdvertGeneration uint64 `gorm:"not null;default:0" json:"-"`
+	// ReplacementTrafficQuiet, ReplacementDevicesReached and
+	// ReplacementDevicesOnline are the confirming step's last reading: whether
+	// the old Aven has gone quiet on every route, and how many online
+	// devices have the advert. Nil until read.
+	ReplacementTrafficQuiet   *bool     `json:"replacement_traffic_quiet,omitempty"`
+	ReplacementDevicesReached *int      `json:"replacement_devices_reached,omitempty"`
+	ReplacementDevicesOnline  *int      `json:"replacement_devices_online,omitempty"`
+	Revision                  uint64    `gorm:"not null;default:0" json:"revision"`
+	CreatedAt                 time.Time `json:"created_at"`
+	UpdatedAt                 time.Time `json:"updated_at"`
 }
 
 func (Allocation) TableName() string { return "karst_aven_allocations" }
@@ -386,6 +437,7 @@ type Progress struct {
 	EnrollKeyID string
 	InstanceID  string
 	PeerID      string
+	PeerKey     string
 	RouteIDs    []string
 	// StartRekey counts one more ADR-0073 re-key attempt.
 	StartRekey bool
@@ -437,6 +489,9 @@ func (s *Store) Transition(ctx context.Context, id string, expectedRevision uint
 		if progress.PeerID != "" {
 			current.PeerID = progress.PeerID
 		}
+		if progress.PeerKey != "" {
+			current.PeerKey = progress.PeerKey
+		}
 		if progress.RouteIDs != nil {
 			current.RouteIDs = progress.RouteIDs
 		}
@@ -447,7 +502,7 @@ func (s *Store) Transition(ctx context.Context, id string, expectedRevision uint
 			current.RekeyLaunchedAt = nil
 		}
 		result := tx.Model(&Allocation{}).Where("account_id = ? AND id = ? AND revision = ?", account, id, expectedRevision).
-			Select("State", "Revision", "UpdatedAt", "FailedStep", "FailureReason", "EnrollKeyID", "InstanceID", "PeerID", "RouteIDs", "RekeyAttempts", "RekeyLaunchedAt").
+			Select("State", "Revision", "UpdatedAt", "FailedStep", "FailureReason", "EnrollKeyID", "InstanceID", "PeerID", "PeerKey", "RouteIDs", "RekeyAttempts", "RekeyLaunchedAt").
 			Updates(&current)
 		if result.Error != nil {
 			return result.Error
@@ -485,7 +540,7 @@ func (s *Store) RequestDeprovision(ctx context.Context, id string, expectedRevis
 func (s *Store) RecordRekey(ctx context.Context, id string, expectedRevision uint64, keyID, instanceID string) (*Allocation, error) {
 	now := time.Now().UTC()
 	return s.update(ctx, id, expectedRevision, StateRekeying, "instance restarted with a fresh key; waiting for it to enroll", func(a *Allocation) {
-		a.EnrollKeyID, a.InstanceID, a.PeerID, a.RekeyLaunchedAt = keyID, instanceID, "", &now
+		a.EnrollKeyID, a.InstanceID, a.PeerID, a.PeerKey, a.RekeyLaunchedAt = keyID, instanceID, "", "", &now
 	})
 }
 
@@ -529,7 +584,7 @@ func (s *Store) update(ctx context.Context, id string, expectedRevision uint64, 
 		change(&current)
 		current.Revision++
 		result := tx.Model(&Allocation{}).Where("account_id = ? AND id = ? AND revision = ?", account, id, expectedRevision).
-			Select("Revision", "FailureReason", "EnrollKeyID", "InstanceID", "PeerID", "RekeyAttempts", "RekeyLaunchedAt").
+			Select("Revision", "FailureReason", "EnrollKeyID", "InstanceID", "PeerID", "PeerKey", "RekeyAttempts", "RekeyLaunchedAt").
 			UpdateColumns(&current) // UpdateColumns: GORM must not bump updated_at
 		if result.Error != nil {
 			return result.Error

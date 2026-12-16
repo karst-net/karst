@@ -198,3 +198,44 @@ func TestGatewayHealthKeepsCandidatesAndAccountsIndependent(t *testing.T) {
 		t.Fatalf("unattributed legacy report became gateway health: %+v", rows)
 	}
 }
+
+// #687: an Aven's own forwarded packets, and how many reports in a row moved
+// next to none, kept per Aven so two Avens on one route never overwrite each
+// other's -- what confirms a replaced Aven's clients have left it.
+func TestAQuietAvenIsCountedPerAvenReportByReport(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	report := func(aven string, egress, ingress uint64) StoredAvenHealth {
+		t.Helper()
+		if err := s.RecordRouteBytes(ctx, "a", "r", RouteReport{AvenID: aven, Packets: egress, IngressPackets: ingress}); err != nil {
+			t.Fatalf("record: %v", err)
+		}
+		rows, err := s.LatestByAven(ctx, "a")
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		return rows[aven]["r"]
+	}
+
+	if got := report("old", 1_000, 1_000); got.Packets != 2_000 || got.QuietReports != 0 {
+		t.Fatalf("first report: packets %d quiet %d, want 2000 and 0", got.Packets, got.QuietReports)
+	}
+	if got := report("new", 5, 5); got.QuietReports != 0 {
+		t.Fatalf("another Aven's first report: quiet %d", got.QuietReports)
+	}
+	if got := report("old", 1_000+QuietPackets, 1_000); got.QuietReports != 1 {
+		t.Fatalf("a report moving %d packets: quiet %d, want 1", QuietPackets, got.QuietReports)
+	}
+	if got := report("old", 1_000+QuietPackets, 1_000); got.QuietReports != 2 {
+		t.Fatalf("a report moving none: quiet %d, want 2", got.QuietReports)
+	}
+	if got := report("old", 5_000, 1_000); got.QuietReports != 0 {
+		t.Fatalf("a busy report: quiet %d, want 0", got.QuietReports)
+	}
+	if got := report("old", 10, 10); got.QuietReports != 0 {
+		t.Fatalf("a restarted counter: quiet %d, want 0", got.QuietReports)
+	}
+	if got := report("new", 5, 5); got.QuietReports != 1 || got.Packets != 10 {
+		t.Fatalf("the other Aven: packets %d quiet %d, want 10 and 1", got.Packets, got.QuietReports)
+	}
+}

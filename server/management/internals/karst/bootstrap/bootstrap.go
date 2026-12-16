@@ -583,6 +583,12 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 			ServerVerifyPin:  srvIdentity.Public(),
 			RelayCAPEM:       enrollmentRelayCAPEM,
 			Sessions:         nodes,
+			// Version replacement (#687, ADR-0080).
+			Health:   routeTelemetryStore,
+			Retiring: nodes,
+			Cutover:  nodes,
+			Devices:  avenalloc.AccountDevices(accountDeviceHandles(sql)),
+			Notify:   netmapPush.Notify,
 		}, relayAllocatePollInterval, func(err error) {
 			log.WithError(err).Error("karst: aven allocation: worker tick failed")
 		})
@@ -686,6 +692,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		netmap: &control.NetmapHandler{
 			Metrics:             karstMetrics,
 			HomeMoved:           netmapPush.Notify,
+			HeldAvens:           avenAllocationStore,
 			ComplianceIngestion: true,
 			CompliancePermit:    true,
 			Nodes:               nodes,

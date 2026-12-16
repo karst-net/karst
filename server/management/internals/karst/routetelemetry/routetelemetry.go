@@ -80,7 +80,23 @@ type StoredAvenHealth struct {
 	// apart from each other independently of the real world.
 	ObservedEgressIP string
 	ReportedAt       time.Time
+	// Packets is this Aven's own running total of packets forwarded for the
+	// route, both directions, as of ReportedAt. StoredRouteBytes cannot say
+	// this once two Avens serve one route, since whichever reported last
+	// overwrites it there.
+	Packets uint64 `gorm:"not null;default:0"`
+	// QuietReports counts this Aven's consecutive reports for the route that
+	// each forwarded at most QuietPackets since the one before: how an Aven
+	// version replacement (#687, ADR-0080) confirms the old Aven's clients
+	// have moved off it. Zero on its first report, which has nothing to
+	// compare with.
+	QuietReports int `gorm:"not null;default:0"`
 }
+
+// QuietPackets is the most packets an Aven may forward for a route between
+// two reports and still count as quiet: room for a straggler's last few
+// packets, far below any flow actually using it.
+const QuietPackets = 64
 
 func (StoredAvenHealth) TableName() string { return "karst_aven_health" }
 
@@ -152,18 +168,43 @@ func (s *Store) RecordRouteBytes(ctx context.Context, accountID, routeID string,
 		return fmt.Errorf("route telemetry: record %s: %w", routeID, err)
 	}
 	if report.AvenID != "" {
+		packets := report.Packets + report.IngressPackets
 		health := StoredAvenHealth{AccountID: accountID, AvenID: report.AvenID,
 			RouteID: routeID, ForwardingActive: report.ForwardingActive, ReportedAt: record.ReportedAt,
 			ReadinessReported: report.ReadinessReported || report.ForwardingActive,
-			ObservedEgressIP:  report.ObservedEgressIP}
-		if err := s.db.WithContext(ctx).Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "account_id"}, {Name: "aven_id"}, {Name: "route_id"}},
-			UpdateAll: true,
-		}).Create(&health).Error; err != nil {
+			ObservedEgressIP:  report.ObservedEgressIP, Packets: packets}
+		err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var previous []StoredAvenHealth
+			if err := tx.Where("account_id = ? AND aven_id = ? AND route_id = ?", accountID, report.AvenID, routeID).
+				Limit(1).Find(&previous).Error; err != nil {
+				return err
+			}
+			health.QuietReports = nextQuietReports(previous, packets)
+			return tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "account_id"}, {Name: "aven_id"}, {Name: "route_id"}},
+				UpdateAll: true,
+			}).Create(&health).Error
+		})
+		if err != nil {
 			return fmt.Errorf("gateway health: record: %w", err)
 		}
 	}
 	return nil
+}
+
+// nextQuietReports is QuietReports for a report of packets after previous
+// (empty for an Aven's first report on the route). A total lower than the
+// last one is a restarted counter, which says nothing about how much moved
+// in between, so it counts as not quiet.
+func nextQuietReports(previous []StoredAvenHealth, packets uint64) int {
+	if len(previous) == 0 {
+		return 0
+	}
+	last := previous[0]
+	if packets < last.Packets || packets-last.Packets > QuietPackets {
+		return 0
+	}
+	return last.QuietReports + 1
 }
 
 // LatestByAven returns account-scoped reports keyed first by node, then resource.

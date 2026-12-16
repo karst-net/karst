@@ -65,6 +65,9 @@ type PeerLister interface {
 // netmap in plaintext would hand every PSK in the network to anything
 // terminating TLS in front of the server.
 type NetmapHandler struct {
+	// HeldAvens, when set, keeps an Aven version replacement's new instance
+	// out of other nodes' route offers until it is admitted (#687).
+	HeldAvens heldAvenCandidates
 	// HomeMoved, when set, is called with a node's account when the home
 	// Estavelle it reports differs from the one recorded for it: every peer's
 	// netmap names that home, and until a peer re-fetches it sends to the
@@ -589,6 +592,15 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 		networkMap, routeErr := h.Routes.GetNetworkMap(ctx, selfPeer.ID)
 		if routeErr != nil {
 			return nil, fmt.Errorf("project routes: %w", routeErr)
+		}
+		if h.HeldAvens != nil {
+			// A failed read fails the netmap rather than offering a new Aven
+			// nothing has checked: the node keeps the netmap it has.
+			held, heldErr := h.HeldAvens.HeldAvenCandidates(ctx, accountID)
+			if heldErr != nil {
+				return nil, fmt.Errorf("project routes: %w", heldErr)
+			}
+			networkMap.Routes = excludeHeldAvens(networkMap.Routes, self, held)
 		}
 		var offlineExitGroups map[nbroute.HAUniqueID]bool
 		if h.Nodes != nil {
