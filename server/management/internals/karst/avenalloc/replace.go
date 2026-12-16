@@ -316,6 +316,26 @@ func (s *Store) RecordReplacementProgress(ctx context.Context, id, expectedState
 	return nil
 }
 
+// RecordEgressAddress stores the allocation's own egress address, in any
+// state and without bumping the revision: it is the driver's report of what
+// already happened, and must not invalidate the console's view.
+func (s *Store) RecordEgressAddress(ctx context.Context, id, address string) error {
+	account, err := accountFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	result := s.db.WithContext(ctx).Model(&Allocation{}).
+		Where("account_id = ? AND id = ?", account, id).
+		UpdateColumn("egress_address", address)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // CompleteReplacement makes the new Aven the allocation's own: its
 // instance, key, peer and image become the allocation's, and the
 // replacement ends. The old instance must already be gone.

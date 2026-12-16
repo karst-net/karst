@@ -55,6 +55,13 @@ const (
 
 func driveReplacement(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
 	switch allocation.ReplacementState {
+	case ReplacementStateProvisioning, ReplacementStateEnrolling:
+		// Nothing launched yet, or the enroll step attaches the new
+		// instance's address itself.
+	default:
+		keepEgressAddresses(ctx, store, deps, allocation)
+	}
+	switch allocation.ReplacementState {
 	case ReplacementStateProvisioning:
 		return replaceProvisionStep(ctx, store, deps, allocation)
 	case ReplacementStateEnrolling:
@@ -139,6 +146,14 @@ func replaceEnrollStep(ctx scopedContexts, store *Store, deps Deps, allocation A
 	if _, err := driver.TLSServerName(ctx.infra, allocation.ReplacementInstanceID); err != nil {
 		return failReplacement(ctx.alloc, store, allocation, from, err)
 	}
+	// An address of its own until the allocation's moves to it at cutover
+	// (#688): the Aven of record keeps the allocation's, and keeps serving.
+	if _, err := attachEgress(ctx, store, driver, allocation, allocation.ReplacementInstanceID, infraprovision.InstanceAddress); err != nil {
+		if time.Since(allocation.ReplacementUpdatedAt) > enrollTimeout {
+			return failReplacement(ctx.alloc, store, allocation, from, fmt.Errorf("give the new instance an address: %w", err))
+		}
+		return err
+	}
 	group, err := deps.Accounts.GetGroup(ctx.plain, allocation.AccountID, allocation.GroupID, activity.SystemInitiator)
 	if err != nil {
 		return failReplacement(ctx.alloc, store, allocation, from, fmt.Errorf("read aven group: %w", err))
@@ -215,6 +230,14 @@ func replaceAdmitStep(ctx scopedContexts, store *Store, deps Deps, allocation Al
 // so clients rank the new Aven first on the same routes, and records the
 // netmap generation that says so. The generation is bumped after the flag
 // is set: a device at least this new was sent a netmap built after it.
+//
+// Between marking and pushing, the allocation's egress address moves to the
+// new Aven (#688), so the clients the push moves leave from the same address
+// as before. The old Aven loses its way out at that moment, not when its
+// clients have left it: a flow still on it is dropped rather than sent from
+// another address, which an allowlist keyed on the exit IP would refuse
+// anyway. Where the driver cannot move it, the new Aven keeps the address it
+// has and the exit's egress IP changes.
 func replaceAdvertiseStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
 	from := ReplacementStateAdvertising
 	if deps.Retiring == nil {
@@ -234,10 +257,26 @@ func replaceAdvertiseStep(ctx scopedContexts, store *Store, deps Deps, allocatio
 	if err := store.RecordReplacementProgress(ctx.alloc, allocation.ID, from, ReplacementProgress{AdvertGeneration: &generation}); err != nil {
 		return err
 	}
+	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
+	if err != nil {
+		return failReplacement(ctx.alloc, store, allocation, from, err)
+	}
+	attached, err := attachEgress(ctx, store, driver, allocation, allocation.ReplacementInstanceID, infraprovision.AllocationAddress)
+	if err != nil {
+		return failReplacement(ctx.alloc, store, allocation, from, fmt.Errorf("move the egress address to the new aven: %w", err))
+	}
+	if !attached {
+		// The new Aven's task is restarting; its clients have not been
+		// pushed to it yet, so waiting costs nothing but time.
+		if time.Since(allocation.ReplacementUpdatedAt) > replaceAdmitTimeout {
+			return failReplacement(ctx.alloc, store, allocation, from, fmt.Errorf("the new aven had nothing running to move the egress address to within %s", replaceAdmitTimeout))
+		}
+		return nil
+	}
 	if deps.Notify != nil {
 		deps.Notify(allocation.AccountID)
 	}
-	_, err := store.TransitionReplacement(ctx.alloc, allocation.ID, allocation.Revision, from, ReplacementStateConfirming, ReplacementChange{})
+	_, err = store.TransitionReplacement(ctx.alloc, allocation.ID, allocation.Revision, from, ReplacementStateConfirming, ReplacementChange{})
 	return err
 }
 
@@ -263,6 +302,9 @@ func replaceConfirmStep(ctx scopedContexts, store *Store, deps Deps, allocation 
 			}
 		}
 		progress.TrafficQuiet = &quiet
+	}
+	if reports, err := deps.Health.LatestByAven(ctx.plain, allocation.AccountID); err == nil {
+		warnIfEgressChanged(allocation, reports)
 	}
 	reached, online := 0, -1 // online < 0: not yet known
 	if deps.Cutover != nil && deps.Devices != nil {
@@ -353,6 +395,29 @@ func replaceDestroyStep(ctx scopedContexts, store *Store, deps Deps, allocation 
 	}
 	_, err := store.CompleteReplacement(ctx.alloc, allocation.ID, allocation.Revision)
 	return err
+}
+
+// warnIfEgressChanged logs the acceptance check of #688 failing: the new
+// Aven, since it took over the allocation's egress address, reports leaving
+// from some other address. Only routes with a pinned_egress_ip carry an
+// observed address at all.
+func warnIfEgressChanged(allocation Allocation, reports map[string]map[string]routetelemetry.StoredAvenHealth) {
+	current := allocation.EgressAddress
+	if current == "" {
+		return
+	}
+	for _, routeID := range allocation.RouteIDs {
+		r, ok := reports[allocation.ReplacementPeerKey][routeID]
+		if !ok || r.ObservedEgressIP == "" || !r.ReportedAt.After(allocation.ReplacementUpdatedAt) || r.ObservedEgressIP == current {
+			continue
+		}
+		log.WithFields(log.Fields{
+			"allocation_id":  allocation.ID,
+			"route_id":       routeID,
+			"egress_address": current,
+			"observed":       r.ObservedEgressIP,
+		}).Warn("karst: aven allocation: replacement: the new aven reports a different egress IP from the allocation's address")
+	}
 }
 
 // failReplacement records that the replacement stopped at from, leaving the

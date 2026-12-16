@@ -317,6 +317,16 @@ func enrollStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 	if _, err := driver.TLSServerName(ctx.infra, allocation.InstanceID); err != nil {
 		return failAllocation(ctx.alloc, store, allocation, err)
 	}
+	// The allocation's egress address goes on the first instance before it
+	// enrolls: where the driver keeps one (#688), the instance may have no
+	// other way out to control. Until the window runs out a failure is
+	// retried; after it, it is the reason the instance never enrolled.
+	if _, err := attachEgress(ctx, store, driver, allocation, allocation.InstanceID, infraprovision.AllocationAddress); err != nil {
+		if time.Since(allocation.UpdatedAt) > enrollTimeout {
+			return failAllocation(ctx.alloc, store, allocation, fmt.Errorf("give the instance its egress address: %w", err))
+		}
+		return err
+	}
 	group, err := deps.Accounts.GetGroup(ctx.plain, allocation.AccountID, allocation.GroupID, activity.SystemInitiator)
 	if err != nil {
 		return failAllocation(ctx.alloc, store, allocation, fmt.Errorf("read aven group: %w", err))
@@ -456,6 +466,12 @@ func healthStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 	} else if allocation.State == StateReady {
 		return nil
 	}
+	if !connected {
+		// A restarted instance can come back without its egress address
+		// (an AWS task gets a new network interface), and then cannot reach
+		// control to reconnect.
+		keepEgressAddresses(ctx, store, deps, allocation)
+	}
 	var err error
 	switch {
 	case allocation.State == StateReady && problem != "":
@@ -514,6 +530,8 @@ func rekeyStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocatio
 	if allocation.RekeyLaunchedAt == nil {
 		return relaunchForRekey(ctx, store, deps, allocation)
 	}
+	// The restart may have replaced what held the egress address.
+	keepEgressAddresses(ctx, store, deps, allocation)
 	group, err := deps.Accounts.GetGroup(ctx.plain, allocation.AccountID, allocation.GroupID, activity.SystemInitiator)
 	if err != nil {
 		return endRekey(ctx, store, allocation, fmt.Errorf("read aven group: %w", err))
@@ -756,7 +774,8 @@ func revokeStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 }
 
 // deprovisionStep destroys the instance, and a replacement's new instance if
-// one was launched, then the group. Idempotent: the
+// one was launched, then releases the allocation's egress address, then the
+// group. Idempotent: the
 // drivers treat an already-gone instance as success, and a missing group is
 // success here. A deletion still under way when the driver's own wait runs
 // out is waited on across ticks, up to infraprovision.DeletionTimeout
@@ -789,6 +808,15 @@ func deprovisionStep(ctx scopedContexts, store *Store, deps Deps, allocation All
 		}
 		if stillDeleting {
 			return nil
+		}
+	}
+	if len(instances) > 0 || allocation.EgressAddress != "" {
+		driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
+		if err != nil {
+			return failAllocation(ctx.alloc, store, allocation, err)
+		}
+		if err := releaseEgress(ctx.infra, driver, allocation.ID); err != nil {
+			return failAllocation(ctx.alloc, store, allocation, err)
 		}
 	}
 	if err := deps.Accounts.DeleteGroup(ctx.plain, allocation.AccountID, activity.SystemInitiator, allocation.GroupID); err != nil && !isNotFound(err) {

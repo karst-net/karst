@@ -144,6 +144,12 @@ type Allocation struct {
 	// a replacement's own ID once CompleteReplacement has made it the
 	// allocation's. See Allocation.instanceCorrelation.
 	InstanceCorrelationID string `json:"-"`
+	// EgressAddress is the allocation's own public egress address, where
+	// its driver keeps one across instances (infraprovision.EgressAddresser,
+	// #688): recorded once it is first attached, and the same after every
+	// replacement. Empty where the driver gives each instance its own, so a
+	// replacement changes the exit's egress IP.
+	EgressAddress string `json:"egress_address,omitempty"`
 	// RekeyAttempts counts ADR-0073 re-keys since the aven was last ready
 	// for rekeyAttemptsResetAfter; RekeyLaunchedAt is set once the current
 	// attempt has restarted the instance, and cleared on leaving rekeying.
