@@ -23,6 +23,10 @@ type avenAllocationStore interface {
 	List(context.Context) ([]avenalloc.Allocation, error)
 	RequestDeprovision(ctx context.Context, id string, expectedRevision uint64) (*avenalloc.Allocation, error)
 	Delete(ctx context.Context, id string, expectedRevision uint64) error
+	// RequestReplace/RetryReplacement start and resume a make-before-break
+	// version replacement (#687); see avenalloc.Store's own doc comments.
+	RequestReplace(ctx context.Context, id string, expectedRevision uint64, desiredImage string) (*avenalloc.Allocation, error)
+	RetryReplacement(ctx context.Context, id string, expectedRevision uint64) (*avenalloc.Allocation, error)
 }
 
 type AvenAllocationOptions struct {
@@ -81,6 +85,10 @@ func RegisterAvenAllocationEndpoints(router *mux.Router, manager permissions.Man
 		switch mux.CurrentRoute(r).GetName() {
 		case "aven-allocation-deprovision":
 			handleAvenAllocationDeprovision(w, r, ctx, store)
+		case "aven-allocation-replace":
+			handleAvenAllocationReplace(w, r, ctx, store)
+		case "aven-allocation-retry-replacement":
+			handleAvenAllocationRetryReplacement(w, r, ctx, store)
 		default:
 			switch r.Method {
 			case http.MethodGet:
@@ -107,6 +115,8 @@ func RegisterAvenAllocationEndpoints(router *mux.Router, manager permissions.Man
 	}
 	routes.HandleFunc("", handle).Methods(http.MethodGet, http.MethodPost, http.MethodOptions)
 	routes.HandleFunc("/{id}/deprovision", handle).Methods(http.MethodPost, http.MethodOptions).Name("aven-allocation-deprovision")
+	routes.HandleFunc("/{id}/replace", handle).Methods(http.MethodPut, http.MethodOptions).Name("aven-allocation-replace")
+	routes.HandleFunc("/{id}/retry-replacement", handle).Methods(http.MethodPost, http.MethodOptions).Name("aven-allocation-retry-replacement")
 	routes.HandleFunc("/{id}", handle).Methods(http.MethodDelete, http.MethodOptions)
 }
 
@@ -153,6 +163,56 @@ func handleAvenAllocationDeprovision(w http.ResponseWriter, r *http.Request, ctx
 		return
 	}
 	allocation, err := store.RequestDeprovision(ctx, mux.Vars(r)["id"], *request.ExpectedRevision)
+	if err != nil {
+		avenAllocationError(ctx, w, err)
+		return
+	}
+	util.WriteJSONObject(ctx, w, allocation)
+}
+
+// handleAvenAllocationReplace starts moving a ready Aven to desired_image
+// make-before-break (#687): the in-process worker launches the new instance
+// next to the old one and moves clients over before the old one stops.
+// store.RequestReplace enforces state == ready, no replacement already in
+// flight, and a real change.
+func handleAvenAllocationReplace(w http.ResponseWriter, r *http.Request, ctx context.Context, store avenAllocationStore) {
+	var request struct {
+		ExpectedRevision *uint64 `json:"revision"`
+		DesiredImage     string  `json:"desired_image"`
+	}
+	if !decodeRelayAllocationRequest(w, r, 1024, &request) {
+		return
+	}
+	if request.ExpectedRevision == nil {
+		util.WriteErrorResponse("revision is required", http.StatusBadRequest, w)
+		return
+	}
+	if request.DesiredImage == "" {
+		util.WriteErrorResponse("desired_image is required", http.StatusBadRequest, w)
+		return
+	}
+	allocation, err := store.RequestReplace(ctx, mux.Vars(r)["id"], *request.ExpectedRevision, request.DesiredImage)
+	if err != nil {
+		avenAllocationError(ctx, w, err)
+		return
+	}
+	util.WriteJSONObject(ctx, w, allocation)
+}
+
+// handleAvenAllocationRetryReplacement resumes a failed replacement from
+// the step it failed at, never launching a second new instance.
+func handleAvenAllocationRetryReplacement(w http.ResponseWriter, r *http.Request, ctx context.Context, store avenAllocationStore) {
+	var request struct {
+		ExpectedRevision *uint64 `json:"revision"`
+	}
+	if !decodeRelayAllocationRequest(w, r, 256, &request) {
+		return
+	}
+	if request.ExpectedRevision == nil {
+		util.WriteErrorResponse("revision is required", http.StatusBadRequest, w)
+		return
+	}
+	allocation, err := store.RetryReplacement(ctx, mux.Vars(r)["id"], *request.ExpectedRevision)
 	if err != nil {
 		avenAllocationError(ctx, w, err)
 		return

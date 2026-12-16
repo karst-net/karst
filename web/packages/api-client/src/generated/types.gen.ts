@@ -772,6 +772,39 @@ export type AvenAllocation = {
      * The routes the aven offers
      */
     readonly route_ids?: Array<string>;
+    /**
+     * #687: the image a replacement in flight is moving to. Empty when none is.
+     */
+    readonly desired_image?: string;
+    /**
+     * #687: empty means no replacement is in flight. Never changes state, group or routes. Until the new aven is past admitting no other device is offered it; advertising marks the running one retiring; confirming waits for its traffic to stop and the change to reach online devices, or a deadline; retiring and destroying remove it.
+     */
+    readonly replacement_state?: 'provisioning' | 'enrolling' | 'admitting' | 'advertising' | 'confirming' | 'retiring' | 'destroying' | 'failed';
+    /**
+     * The new instance
+     */
+    readonly replacement_instance_id?: string;
+    /**
+     * The peer the new instance enrolled as. peer_id keeps naming the running one until the replacement completes.
+     */
+    readonly replacement_peer_id?: string;
+    /**
+     * Only meaningful while replacement_state is failed; retry-replacement resumes here.
+     */
+    readonly replacement_failed_step?: 'provisioning' | 'enrolling' | 'admitting' | 'advertising' | 'confirming' | 'retiring' | 'destroying';
+    readonly replacement_failure_reason?: string;
+    /**
+     * While confirming: whether the running aven has carried next to nothing on every route for two reports in a row. Absent until read.
+     */
+    readonly replacement_traffic_quiet?: boolean;
+    /**
+     * Of replacement_devices_online, how many have been sent the netmap that marks the running aven retiring.
+     */
+    readonly replacement_devices_reached?: number;
+    /**
+     * The account's devices online while confirming.
+     */
+    readonly replacement_devices_online?: number;
     readonly revision?: number;
     readonly created_at?: string;
     readonly updated_at?: string;
@@ -3702,6 +3735,84 @@ export type DeprovisionAvenAllocationResponses = {
 };
 
 export type DeprovisionAvenAllocationResponse = DeprovisionAvenAllocationResponses[keyof DeprovisionAvenAllocationResponses];
+
+export type ReplaceAvenAllocationData = {
+    body: {
+        revision: number;
+        /**
+         * The image to move to. A bare release tag is expanded to `ghcr.io/karst-net/karstd:<tag>`, as for `image` on creation.
+         */
+        desired_image: string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/aven-allocations/{id}/replace';
+};
+
+export type ReplaceAvenAllocationErrors = {
+    /**
+     * Allocation revision changed.
+     */
+    409: unknown;
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type ReplaceAvenAllocationError = ReplaceAvenAllocationErrors[keyof ReplaceAvenAllocationErrors];
+
+export type ReplaceAvenAllocationResponses = {
+    /**
+     * Replacement started
+     */
+    200: AvenAllocation;
+};
+
+export type ReplaceAvenAllocationResponse = ReplaceAvenAllocationResponses[keyof ReplaceAvenAllocationResponses];
+
+export type RetryAvenAllocationReplacementData = {
+    body: {
+        revision: number;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/aven-allocations/{id}/retry-replacement';
+};
+
+export type RetryAvenAllocationReplacementErrors = {
+    /**
+     * Allocation revision changed.
+     */
+    409: unknown;
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type RetryAvenAllocationReplacementError = RetryAvenAllocationReplacementErrors[keyof RetryAvenAllocationReplacementErrors];
+
+export type RetryAvenAllocationReplacementResponses = {
+    /**
+     * Replacement resumed
+     */
+    200: AvenAllocation;
+};
+
+export type RetryAvenAllocationReplacementResponse = RetryAvenAllocationReplacementResponses[keyof RetryAvenAllocationReplacementResponses];
 
 export type ListEstavelleAllocationsData = {
     body?: never;

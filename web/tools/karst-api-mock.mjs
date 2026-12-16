@@ -704,6 +704,29 @@ const server = http.createServer((request, response) => {
       return json(response, 200, allocation);
     });
   }
+  // #687: make-before-break version change. The mock only records the
+  // request; nothing advances replacement_state on its own.
+  const avenReplaceMatch = karst.match(/^\/aven-allocations\/([^/]+)\/(replace|retry-replacement)$/);
+  if (avenReplaceMatch && ((avenReplaceMatch[2] === "replace" && method === "PUT") || (avenReplaceMatch[2] === "retry-replacement" && method === "POST"))) {
+    return readBody(request).then((body) => {
+      const allocation = avenAllocations.find((item) => item.id === avenReplaceMatch[1]);
+      if (!allocation) return error(response, 404, "not_found", "aven allocation not found");
+      if (body.revision !== allocation.revision) return error(response, 409, "already_exists", "allocation changed; reload before retrying");
+      if (allocation.state !== "ready") return error(response, 422, "invalid_argument", "the aven must be ready");
+      if (avenReplaceMatch[2] === "retry-replacement") {
+        if (allocation.replacement_state !== "failed") return error(response, 422, "invalid_argument", "no failed replacement to retry");
+        allocation.replacement_state = allocation.replacement_failed_step; delete allocation.replacement_failed_step; delete allocation.replacement_failure_reason;
+      } else {
+        if (!body.desired_image) return error(response, 400, "invalid_argument", "desired_image is required");
+        if (allocation.replacement_state) return error(response, 422, "invalid_argument", "a version replacement is already in progress");
+        const image = /[/@]/.test(body.desired_image) ? body.desired_image : `ghcr.io/karst-net/karstd:${body.desired_image}`;
+        if (image === allocation.image) return error(response, 422, "invalid_argument", `the aven already runs ${image}`);
+        allocation.desired_image = image; allocation.replacement_state = "provisioning";
+      }
+      allocation.revision += 1;
+      return json(response, 200, allocation);
+    });
+  }
   const avenMatch = karst.match(/^\/aven-allocations\/([^/]+)$/);
   if (avenMatch && method === "DELETE") {
     const allocation = avenAllocations.find((item) => item.id === avenMatch[1]);

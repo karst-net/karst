@@ -281,6 +281,10 @@ export const api = {
   allocateAven: (draft: AvenAllocationRequest) => request<AvenAllocation>("/aven-allocations", { method: "POST", body: body(draft) }),
   deprovisionAvenAllocation: (id: string, revision: number) => request<AvenAllocation>(`/aven-allocations/${encodeURIComponent(id)}/deprovision`, { method: "POST", body: body({ revision, acknowledge_deprovision: true }) }),
   deleteAvenAllocation: (id: string, revision: number) => request<void>(`/aven-allocations/${encodeURIComponent(id)}?revision=${revision}`, { method: "DELETE" }),
+  // #687: move a ready aven to another karstd image, make-before-break. Its
+  // state, group and routes never change, only replacement_state.
+  replaceAvenAllocation: (id: string, revision: number, desiredImage: string) => request<AvenAllocation>(`/aven-allocations/${encodeURIComponent(id)}/replace`, { method: "PUT", body: body({ revision, desired_image: desiredImage }) }),
+  retryAvenAllocationReplacement: (id: string, revision: number) => request<AvenAllocation>(`/aven-allocations/${encodeURIComponent(id)}/retry-replacement`, { method: "POST", body: body({ revision }) }),
 
   // ── estavelle allocation (ADR-0063, #455) ───────────────────────────────────
   estavelleAllocations: () => request<EstavelleAllocation[]>("/estavelle-allocations"),

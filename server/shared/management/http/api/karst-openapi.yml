@@ -757,6 +757,46 @@ paths:
         '409': {description: Allocation revision changed.}
         '422': {$ref: '#/components/responses/ValidationError'}
         default: {$ref: '#/components/responses/Error'}
+  /aven-allocations/{id}/replace:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    put:
+      operationId: replaceAvenAllocation
+      tags: [estavelles]
+      description: "#687: move a ready aven to a different karstd image, make-before-break. Control launches a new instance next to the running one and offers it to no other device until it reports itself forwarding on every route; then marks the running one retiring, waits for its traffic to stop and the change to reach online devices (or a deadline), and only then removes and destroys it. The allocation's state, group and routes never change, so a device's selected exit is the same route throughout."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, desired_image]
+              properties:
+                revision: {type: integer, minimum: 0}
+                desired_image: {type: string, minLength: 1, description: "The image to move to. A bare release tag is expanded to `ghcr.io/karst-net/karstd:<tag>`, as for `image` on creation."}
+      responses:
+        '200': {description: Replacement started, content: {application/json: {schema: {$ref: '#/components/schemas/AvenAllocation'}}}}
+        '409': {description: Allocation revision changed.}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
+  /aven-allocations/{id}/retry-replacement:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      operationId: retryAvenAllocationReplacement
+      tags: [estavelles]
+      description: Resume a replacement that reached replacement_state failed, from the step it failed at. Never launches a second new instance.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [revision], properties: {revision: {type: integer, minimum: 0}}}
+      responses:
+        '200': {description: Replacement resumed, content: {application/json: {schema: {$ref: '#/components/schemas/AvenAllocation'}}}}
+        '409': {description: Allocation revision changed.}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/Error'}
   /estavelle-allocations:
     get:
       operationId: listEstavelleAllocations
@@ -2384,6 +2424,15 @@ components:
         instance_id: {type: string, readOnly: true, description: The driver-reported instance (stack, pod or dispatched job).}
         peer_id: {type: string, readOnly: true, description: The peer the instance enrolled as, once bound.}
         route_ids: {type: array, readOnly: true, items: {type: string}, description: The routes the aven offers, once ready.}
+        desired_image: {type: string, readOnly: true, description: "#687: the image a replacement in flight is moving to. Empty when none is."}
+        replacement_state: {type: string, readOnly: true, enum: [provisioning, enrolling, admitting, advertising, confirming, retiring, destroying, failed], description: "#687: empty means no replacement is in flight. Never changes state, group or routes. Until the new aven is past admitting no other device is offered it; advertising marks the running one retiring; confirming waits for its traffic to stop and the change to reach online devices, or a deadline; retiring and destroying remove it."}
+        replacement_instance_id: {type: string, readOnly: true, description: The new instance, once launched. instance_id keeps naming the running one until the replacement completes.}
+        replacement_peer_id: {type: string, readOnly: true, description: The peer the new instance enrolled as. peer_id keeps naming the running one until the replacement completes.}
+        replacement_failed_step: {type: string, readOnly: true, enum: [provisioning, enrolling, admitting, advertising, confirming, retiring, destroying], description: Only meaningful while replacement_state is failed; retry-replacement resumes here.}
+        replacement_failure_reason: {type: string, readOnly: true}
+        replacement_traffic_quiet: {type: boolean, readOnly: true, description: "While confirming: whether the running aven has carried next to nothing on every route for two reports in a row. Absent until read."}
+        replacement_devices_reached: {type: integer, minimum: 0, readOnly: true, description: "Of replacement_devices_online, how many have been sent the netmap that marks the running aven retiring."}
+        replacement_devices_online: {type: integer, minimum: 0, readOnly: true, description: The account's devices online while confirming.}
         revision: {type: integer, minimum: 0, readOnly: true}
         created_at: {type: string, format: date-time, readOnly: true}
         updated_at: {type: string, format: date-time, readOnly: true}

@@ -5,6 +5,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/netbirdio/netbird/management/internals/karst/avenalloc"
 	"github.com/netbirdio/netbird/management/internals/karst/infraconnections"
@@ -22,6 +24,12 @@ import (
 
 func avenAllocationRouter(t *testing.T, role types.UserRole) (*mux.Router, *avenalloc.Store) {
 	t.Helper()
+	router, store, _ := avenAllocationRouterWithDB(t, role)
+	return router, store
+}
+
+func avenAllocationRouterWithDB(t *testing.T, role types.UserRole) (*mux.Router, *avenalloc.Store, *gorm.DB) {
+	t.Helper()
 	e := estavelleAllocationFixture(t)
 	// An aven needs an EC2-backed AWS connection (GitHub issue #607).
 	require.NoError(t, e.db.Model(&infraconnections.Placement{}).Where("connection_id = ?", "conn-1").
@@ -31,7 +39,7 @@ func avenAllocationRouter(t *testing.T, role types.UserRole) (*mux.Router, *aven
 	store.SetMaxConcurrentAllocations(10)
 	router := mux.NewRouter()
 	RegisterAvenAllocationEndpoints(router, scanPermissions{role: role}, store)
-	return router, store
+	return router, store, e.db
 }
 
 func avenRequest(router *mux.Router, method, path, body string) *httptest.ResponseRecorder {
@@ -86,10 +94,50 @@ func TestAvenAllocationAPIIsAdminOnly(t *testing.T) {
 				{http.MethodPost, "", avenDraft},
 				{http.MethodPost, "/x/deprovision", `{"revision":1,"acknowledge_deprovision":true}`},
 				{http.MethodDelete, "/x?revision=1", ""},
+				{http.MethodPut, "/x/replace", `{"revision":1,"desired_image":"v2"}`},
+				{http.MethodPost, "/x/retry-replacement", `{"revision":1}`},
 			} {
 				w := avenRequest(router, call.method, call.path, call.body)
 				require.Equal(t, http.StatusForbidden, w.Code, "%s %s %s: %s", role, call.method, call.path, w.Body.String())
 			}
 		})
 	}
+}
+
+// #687: a ready Aven's version is replaced through the API; one already
+// being replaced, or not ready, is refused; a failed one is retried.
+func TestAvenAllocationAPIReplacesAReadyAvensVersion(t *testing.T) {
+	router, _, db := avenAllocationRouterWithDB(t, types.UserRoleAdmin)
+	w := avenRequest(router, http.MethodPost, "", avenDraft)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var created avenalloc.Allocation
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+
+	w = avenRequest(router, http.MethodPut, "/"+created.ID+"/replace", fmt.Sprintf(`{"revision":%d,"desired_image":"v2"}`, created.Revision))
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, "not ready yet: %s", w.Body.String())
+
+	require.NoError(t, db.Model(&avenalloc.Allocation{}).Where("id = ?", created.ID).
+		Updates(map[string]any{"state": avenalloc.StateReady, "peer_id": "peer-1"}).Error)
+	w = avenRequest(router, http.MethodPut, "/"+created.ID+"/replace", fmt.Sprintf(`{"revision":%d}`, created.Revision))
+	require.Equal(t, http.StatusBadRequest, w.Code, "no image: %s", w.Body.String())
+	w = avenRequest(router, http.MethodPut, "/"+created.ID+"/replace", fmt.Sprintf(`{"revision":%d,"desired_image":"v2"}`, created.Revision))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var replacing avenalloc.Allocation
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &replacing))
+	require.Equal(t, avenalloc.ReplacementStateProvisioning, replacing.ReplacementState)
+	require.Equal(t, "ghcr.io/karst-net/karstd:v2", replacing.DesiredImage)
+	require.NotContains(t, w.Body.String(), "peer_key", "peer keys are never returned")
+
+	w = avenRequest(router, http.MethodPut, "/"+created.ID+"/replace", fmt.Sprintf(`{"revision":%d,"desired_image":"v3"}`, replacing.Revision))
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, "already in progress: %s", w.Body.String())
+	w = avenRequest(router, http.MethodPost, "/"+created.ID+"/retry-replacement", fmt.Sprintf(`{"revision":%d}`, replacing.Revision))
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, "nothing failed: %s", w.Body.String())
+
+	require.NoError(t, db.Model(&avenalloc.Allocation{}).Where("id = ?", created.ID).
+		Updates(map[string]any{"replacement_state": avenalloc.ReplacementStateFailed, "replacement_failed_step": avenalloc.ReplacementStateAdmitting}).Error)
+	w = avenRequest(router, http.MethodPost, "/"+created.ID+"/retry-replacement", fmt.Sprintf(`{"revision":%d}`, replacing.Revision))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var retried avenalloc.Allocation
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &retried))
+	require.Equal(t, avenalloc.ReplacementStateAdmitting, retried.ReplacementState)
 }

@@ -36,3 +36,34 @@ export function avenCapabilities(allocation: Pick<AvenAllocation, "exit_v4" | "e
 export function parseSubnets(text: string): string[] {
   return text.split(/[\s,]+/).map(part => part.trim()).filter(Boolean);
 }
+
+/** #687's make-before-break version replacement, as a second status line.
+ * null means none is in flight. Nothing is said about a confirming reading
+ * until it has been taken, so a missing one never shows as zero. */
+export function avenReplacementStatus(allocation: AvenAllocation): { state: StatusState; label: string } | null {
+  const target = allocation.desired_image ? ` to ${allocation.desired_image.split(":").pop()}` : "";
+  switch (allocation.replacement_state) {
+    case undefined: return null;
+    case "provisioning": return { state: "unknown", label: `Changing version${target}: launching the new node` };
+    case "enrolling": return { state: "unknown", label: `Changing version${target}: waiting for the new node to enroll` };
+    case "admitting": return { state: "unknown", label: `Changing version${target}: waiting for the new node to forward — clients still use the current one` };
+    case "advertising": return { state: "unknown", label: `Changing version${target}: moving clients to the new node` };
+    case "confirming": return { state: "unknown", label: `Changing version${target}: moving clients to the new node${confirming(allocation)}` };
+    case "retiring": return { state: "warning", label: `Changing version${target}: removing the previous node` };
+    case "destroying": return { state: "warning", label: `Changing version${target}: destroying the previous instance` };
+    case "failed": return { state: "danger", label: `Version change failed${allocation.replacement_failed_step ? ` at ${allocation.replacement_failed_step}` : ""}: ${allocation.replacement_failure_reason || "no reason reported"}. The current node keeps serving.` };
+    default: return { state: "unknown", label: allocation.replacement_state };
+  }
+}
+
+function confirming(allocation: AvenAllocation): string {
+  const parts: string[] = [];
+  if (allocation.replacement_traffic_quiet !== undefined) {
+    parts.push(allocation.replacement_traffic_quiet ? "previous node idle" : "previous node still carrying traffic");
+  }
+  if (allocation.replacement_devices_online !== undefined) {
+    const online = allocation.replacement_devices_online;
+    parts.push(`${allocation.replacement_devices_reached ?? 0} of ${online} online ${online === 1 ? "device" : "devices"} updated`);
+  }
+  return parts.length ? ` (${parts.join(", ")})` : "";
+}
