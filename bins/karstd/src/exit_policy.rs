@@ -10,6 +10,11 @@
 //! last and removed first, so partial setup/cleanup cannot capture Karst's own
 //! transport.
 //!
+//! **Once active, a change to the escapes touches only the escapes** (#687).
+//! Peer endpoints are escapes, so the set changes whenever a peer arrives,
+//! leaves or moves; rebuilding the whole policy for that lifted the catch-all
+//! lookup for the length of the rebuild, and the exit failed open meanwhile.
+//!
 //! **All three priorities sit below 32766.** Every network namespace and host
 //! carries the kernel's own unconditional `32766: from all lookup main` rule
 //! (and `32767: from all lookup default`) whether or not Karst has ever run.
@@ -37,7 +42,7 @@
 //! `exit_peer_established`, which reads `Engine::status()` and needs no
 //! network probe.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::IpAddr;
 use std::process::{Command, Stdio};
@@ -99,13 +104,18 @@ impl Family {
 #[derive(Debug)]
 struct State<B> {
     backend: B,
-    undo: Vec<Vec<String>>,
+    /// Delete commands for the exit table's default route, the main-table
+    /// rule and the catch-all exit lookup, in the order they were installed.
+    base: Vec<Vec<String>>,
+    /// Each installed escape rule's address and the priority it holds. An
+    /// address keeps its priority for as long as it stays an escape, so a
+    /// change to the set touches only the rules that changed.
+    escape_rules: BTreeMap<IpAddr, u32>,
     active: Option<Family>,
-    escapes: BTreeSet<IpAddr>,
+    interface: String,
 }
 
 impl<B: Backend> State<B> {
-    #[allow(clippy::too_many_lines)]
     fn activate(
         &mut self,
         interface: &str,
@@ -125,175 +135,212 @@ impl<B: Backend> State<B> {
                 ),
             ));
         }
-        if self.active == Some(family) && self.escapes == escapes {
-            return Ok(());
+        // **Already active: change only the escapes** (#687). Peer endpoints
+        // are escapes, so the set changes whenever a peer arrives, leaves or
+        // moves its endpoint. Tearing everything down and rebuilding it for
+        // that lifted the catch-all exit lookup for the length of the rebuild,
+        // and in that window the recipient's traffic left from its own address
+        // through the main table's default: the exit failed open on every
+        // endpoint change. The exit table's route and both other rules stay
+        // exactly as they are, so traffic keeps going into the tunnel
+        // throughout.
+        if self.active == Some(family) && self.interface == interface {
+            return self.update_escapes(family, &escapes);
         }
         self.clear();
         self.backend.run(&["-Version".to_owned()])?;
-
-        let mut applied = Vec::new();
-        let mut apply = |add: Vec<String>, delete: Vec<String>| -> io::Result<()> {
-            // Best-effort delete before every add, not only the route below:
-            // a crashed prior instance leaves its route *and* every rule
-            // behind under Karst's own protocol marker — `Drop` does not run
-            // under `SIGKILL` — and `ip rule add`, unlike `nft add table`, is
-            // not idempotent against an exact duplicate. Without this, a bare
-            // crash and restart with no netmap change at all made every one
-            // of these five installs fail with "File exists" and the whole
-            // activation roll back, leaving a previously-consented exit route
-            // permanently dormant until something *else* changed enough to
-            // retry — found by `bins/karstd/tests/aquifer.rs`'s own crash-
-            // recovery row, which is the only one that restarts a node with
-            // truly nothing about its config or netmap different from before.
-            let _ = self.backend.run(&delete);
-            self.backend.run(&add)?;
-            applied.push(delete);
-            Ok(())
-        };
-        let flag = family.flag().to_owned();
-        if let Err(error) = apply(
-            strings(&[
-                family.flag(),
-                "route",
-                "add",
-                "default",
-                "dev",
-                interface,
-                "table",
-                TABLE,
-                "proto",
-                PROTOCOL,
-            ]),
-            strings(&[
-                family.flag(),
-                "route",
-                "del",
-                "default",
-                "dev",
-                interface,
-                "table",
-                TABLE,
-                "proto",
-                PROTOCOL,
-            ]),
-        ) {
-            rollback(&mut self.backend, &mut applied);
-            return Err(error);
-        }
-
-        for (offset, address) in escapes.iter().enumerate() {
-            let priority = ESCAPE_PRIORITY + u32::try_from(offset).unwrap_or(u32::MAX);
-            let destination = format!("{address}/{}", family.host_len());
-            if let Err(error) = apply(
-                vec![
-                    flag.clone(),
-                    "rule".into(),
-                    "add".into(),
-                    "priority".into(),
-                    priority.to_string(),
-                    "to".into(),
-                    destination.clone(),
-                    "lookup".into(),
-                    "main".into(),
-                    "protocol".into(),
-                    PROTOCOL.into(),
-                ],
-                vec![
-                    flag.clone(),
-                    "rule".into(),
-                    "del".into(),
-                    "priority".into(),
-                    priority.to_string(),
-                    "to".into(),
-                    destination,
-                    "lookup".into(),
-                    "main".into(),
-                    "protocol".into(),
-                    PROTOCOL.into(),
-                ],
-            ) {
-                rollback(&mut self.backend, &mut applied);
-                return Err(error);
+        match self.install_all(interface, family, &escapes) {
+            Ok(()) => {
+                self.active = Some(family);
+                interface.clone_into(&mut self.interface);
+                Ok(())
+            }
+            Err(error) => {
+                self.clear();
+                Err(error)
             }
         }
+    }
 
-        if let Err(error) = apply(
-            strings(&[
-                family.flag(),
-                "rule",
-                "add",
-                "priority",
-                &MAIN_PRIORITY.to_string(),
-                "lookup",
-                "main",
-                "suppress_prefixlength",
-                "0",
-                "protocol",
-                PROTOCOL,
-            ]),
-            strings(&[
-                family.flag(),
-                "rule",
-                "del",
-                "priority",
-                &MAIN_PRIORITY.to_string(),
-                "lookup",
-                "main",
-                "suppress_prefixlength",
-                "0",
-                "protocol",
-                PROTOCOL,
-            ]),
-        ) {
-            rollback(&mut self.backend, &mut applied);
-            return Err(error);
+    /// The route, every escape, the main-table rule and, last, the catch-all
+    /// exit lookup: until that succeeds, ordinary traffic continues to use the
+    /// host's original main-table default. What is installed is recorded as
+    /// it goes, so [`State::clear`] can remove it after a failure.
+    fn install_all(
+        &mut self,
+        interface: &str,
+        family: Family,
+        escapes: &BTreeSet<IpAddr>,
+    ) -> io::Result<()> {
+        install(&mut self.backend, &exit_route(family, "add", interface))?;
+        self.base.push(exit_route(family, "del", interface));
+        self.update_escapes(family, escapes)?;
+        install(&mut self.backend, &main_rule(family, "add"))?;
+        self.base.push(main_rule(family, "del"));
+        // Load-bearing last operation.
+        install(&mut self.backend, &exit_rule(family, "add"))?;
+        self.base.push(exit_rule(family, "del"));
+        Ok(())
+    }
+
+    /// Make the installed escape rules exactly `wanted`, touching only the
+    /// ones that differ. Stale rules go first, which frees their priorities
+    /// for the new ones and keeps the total within [`MAX_ESCAPES`].
+    ///
+    /// On an error the rules installed so far stay recorded and the exit stays
+    /// as it was, closed: the next reconcile sees a set that still differs and
+    /// tries again.
+    fn update_escapes(&mut self, family: Family, wanted: &BTreeSet<IpAddr>) -> io::Result<()> {
+        let stale: Vec<(IpAddr, u32)> = self
+            .escape_rules
+            .iter()
+            .filter(|(address, _)| !wanted.contains(address))
+            .map(|(address, priority)| (*address, *priority))
+            .collect();
+        for (address, priority) in stale {
+            if let Err(error) = self
+                .backend
+                .run(&escape_rule(family, "del", priority, address))
+            {
+                tracing::warn!(error = %error, %address, "could not remove exit escape rule");
+            }
+            self.escape_rules.remove(&address);
         }
-
-        // Load-bearing last operation: until this succeeds, ordinary traffic
-        // continues to use the host's original main-table default.
-        if let Err(error) = apply(
-            strings(&[
-                family.flag(),
-                "rule",
-                "add",
-                "priority",
-                &EXIT_PRIORITY.to_string(),
-                "lookup",
-                TABLE,
-                "protocol",
-                PROTOCOL,
-            ]),
-            strings(&[
-                family.flag(),
-                "rule",
-                "del",
-                "priority",
-                &EXIT_PRIORITY.to_string(),
-                "lookup",
-                TABLE,
-                "protocol",
-                PROTOCOL,
-            ]),
-        ) {
-            rollback(&mut self.backend, &mut applied);
-            return Err(error);
+        for address in wanted {
+            if self.escape_rules.contains_key(address) {
+                continue;
+            }
+            let priority = (ESCAPE_PRIORITY..MAIN_PRIORITY)
+                .find(|slot| !self.escape_rules.values().any(|taken| taken == slot))
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("no free escape priority below {MAIN_PRIORITY}"),
+                    )
+                })?;
+            install(
+                &mut self.backend,
+                &escape_rule(family, "add", priority, *address),
+            )?;
+            self.escape_rules.insert(*address, priority);
         }
-
-        self.undo = applied;
-        self.active = Some(family);
-        self.escapes = escapes;
         Ok(())
     }
 
     fn clear(&mut self) {
-        rollback(&mut self.backend, &mut self.undo);
+        // The catch-all exit lookup first (it is last in `base`), so nothing
+        // is captured while the rest goes; the route last.
+        let route = if self.base.is_empty() {
+            None
+        } else {
+            Some(self.base.remove(0))
+        };
+        rollback(&mut self.backend, &mut self.base);
+        for (address, priority) in std::mem::take(&mut self.escape_rules) {
+            let family = if address.is_ipv4() {
+                Family::V4
+            } else {
+                Family::V6
+            };
+            if let Err(error) = self
+                .backend
+                .run(&escape_rule(family, "del", priority, address))
+            {
+                tracing::warn!(error = %error, %address, "could not remove exit escape rule");
+            }
+        }
+        if let Some(route) = route {
+            if let Err(error) = self.backend.run(&route) {
+                tracing::warn!(error = %error, "could not remove exit policy route");
+            }
+        }
         self.active = None;
-        self.escapes.clear();
+        self.interface.clear();
     }
 }
 
+/// Best-effort delete before every add: a crashed prior instance leaves its
+/// route *and* every rule behind under Karst's own protocol marker — `Drop`
+/// does not run under `SIGKILL` — and `ip rule add`, unlike `nft add table`,
+/// is not idempotent against an exact duplicate. Without this, a bare crash
+/// and restart with no netmap change at all made every install fail with
+/// "File exists" and the whole activation roll back, leaving a
+/// previously-consented exit route permanently dormant until something *else*
+/// changed enough to retry — found by `bins/karstd/tests/aquifer.rs`'s own
+/// crash-recovery row, which is the only one that restarts a node with truly
+/// nothing about its config or netmap different from before.
+fn install(backend: &mut impl Backend, add: &[String]) -> io::Result<()> {
+    let mut delete = add.to_vec();
+    if let Some(verb) = delete.get_mut(2) {
+        "del".clone_into(verb);
+    }
+    let _ = backend.run(&delete);
+    backend.run(add)
+}
+
+fn exit_route(family: Family, verb: &str, interface: &str) -> Vec<String> {
+    strings(&[
+        family.flag(),
+        "route",
+        verb,
+        "default",
+        "dev",
+        interface,
+        "table",
+        TABLE,
+        "proto",
+        PROTOCOL,
+    ])
+}
+
+fn escape_rule(family: Family, verb: &str, priority: u32, address: IpAddr) -> Vec<String> {
+    strings(&[
+        family.flag(),
+        "rule",
+        verb,
+        "priority",
+        &priority.to_string(),
+        "to",
+        &format!("{address}/{}", family.host_len()),
+        "lookup",
+        "main",
+        "protocol",
+        PROTOCOL,
+    ])
+}
+
+fn main_rule(family: Family, verb: &str) -> Vec<String> {
+    strings(&[
+        family.flag(),
+        "rule",
+        verb,
+        "priority",
+        &MAIN_PRIORITY.to_string(),
+        "lookup",
+        "main",
+        "suppress_prefixlength",
+        "0",
+        "protocol",
+        PROTOCOL,
+    ])
+}
+
+fn exit_rule(family: Family, verb: &str) -> Vec<String> {
+    strings(&[
+        family.flag(),
+        "rule",
+        verb,
+        "priority",
+        &EXIT_PRIORITY.to_string(),
+        "lookup",
+        TABLE,
+        "protocol",
+        PROTOCOL,
+    ])
+}
+
 fn rollback(backend: &mut impl Backend, undo: &mut Vec<Vec<String>>) {
-    // Reverse order removes the catch-all exit lookup before any escape.
+    // Reverse order removes the catch-all exit lookup before the rest.
     while let Some(command) = undo.pop() {
         if let Err(error) = backend.run(&command) {
             tracing::warn!(error = %error, "could not remove exit policy rule");
@@ -312,9 +359,10 @@ impl Default for Manager {
     fn default() -> Self {
         Self(State {
             backend: Host,
-            undo: Vec::new(),
+            base: Vec::new(),
+            escape_rules: BTreeMap::new(),
             active: None,
-            escapes: BTreeSet::new(),
+            interface: String::new(),
         })
     }
 }
@@ -431,9 +479,10 @@ mod tests {
     fn state(mock: Mock) -> State<Mock> {
         State {
             backend: mock,
-            undo: Vec::new(),
+            base: Vec::new(),
+            escape_rules: BTreeMap::new(),
             active: None,
-            escapes: BTreeSet::new(),
+            interface: String::new(),
         }
     }
 
@@ -468,7 +517,8 @@ mod tests {
         });
         let escapes = ["192.0.2.10".parse().unwrap()].into_iter().collect();
         assert!(state.activate("karst0", Family::V4, escapes).is_err());
-        assert!(state.undo.is_empty());
+        assert!(state.base.is_empty());
+        assert!(state.escape_rules.is_empty());
         assert_eq!(state.active, None);
         assert!(state
             .backend
@@ -533,6 +583,166 @@ mod tests {
             .join(" ");
         assert!(all.contains("2001:db8::10/128"));
         assert!(!all.contains("192.0.2.10/32"));
+    }
+
+    fn addresses(list: &[&str]) -> BTreeSet<IpAddr> {
+        list.iter()
+            .map(|address| address.parse().unwrap())
+            .collect()
+    }
+
+    /// Every command issued from `from` on, joined for matching.
+    fn since(state: &State<Mock>, from: usize) -> Vec<String> {
+        state.backend.commands[from..]
+            .iter()
+            .map(|command| command.join(" "))
+            .collect()
+    }
+
+    /// The exit's route and its two non-escape rules: none of these may be
+    /// deleted while the exit stays selected.
+    fn lifts_the_exit(command: &str) -> bool {
+        command.contains(" del ")
+            && (command.contains("priority 260")
+                || command.contains("priority 250")
+                || command.contains("route del default"))
+    }
+
+    /// **The fail-open window (#687).** Peer endpoints are escapes, so the
+    /// set changes whenever a peer arrives, leaves or moves its endpoint.
+    /// Rebuilding the whole policy for that lifted the catch-all exit lookup
+    /// for the length of the rebuild, and `aquifer.rs`'s Aven replacement row
+    /// caught the recipient's traffic routed out of its own address in that
+    /// window. A change to the escapes must touch the escapes alone.
+    #[test]
+    fn a_changed_escape_set_never_lifts_the_exit() {
+        let mut state = state(Mock::default());
+        state
+            .activate("karst0", Family::V4, addresses(&["192.0.2.10"]))
+            .unwrap();
+
+        for escapes in [
+            &["192.0.2.10", "198.51.100.20"][..],
+            &["198.51.100.20"][..],
+            &["198.51.100.20", "203.0.113.30"][..],
+            &[][..],
+        ] {
+            let from = state.backend.commands.len();
+            state
+                .activate("karst0", Family::V4, addresses(escapes))
+                .unwrap();
+            let issued = since(&state, from);
+            assert!(
+                !issued.iter().any(|command| lifts_the_exit(command)),
+                "changing the escapes to {escapes:?} lifted the exit:\n{}",
+                issued.join("\n")
+            );
+            assert!(
+                !issued.iter().any(|command| command == "-Version"),
+                "changing the escapes to {escapes:?} rebuilt the policy"
+            );
+            assert_eq!(state.active, Some(Family::V4));
+            assert_eq!(
+                state.escape_rules.keys().copied().collect::<BTreeSet<_>>(),
+                addresses(escapes)
+            );
+        }
+    }
+
+    /// An escape keeps its priority while it stays, and a freed priority is
+    /// reused, so the set never outgrows the slots below the main rule.
+    #[test]
+    fn escapes_keep_their_priority_and_reuse_freed_ones() {
+        let mut state = state(Mock::default());
+        state
+            .activate(
+                "karst0",
+                Family::V4,
+                addresses(&["192.0.2.10", "198.51.100.20"]),
+            )
+            .unwrap();
+        let kept = "198.51.100.20".parse().unwrap();
+        assert_eq!(state.escape_rules[&kept], ESCAPE_PRIORITY + 1);
+
+        let from = state.backend.commands.len();
+        state
+            .activate(
+                "karst0",
+                Family::V4,
+                addresses(&["198.51.100.20", "203.0.113.30"]),
+            )
+            .unwrap();
+        assert_eq!(state.escape_rules[&kept], ESCAPE_PRIORITY + 1);
+        assert_eq!(
+            state.escape_rules[&"203.0.113.30".parse().unwrap()],
+            ESCAPE_PRIORITY
+        );
+        assert_eq!(
+            since(&state, from),
+            vec![
+                "-4 rule del priority 100 to 192.0.2.10/32 lookup main protocol 186",
+                "-4 rule del priority 100 to 203.0.113.30/32 lookup main protocol 186",
+                "-4 rule add priority 100 to 203.0.113.30/32 lookup main protocol 186",
+            ]
+        );
+    }
+
+    /// An escape that fails to install leaves the exit closed, not torn
+    /// down, and is tried again by the next reconcile.
+    #[test]
+    fn a_failed_escape_keeps_the_exit_and_is_retried() {
+        let mut state = state(Mock::default());
+        state
+            .activate("karst0", Family::V4, addresses(&["192.0.2.10"]))
+            .unwrap();
+        let from = state.backend.commands.len();
+        // The add that follows the new escape's best-effort delete.
+        state.backend.fail_at = Some(from + 2);
+        let both = addresses(&["192.0.2.10", "198.51.100.20"]);
+        assert!(state.activate("karst0", Family::V4, both.clone()).is_err());
+        assert!(!since(&state, from)
+            .iter()
+            .any(|command| lifts_the_exit(command)));
+        assert_eq!(state.active, Some(Family::V4));
+        assert_eq!(state.escape_rules.len(), 1);
+
+        state.activate("karst0", Family::V4, both.clone()).unwrap();
+        assert_eq!(
+            state.escape_rules.keys().copied().collect::<BTreeSet<_>>(),
+            both
+        );
+    }
+
+    /// Switching family is a different exit, and still rebuilds from clean.
+    #[test]
+    fn a_family_change_rebuilds_the_policy() {
+        let mut state = state(Mock::default());
+        state
+            .activate(
+                "karst0",
+                Family::V4,
+                addresses(&["192.0.2.10", "2001:db8::10"]),
+            )
+            .unwrap();
+        let from = state.backend.commands.len();
+        state
+            .activate(
+                "karst0",
+                Family::V6,
+                addresses(&["192.0.2.10", "2001:db8::10"]),
+            )
+            .unwrap();
+        let issued = since(&state, from);
+        assert!(issued
+            .iter()
+            .any(|command| command.starts_with("-4 rule del priority 260")));
+        assert!(issued.iter().any(|command| command
+            == "-4 rule del priority 100 to 192.0.2.10/32 lookup main protocol 186"));
+        assert!(issued
+            .last()
+            .unwrap()
+            .starts_with("-6 rule add priority 260"));
+        assert_eq!(state.active, Some(Family::V6));
     }
 
     #[test]
