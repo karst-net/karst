@@ -458,17 +458,23 @@ func failAllocation(ctx context.Context, store *Store, allocation Allocation, fr
 	return cause
 }
 
-// replacementCorrelationID is the Create correlation tag a replacement's
-// new instance is provisioned under (issue #560) -- deliberately distinct
-// from allocationID itself, so a Driver's own crash-safe "already live"
-// lookup (awsdriver's describeLiveInstanceByPool, nomaddriver's
-// describeLiveByAllocation) never finds the still-running *old* instance,
-// still tagged under the bare allocation ID, and mistakes it for an
-// already-created replacement. Purely a Go-side tag value this package
-// controls, not a foreign key -- no driver code depends on its shape, only
-// on it being stable across ticks for the same in-flight replacement.
-func replacementCorrelationID(allocationID string) string {
-	return allocationID + "/replace"
+// replacementCorrelation is the Create correlation tag a replacement's new
+// instance is provisioned under (issue #560) -- deliberately distinct from
+// the ID the instance of record was created under, so a Driver's own
+// crash-safe "already live" lookup (awsdriver's describeLiveInstanceByPool,
+// nomaddriver's describeLiveByAllocation, the GCP/Azure/Kubernetes name
+// lookups) never finds the still-running *old* instance and mistakes it
+// for an already-created replacement. RequestReplace stores a fresh one per
+// replacement (issue #724): one shared by every replacement would be found
+// on the instance the previous replacement left behind, and it must be a
+// valid name part for every driver (a VM, instance or pod name). It is
+// stable across ticks for the same in-flight replacement. A replacement
+// requested before the ID was stored keeps the one it started with.
+func replacementCorrelation(allocation Allocation) string {
+	if allocation.ReplacementCorrelationID != "" {
+		return allocation.ReplacementCorrelationID
+	}
+	return allocation.ID + "/replace"
 }
 
 // replacementGrantID names the interim grant that scopes a replacement
@@ -525,7 +531,7 @@ func driveReplacement(ctx scopedContexts, store *Store, deps AllocateDeps, alloc
 }
 
 // replaceProvisionStep creates the new instance at DesiredImage, under
-// replacementCorrelationID rather than the allocation's own ID -- see that
+// replacementCorrelation rather than the allocation's own ID -- see that
 // helper's own doc comment. The old instance (allocation.InstanceID) is
 // never touched here.
 func replaceProvisionStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Allocation) error {
@@ -537,7 +543,7 @@ func replaceProvisionStep(ctx scopedContexts, store *Store, deps AllocateDeps, a
 		return failReplacement(ctx.alloc, store, allocation, ReplacementStateProvisioning,
 			errors.New("KARST_RELAY_ALLOCATE_CONTROL_API_BASE is not configured"))
 	}
-	correlationID := replacementCorrelationID(allocation.ID)
+	correlationID := replacementCorrelation(allocation)
 	token, err := deps.Enroll.MintEstavelleEnrollKey(ctx.alloc, allocation.AccountID, correlationID, enrollTokenExpiry)
 	if err != nil {
 		return failReplacement(ctx.alloc, store, allocation, ReplacementStateProvisioning, err)
