@@ -5480,6 +5480,15 @@ fn an_exit_moves_to_its_avens_replacement_without_leaving_the_tunnel() {
     net.spawn_service(NS_B, "python3", &["-c", &prober], "prober.log");
     std::thread::sleep(Duration::from_secs(3));
 
+    // The window the samplers must cover, on the same clock as their own
+    // timestamps (`time.time()`).
+    let wall = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64())
+    };
+    let began = wall();
+
     // 1. Stand up the replacement, node C, and enroll it into the route held
     //    back: other nodes are offered only A.
     must(&["ip", "netns", "add", NS_C]);
@@ -5577,6 +5586,7 @@ fn an_exit_moves_to_its_avens_replacement_without_leaving_the_tunnel() {
     net.stop_node("a", NS_A);
     // Long enough after the stop for anything still depending on A to show.
     std::thread::sleep(Duration::from_secs(10));
+    let ended = wall();
 
     let samples = net.log("route-sampler.log");
     let probes = net.log("prober.log");
@@ -5614,9 +5624,28 @@ fn an_exit_moves_to_its_avens_replacement_without_leaving_the_tunnel() {
         deselected.join("\n"),
         diagnostics()
     );
+    // The leak check is only as good as its coverage: the sampler must have
+    // run from before the replacement began until after the old Aven was
+    // gone, at least once a second throughout. One a second, not a fixed
+    // count: a round is two subprocesses, slower on a slow runner, and the
+    // window itself is as long as the replacement takes.
+    let stamps: Vec<f64> = samples
+        .lines()
+        .filter_map(|l| l.split_whitespace().next()?.parse().ok())
+        .collect();
+    let (first, last) = (
+        stamps.first().copied().unwrap_or(f64::MAX),
+        stamps.last().copied().unwrap_or(0.0),
+    );
+    let in_window = stamps.iter().filter(|&&t| t >= began && t <= ended).count();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let floor = (ended - began).ceil() as usize;
     assert!(
-        samples.lines().count() > 100,
-        "too few route samples to show anything:\n{}",
+        first <= began && last >= ended - 2.0 && in_window >= floor,
+        "the route sampler did not cover the replacement: {in_window} samples in a \
+         {:.1} s window (at least {floor} needed), first at {first:.3}, last at \
+         {last:.3}, window {began:.3}..{ended:.3}\n{}",
+        ended - began,
         diagnostics()
     );
     // How long new connections failed at a stretch: what the move cost.
@@ -5640,8 +5669,8 @@ fn an_exit_moves_to_its_avens_replacement_without_leaving_the_tunnel() {
         }
     }
     eprintln!(
-        "aven replacement: moved in {move_took:?}; longest probe outage {outage:?}; {} route samples, {} probes",
-        samples.lines().count(),
+        "aven replacement: moved in {move_took:?}; longest probe outage {outage:?}; {in_window} route samples over {:.1} s, {} probes",
+        ended - began,
         probes.lines().count()
     );
     assert_eq!(
