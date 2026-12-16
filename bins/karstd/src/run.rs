@@ -3178,8 +3178,8 @@ async fn relay_receive_loop(
                 return;
             }
         };
-        if !events.is_empty() {
-            if let RelayRole::OnDemand { activity } = &context.role {
+        if let RelayRole::OnDemand { activity } = &context.role {
+            if events.iter().any(keeps_on_demand_open) {
                 activity.store(now_ms(context.common.started), Ordering::Relaxed);
             }
         }
@@ -3364,6 +3364,27 @@ fn on_relay_event(context: &RelayContext<'_>, event: crate::relay::Event, reasm:
     );
 }
 
+/// Whether a request to an on-demand relay is worth dialing it for, when no
+/// connection to it is open. Everything but a `Pong` is: see the pool
+/// thread's own comment where this is checked (#684).
+fn opens_a_connection(item: &Relayed) -> bool {
+    !matches!(item, Relayed::Pong(_))
+}
+
+/// Whether an event arriving on an on-demand connection is traffic that
+/// should keep it open.
+///
+/// **Only a peer's datagram is.** The relay pings every client it holds every
+/// 30 seconds to measure its round trip (ADR-0045 §4a), and §7.5 obliges a
+/// reply; a connection kept open by that would never go idle at all, so a
+/// node that moved its home would stay on the relay it left for as long as
+/// that relay ran. ADR-0080's replacement waits for exactly that relay to
+/// empty (#684). The rest — a `Pong` to this node's own probe, a `NotHere`,
+/// a notice — is the relay talking, not a peer using the path.
+fn keeps_on_demand_open(event: &crate::relay::Event) -> bool {
+    matches!(event, crate::relay::Event::Packet { .. })
+}
+
 /// How long an on-demand connection is kept after its last datagram.
 ///
 /// §9.1 says these "SHOULD be closed after a period with no traffic" and does
@@ -3464,7 +3485,18 @@ fn on_demand_hub<'scope>(
             continue;
         }
         let now = now_ms(common.started);
-        if open.route(estavelle_id, now).is_none() {
+        if open.peek(estavelle_id).is_none() {
+            // **A `Pong` never opens a connection.** The ping it answers came
+            // on one that has since closed, and the relay that sent it is
+            // waiting on nothing a new connection could deliver: a relay
+            // matches a `Pong` to the connection its `Ping` went out on.
+            // Dialing for it is worse than waste: the relay pings every
+            // client every 30 s, so a held connection closing just after a
+            // ping would be reopened for another idle period, and a node
+            // could keep going back to a relay it left (#684).
+            if !opens_a_connection(&item) {
+                continue;
+            }
             // The registry is the only place a relay id becomes something
             // dialable. A peer publishing one this node does not have is
             // already filtered out when the roster is built, so reaching here
@@ -3486,16 +3518,9 @@ fn on_demand_hub<'scope>(
                 match item {
                     Relayed::Packet { .. } => "to reach a peer that published it as its home relay",
                     Relayed::Ping(_) => "to measure it against the relay this node holds",
-                    // Bounded, named waste rather than a case worth
-                    // special-casing: the connection this reply was for has
-                    // already closed, so this dials one just to deliver a
-                    // stale `Pong` nobody is still waiting for — it then
-                    // idles out on the ordinary `ON_DEMAND_IDLE_MS` sweep
-                    // above, the same as any other connection with nothing
-                    // left to say.
-                    Relayed::Pong(_) =>
-                        "to answer a ping it received there, though that \
-                                          connection has since closed",
+                    // Never dialed for (see the check above); named only so
+                    // the match stays exhaustive.
+                    Relayed::Pong(_) => "to answer a ping",
                     Relayed::Hold => "to stay reachable there while peers learn this node moved",
                 }
             );
@@ -3514,7 +3539,18 @@ fn on_demand_hub<'scope>(
             });
             open.insert(estavelle_id, tx, last);
         }
-        let Some(queue) = open.route(estavelle_id, now) else {
+        // Only a peer's datagram, or this node's own measurement, is use of
+        // the path. A `Pong` answers the relay's ping, which it sends every
+        // client every 30 s; a `Hold` only opened the connection. Neither
+        // keeps it open, or a node would never leave the relay it moved off
+        // (#684).
+        let used = matches!(item, Relayed::Packet { .. } | Relayed::Ping(_));
+        let queue = if used {
+            open.route(estavelle_id, now)
+        } else {
+            open.peek(estavelle_id)
+        };
+        let Some(queue) = queue else {
             continue;
         };
         if queue.try_send(item).is_err() {
@@ -8848,6 +8884,48 @@ mod probe_tests {
         assert!(is_retirement((0, 0)));
         assert!(is_retirement((2_000, 0)));
         assert!(!is_retirement((2_000, 60_000)));
+    }
+
+    /// A relay pings its clients every 30 s; a ping that arrives just as a
+    /// held connection closes must not have its `Pong` dial the relay again,
+    /// or the node goes back to the relay it left for another idle period
+    /// (#684). Everything else still opens a connection.
+    #[test]
+    fn a_pong_never_reopens_a_closed_on_demand_connection() {
+        use super::{opens_a_connection, Relayed};
+        assert!(!opens_a_connection(&Relayed::Pong([0; 8])));
+        assert!(opens_a_connection(&Relayed::Ping([0; 8])));
+        assert!(opens_a_connection(&Relayed::Hold));
+        assert!(opens_a_connection(&Relayed::Packet {
+            destination: [1; 32],
+            payload: vec![0; 4],
+        }));
+    }
+
+    /// A relay's own pings, every 30 s, must not keep an on-demand connection
+    /// open: a node that moved its home would otherwise stay on the relay it
+    /// left for as long as that relay ran, and a replacement could never see
+    /// it empty (#684). A peer's datagram does keep it open.
+    #[test]
+    fn only_a_peers_datagram_keeps_an_on_demand_connection_open() {
+        use crate::relay::Event;
+        assert!(super::keeps_on_demand_open(&Event::Packet {
+            source_id: [1; 32],
+            payload: vec![0; 4],
+        }));
+        for event in [
+            Event::Ping { token: [0; 8] },
+            Event::Pong { token: [0; 8] },
+            Event::Restarting {
+                reconnect_in_ms: 0,
+                try_for_ms: 0,
+            },
+        ] {
+            assert!(
+                !super::keeps_on_demand_open(&event),
+                "{event:?} kept an on-demand connection open"
+            );
+        }
     }
 
     /// A retiring relay's clients leave within a second of its notice, spread

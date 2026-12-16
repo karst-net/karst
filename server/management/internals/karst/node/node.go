@@ -522,21 +522,30 @@ func (s *Store) Delete(handle string) error {
 // An unknown handle is not an error: the caller has already authenticated the
 // node, and a row that has not been registered yet has nothing to hold.
 func (s *Store) SetHomeEstavelle(handle string, estavelleID []byte) error {
+	_, err := s.RecordHomeEstavelle(handle, estavelleID)
+	return err
+}
+
+// RecordHomeEstavelle is SetHomeEstavelle, also reporting whether the stored
+// home actually moved: a move is something every peer's netmap carries, and
+// so something worth pushing them at once rather than on their next poll
+// (#684).
+func (s *Store) RecordHomeEstavelle(handle string, estavelleID []byte) (bool, error) {
 	if len(estavelleID) != 0 && len(estavelleID) != relayIDSize {
-		return fmt.Errorf("%w: %d bytes, want %d or 0", ErrBadHomeEstavelle, len(estavelleID), relayIDSize)
+		return false, fmt.Errorf("%w: %d bytes, want %d or 0", ErrBadHomeEstavelle, len(estavelleID), relayIDSize)
 	}
 	// Normalized to empty rather than nil so the comparison below has one
 	// representation of "no relay" to test against.
 	if estavelleID == nil {
 		estavelleID = []byte{}
 	}
-	err := s.db.Model(&Identity{}).
+	result := s.db.Model(&Identity{}).
 		Where("handle = ? AND (home_estavelle IS NULL OR home_estavelle <> ?)", handle, estavelleID).
-		Updates(map[string]any{"home_estavelle": estavelleID}).Error
-	if err != nil {
-		return fmt.Errorf("node: set home estavelle: %w", err)
+		Updates(map[string]any{"home_estavelle": estavelleID})
+	if result.Error != nil {
+		return false, fmt.Errorf("node: set home estavelle: %w", result.Error)
 	}
-	return nil
+	return result.RowsAffected > 0, nil
 }
 
 // SetCandidates records a node's own self-reported AVEN candidate list —

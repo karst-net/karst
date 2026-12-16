@@ -79,6 +79,20 @@ impl<T: Channel> Pool<T> {
         Some(&entry.channel)
     }
 
+    /// The connection for `relay`, without counting it as used.
+    ///
+    /// For what crosses a connection without anyone using the path: the reply
+    /// to a relay's own ping, and the request that opened the connection to
+    /// begin with. Counting a `Pong` would let a relay that pings its clients
+    /// more often than the idle period keep one open forever (#684).
+    #[must_use]
+    pub fn peek(&self, relay: RelayId) -> Option<&T> {
+        self.open
+            .get(&relay)
+            .filter(|open| open.channel.live())
+            .map(|open| &open.channel)
+    }
+
     /// Hold a newly dialed connection, replacing any dead one for that relay.
     ///
     /// `last` is shared with the reader so that inbound traffic counts too.
@@ -222,6 +236,19 @@ mod tests {
             1,
             "and it still ends when it goes quiet"
         );
+    }
+
+    /// **Peeking is not traffic.** A relay pings its clients every 30 s and
+    /// each ping is answered; were that reply counted, a connection held only
+    /// to stay reachable would never close (#684).
+    #[test]
+    fn a_peek_does_not_keep_a_connection_open() {
+        let mut pool = pool();
+        pool.insert(relay(1), live(), Arc::new(AtomicU64::new(0)));
+        for _ in 0..3 {
+            assert!(pool.peek(relay(1)).is_some());
+        }
+        assert_eq!(pool.expire(1_000), 1, "peeks kept it open");
     }
 
     /// A worker that has stopped leaves a handle nothing reads. Routing to it

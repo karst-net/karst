@@ -2227,13 +2227,25 @@ fn status(net: &Aquifer, tag: &str, ns: &str) -> String {
 /// status and every log, which is exactly what a person would go looking for.
 /// Finding 18 exists because a silent relay failure was diagnosed by adding a
 /// log line by hand; this is that lesson applied to the harness.
-fn wait_for(net: &Aquifer, what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
+fn wait_for(net: &Aquifer, what: &str, timeout: Duration, f: impl FnMut() -> bool) {
+    wait_for_every(net, what, timeout, Duration::from_millis(500), f);
+}
+
+/// [`wait_for`], checking every `interval` rather than every half second:
+/// for a condition that has to catch a short-lived state on the way.
+fn wait_for_every(
+    net: &Aquifer,
+    what: &str,
+    timeout: Duration,
+    interval: Duration,
+    mut f: impl FnMut() -> bool,
+) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if f() {
             return;
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(interval);
     }
     panic!(
         "timed out after {timeout:?} waiting for {what}\n\
@@ -2746,7 +2758,7 @@ fn a_node_resolves_its_peer_by_mesh_name_before_connecting() {
     );
     net.stop_node("a", NS_A);
     start_node(&mut net, "a", NS_A);
-    converge(&net, Shape::SameLan);
+    converge(&net, Shape::SameLan, Transition::Ignore);
     assert_endpoints(&net, Shape::SameLan);
 
     resolve_peer_and_exchange_tcp(&mut net);
@@ -2916,7 +2928,7 @@ fn run(shape: Shape) {
     // Both begin on the relay: neither has an address for the other, because
     // the server never learned one. This is finding 12's whole point — a peer
     // with no endpoint is reachable, not dropped.
-    converge(&net, shape);
+    converge(&net, shape, Transition::Observe);
     assert_endpoints(&net, shape);
     exchange_tcp_under_the_acl(&mut net);
 }
@@ -2929,15 +2941,32 @@ fn transports(net: &Aquifer) -> (Option<String>, Option<String>) {
     )
 }
 
+/// What [`converge`] asks of a pair that goes direct.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transition {
+    /// Require having seen the pair on the relay first: for the topology
+    /// rows, whose subject is the move from relay to direct.
+    Observe,
+    /// Only require the direct path. On a flat network the relayed phase can
+    /// be over in well under a second, since a push hands each node the
+    /// other's candidates as it arrives, and a row about something else (an
+    /// SSH policy, a revocation, name resolution) must not fail for having
+    /// missed it (#714).
+    Ignore,
+}
+
 /// Hold the pair to what its topology permits — and only to that.
-fn converge(net: &Aquifer, shape: Shape) {
+fn converge(net: &Aquifer, shape: Shape, transition: Transition) {
     match shape.expect() {
         Expect::Direct => {
             let mut saw_relay = false;
-            wait_for(
+            // Every 100 ms rather than every half second: the relayed phase
+            // this has to see can be short (#714).
+            wait_for_every(
                 net,
                 "both nodes to reach a direct path",
                 shape.budget(),
+                Duration::from_millis(100),
                 || {
                     let (a, b) = transports(net);
                     if a.as_deref() == Some("relay") || b.as_deref() == Some("relay") {
@@ -2947,7 +2976,7 @@ fn converge(net: &Aquifer, shape: Shape) {
                 },
             );
             assert!(
-                saw_relay,
+                saw_relay || transition == Transition::Ignore,
                 "the pair never appeared on the relay, so this test did not \
                  observe the transition it exists to observe"
             );
@@ -3302,7 +3331,7 @@ fn an_ssh_policy_denies_what_the_acl_alone_would_permit() {
     net.stop_node("a", NS_A);
     start_node(&mut net, "a", NS_A);
 
-    converge(&net, Shape::Flat);
+    converge(&net, Shape::Flat, Transition::Ignore);
     assert_endpoints(&net, Shape::Flat);
 
     let ranges = field(&status(&net, "a", NS_A), "allowed_ips").expect("the peer's ranges");
@@ -3664,7 +3693,7 @@ fn a_revoked_peer_loses_its_session_inside_the_deprovisioning_budget() {
     );
     net.stop_node("a", NS_A);
     start_node(&mut net, "a", NS_A);
-    converge(&net, Shape::SameLan);
+    converge(&net, Shape::SameLan, Transition::Ignore);
 
     // The overlay address A holds for B, read from A rather than assumed: the
     // fixture assigns addresses in registration order and this row restarts a

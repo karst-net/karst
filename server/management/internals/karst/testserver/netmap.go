@@ -502,6 +502,9 @@ func buildNetmapServer(preload int, dnsZone string, sshPolicy string, gatewayVer
 	// flag to reach the admin surface below.
 	r.netmap.Routes = r.routes
 	r.netmap.Estavelles = relayEntries()
+	// Production pushes an account when a node's reported home moves (#684),
+	// so its peers stop sending to the relay it left; so does the fixture.
+	r.netmap.HomeMoved = func(string) { account.notify(account.allPeerIDs()) }
 
 	// A prebuilt Bedrock log is the cross-implementation path: Rust produces
 	// the bytes an offline ceremony would import and this Go server only
