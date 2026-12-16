@@ -2488,6 +2488,33 @@ fn moved_home(context: &RelayContext<'_>) -> Option<crate::netmap::Estavelle> {
     )
 }
 
+/// The relay the home connection is about to move to, if a move is under way:
+/// the same decision [`moved_home`] makes for the home worker, made from the
+/// outside.
+fn home_moving_to(common: &RelayCommon<'_>) -> Option<RelayId> {
+    let chosen = common
+        .home
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .chosen();
+    moving_to(
+        common.engine.home_estavelle(),
+        chosen,
+        &common.engine.estavelles(),
+    )
+}
+
+/// [`home_moving_to`]'s decision, on its inputs alone. No home yet is no
+/// move: the first connection is not a handover, and nothing else holds that
+/// relay to fight it.
+fn moving_to(
+    current: Option<RelayId>,
+    chosen: Option<RelayId>,
+    registry: &[crate::netmap::Estavelle],
+) -> Option<RelayId> {
+    home_target(chosen, current?, registry).map(|next| next.estavelle_id)
+}
+
 /// Where the home connection belongs, given the choice and the registry.
 ///
 /// Separated from the connection it moves so that it can be reasoned about: the
@@ -2946,6 +2973,7 @@ fn relay_worker(mut context: RelayContext<'_>, outbound: tokio::sync::mpsc::Rece
         let closing = AtomicBool::new(false);
         let peer_failed = AtomicBool::new(false);
         let notice = Mutex::new(None);
+        let replaced = AtomicBool::new(false);
         let next_home = Mutex::new(None);
         runtime.block_on(async {
             tokio::join!(
@@ -2956,6 +2984,7 @@ fn relay_worker(mut context: RelayContext<'_>, outbound: tokio::sync::mpsc::Rece
                     &closing,
                     &peer_failed,
                     &notice,
+                    &replaced,
                     receiver,
                     &mut reasm
                 ),
@@ -2983,6 +3012,29 @@ fn relay_worker(mut context: RelayContext<'_>, outbound: tokio::sync::mpsc::Rece
         // would undo the decision immediately.
         if outbound.is_closed() && outbound.is_empty() {
             return;
+        }
+
+        // §7.6: the relay replaced this connection with a newer one from this
+        // same node, which can only be the home connection moving here.
+        // Redialing would replace that one in turn, and the two would take
+        // turns, each losing whatever was in flight (#684). The home
+        // connection is the one to keep, so an on-demand one steps aside; the
+        // pool dials again if it is ever needed. The home connection redials:
+        // it is the one this node must hold.
+        if replaced.load(Ordering::Relaxed) {
+            if !context.is_home() {
+                tracing::warn!(
+                    "karstd: relay {} took this node's newer connection over this \
+                     on-demand one; leaving it",
+                    context.relay.address
+                );
+                return;
+            }
+            tracing::warn!(
+                "karstd: relay {} replaced the home connection with a newer one from \
+                 this node; reconnecting",
+                context.relay.address
+            );
         }
 
         // §7.6: a relay retiring for good (ADR-0080, #685). The home moves
@@ -3082,8 +3134,14 @@ async fn relay_send_loop(
         // off: whatever is still queued is picked up by the next connection,
         // and `handover` keeps this relay reachable for peers that have not
         // yet heard.
-        if move_check.due(now_ms(context.common.started))
-            && (closing.load(Ordering::Relaxed) || !relay_registration_current(context))
+        //
+        // `closing` itself is read every time: it is one atomic load, and it
+        // is how the move loop says the next home connection is open. Left to
+        // the bounded check, a busy node would hold the old home for up to
+        // `MOVE_CHECK_INTERVAL_MS` after the new one was ready (#684).
+        if closing.load(Ordering::Relaxed)
+            || (move_check.due(now_ms(context.common.started))
+                && !relay_registration_current(context))
         {
             closing.store(true, Ordering::Relaxed);
             return;
@@ -3142,6 +3200,7 @@ async fn relay_receive_loop(
     closing: &AtomicBool,
     peer_failed: &AtomicBool,
     notice: &Mutex<Option<(u32, u32)>>,
+    replaced: &AtomicBool,
     mut receiver: crate::relay::Receiver,
     reasm: &mut Reassembler,
 ) {
@@ -3196,6 +3255,14 @@ async fn relay_receive_loop(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                     Some((reconnect_in_ms, try_for_ms));
+                continue;
+            }
+            // §10: the end of the stream follows. Only `Replaced` changes
+            // what the worker does next.
+            if let crate::relay::Event::Closed { reason } = event {
+                if reason == karst_estavelle_proto::frame::Reason::Replaced {
+                    replaced.store(true, Ordering::Relaxed);
+                }
                 continue;
             }
             on_relay_event(context, event, reasm);
@@ -3495,6 +3562,17 @@ fn on_demand_hub<'scope>(
             // ping would be reopened for another idle period, and a node
             // could keep going back to a relay it left (#684).
             if !opens_a_connection(&item) {
+                continue;
+            }
+            // **Nor is the relay the home connection is moving to.** The move
+            // opens its own connection there before leaving the old relay
+            // (#682), and a second one from the pool would replace it, or be
+            // replaced by it, and the two would take turns (#684). What this
+            // drops is only what arrives in the moment before the home moves:
+            // from then on it is the home relay, and the rule above sends
+            // everything there on the home connection.
+            if home_moving_to(common) == Some(estavelle_id) {
+                common.relayed.dropped.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
             // The registry is the only place a relay id becomes something
@@ -8817,6 +8895,31 @@ mod probe_tests {
     }
 
     // ── where the home connection belongs ───────────────────────────────
+
+    /// #684: the pool must not dial the relay the home connection is moving
+    /// to, or the two connections from this node take turns there. It may
+    /// dial anywhere else, and anywhere at all while no move is under way.
+    #[test]
+    fn the_pool_stays_off_only_the_relay_the_home_is_moving_to() {
+        let registry = vec![relay(1), relay(2), relay(3)];
+        let (one, two) = (relay(1).estavelle_id, relay(2).estavelle_id);
+        assert_eq!(
+            moving_to(Some(one), Some(two), &registry),
+            Some(two),
+            "a move to relay 2 under way"
+        );
+        assert_eq!(moving_to(Some(one), Some(one), &registry), None, "no move");
+        assert_eq!(
+            moving_to(None, Some(two), &registry),
+            None,
+            "no home yet: the first connection is not a handover"
+        );
+        assert_eq!(
+            moving_to(Some(one), Some([0xee; 32]), &registry),
+            None,
+            "a choice the registry no longer lists is not dialed by the home either"
+        );
+    }
 
     #[test]
     fn a_choice_that_has_not_moved_moves_nothing() {
