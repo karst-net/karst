@@ -4,6 +4,7 @@
 package control
 
 import (
+	"context"
 	"fmt"
 	gproto "google.golang.org/protobuf/proto"
 	"sort"
@@ -108,6 +109,40 @@ func excludeOfflineGateways(routes []*nbroute.Route, self string, nodes connecte
 		filtered = append(filtered, r)
 	}
 	return filtered, offlineExitGroups, nil
+}
+
+// heldAvenCandidates is avenalloc.Store's HeldAvenCandidates: for each route
+// whose Aven is being replaced and whose new Aven is not admitted yet, the
+// one handle that may be offered for it.
+type heldAvenCandidates interface {
+	HeldAvenCandidates(ctx context.Context, accountID string) (map[string]string, error)
+}
+
+// excludeHeldAvens drops every candidate of a held route but the one
+// allowed (#687): an Aven version replacement's new instance joins the
+// allocation's group, and so the route's candidates, as soon as it enrolls,
+// and without this it would be offered, and could win a client's selection,
+// before anything had checked that it forwards. The new Aven itself is
+// never dropped (r.Peer == self): it needs its own routes to bring
+// forwarding up and report that it has.
+//
+// Runs before excludeOfflineGateways, so that a held candidate can never be
+// what makes an exit group look live: with the Aven of record offline, the
+// group must still be kept and flagged offline (ADR-0074), not dropped.
+func excludeHeldAvens(routes []*nbroute.Route, self string, held map[string]string) []*nbroute.Route {
+	if len(held) == 0 {
+		return routes
+	}
+	filtered := make([]*nbroute.Route, 0, len(routes))
+	for _, r := range routes {
+		if r != nil && r.Peer != self {
+			if allowed, ok := held[string(r.GetResourceID())]; ok && r.Peer != allowed {
+				continue
+			}
+		}
+		filtered = append(filtered, r)
+	}
+	return filtered
 }
 
 // projectRouteOffers adapts the inherited, per-peer effective route set into
