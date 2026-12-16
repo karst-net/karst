@@ -116,6 +116,11 @@ pub struct Ctx {
     /// structures that never refer to each other.
     reflect: Option<Mutex<Reflector>>,
     usage_observer: RwLock<Option<crate::usage::Observer>>,
+    /// Whether control has marked this relay retiring (ADR-0080, #684), as
+    /// its last successful roster pull said: a replacement is moving its
+    /// clients elsewhere and it will be stopped for good. See
+    /// [`Ctx::set_retiring`].
+    retiring: watch::Sender<bool>,
 }
 
 impl std::fmt::Debug for Ctx {
@@ -142,6 +147,7 @@ impl Ctx {
         tls: Arc<rustls::ServerConfig>,
     ) -> Arc<Self> {
         let (roster_updates, _) = watch::channel(0);
+        let (retiring, _) = watch::channel(false);
         Arc::new(Self {
             shared: Mutex::new(Shared {
                 hub: Hub::new(cfg.hub()),
@@ -159,7 +165,39 @@ impl Ctx {
                 .as_ref()
                 .map(|r| Mutex::new(Reflector::new(r.advertised()))),
             usage_observer: RwLock::new(None),
+            retiring,
         })
+    }
+
+    /// Whether control has marked this relay retiring (ADR-0080, #684).
+    #[must_use]
+    pub fn is_retiring(&self) -> bool {
+        *self.retiring.borrow()
+    }
+
+    /// Record whether control has marked this relay retiring, and say
+    /// whether that changed. Only a successful roster pull calls this: a
+    /// failed one, including the one that fails because this relay has
+    /// just been deenrolled before being stopped, leaves the last answer in
+    /// place.
+    ///
+    /// While retiring, the relay reports telemetry more often, so control
+    /// sees its clients leave without waiting out a whole report interval,
+    /// and an ordinary stop (`SIGTERM`) sends the retirement notice rather
+    /// than `Restarting`: whatever stops it now is the orchestrator taking
+    /// it away, and most drivers cannot send anything but `SIGTERM`.
+    pub fn set_retiring(&self, retiring: bool) -> bool {
+        self.retiring.send_if_modified(|current| {
+            let changed = *current != retiring;
+            *current = retiring;
+            changed
+        })
+    }
+
+    /// Changes to [`Ctx::is_retiring`], for a loop that waits on them.
+    #[must_use]
+    pub fn retiring_updates(&self) -> watch::Receiver<bool> {
+        self.retiring.subscribe()
     }
 
     fn now_ms(&self) -> u64 {
@@ -480,7 +518,7 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
         );
         tokio::spawn(crate::roster_pull::roster_pull_loop(
             rp.clone(),
-            Arc::clone(&ctx.identity),
+            Arc::clone(&ctx),
             cfg.roster.clone(),
         ));
     }
@@ -755,7 +793,7 @@ pub async fn serve_until(
                 tokio::spawn(Box::pin(async move { serve(stream, peer, ctx).await }));
             }
             notice = &mut shutdown => {
-                match notice.into() {
+                match ctx.shutdown_notice(notice.into()) {
                     ShutdownNotice::Restart => {
                         eprintln!("karst-estavelle: shutting down");
                         ctx.announce_restart().await;
@@ -768,6 +806,23 @@ pub async fn serve_until(
                 return Ok(());
             }
         }
+    }
+}
+
+impl Ctx {
+    /// What to tell clients on a shutdown asked for as `asked`: a restart
+    /// becomes a retirement once control has marked this relay retiring
+    /// (ADR-0080, #684), since what stops a retiring relay is the
+    /// orchestrator removing it, not a restart.
+    #[must_use]
+    pub fn shutdown_notice(&self, asked: ShutdownNotice) -> ShutdownNotice {
+        if asked == ShutdownNotice::Restart && self.is_retiring() {
+            eprintln!(
+                "karst-estavelle: control marked this relay retiring, so this stop is a retirement"
+            );
+            return ShutdownNotice::Retire;
+        }
+        asked
     }
 }
 

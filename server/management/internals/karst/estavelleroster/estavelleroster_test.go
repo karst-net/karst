@@ -191,6 +191,30 @@ func TestAValidRequestReturnsTheScopedRosterAndRefreshesTheLease(t *testing.T) {
 	}
 }
 
+// ADR-0080, #684: a retiring Estavelle is told so on its pull, and one that
+// is not retiring is told nothing.
+func TestARetiringEstavelleIsToldOnItsPull(t *testing.T) {
+	for _, retiring := range []bool{false, true} {
+		estavelle := newTestEstavelle(t)
+		stored := estavelle.storedEstavelle()
+		stored.Retiring = retiring
+		relays := &fakeRelays{byID: map[string][]estavellereg.StoredEstavelle{estavelle.id: {stored}}}
+
+		w := post(t, newHandler(fakeSource{}, &fakeAdmission{}, relays), estavelle.id, estavelle.sign(t, time.Now()))
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("retiring=%v: status = %d, body = %s", retiring, w.Code, w.Body.String())
+		}
+		want := ""
+		if retiring {
+			want = "1"
+		}
+		if got := w.Header().Get(RetiringHeader); got != want {
+			t.Fatalf("retiring=%v: %s = %q, want %q", retiring, RetiringHeader, got, want)
+		}
+	}
+}
+
 func TestAWrongSignatureIsRejected(t *testing.T) {
 	estavelle := newTestEstavelle(t)
 	impostor := newTestEstavelle(t)
