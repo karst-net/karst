@@ -2525,13 +2525,16 @@ fn home_target(
     current: RelayId,
     registry: &[crate::netmap::Estavelle],
 ) -> Option<crate::netmap::Estavelle> {
+    let eligible = eligible_homes(registry);
     match chosen {
         // Where it already is.
-        Some(id) if id == current => None,
+        Some(id) if id == current && eligible.contains(&id) => None,
         // §9.2 moved it. A choice the registry no longer carries cannot be
         // dialed — `retain` keeps the selector from holding one, so this is
         // belt and braces, and staying put is the right answer to it anyway.
-        Some(id) => registry.iter().find(|r| r.estavelle_id == id).cloned(),
+        Some(id) if eligible.contains(&id) => {
+            registry.iter().find(|r| r.estavelle_id == id).cloned()
+        }
         // No choice at all: either nothing has been measured yet, or the
         // netmap withdrew the relay this node was on and `retain` released it.
         // The second is worth acting on — **a node left on a withdrawn relay is
@@ -2541,8 +2544,15 @@ fn home_target(
         //
         // A retiring relay counts as withdrawn here while there is anywhere
         // else to go (ADR-0080): it still serves, but it is going away.
-        None if eligible_homes(registry).contains(&current) => None,
-        None => first_eligible_home(registry),
+        //
+        // **A choice no longer eligible is no choice** (#682): one that has
+        // started retiring while somewhere else serves. The selector only
+        // drops it on its next measurement round, up to `PROBE_INTERVAL`
+        // away, and a node that waited for that would leave a retiring relay
+        // a minute late; the worker asks this every second, so the answer is
+        // given here.
+        _ if eligible.contains(&current) => None,
+        _ => first_eligible_home(registry),
     }
 }
 
@@ -9066,6 +9076,27 @@ mod probe_tests {
         let registry = vec![retiring(1), relay(2)];
         let target = home_target(None, relay(1).estavelle_id, &registry).expect("a move");
         assert_eq!(target.estavelle_id, relay(2).estavelle_id);
+    }
+
+    /// The same while the selector still holds the retiring relay as its
+    /// choice, which is the usual case on a running node: it lets go of it
+    /// only on its next measurement round, up to a minute later, and the
+    /// node must not wait for that (#682).
+    #[test]
+    fn a_retiring_home_is_left_while_the_selector_still_holds_it() {
+        let registry = vec![retiring(1), relay(2)];
+        let one = relay(1).estavelle_id;
+        let target = home_target(Some(one), one, &registry).expect("a move, now");
+        assert_eq!(target.estavelle_id, relay(2).estavelle_id);
+
+        // A retiring choice elsewhere is no reason to leave a relay that
+        // still serves, nor to move onto the retiring one.
+        let registry = vec![relay(1), retiring(2)];
+        assert!(home_target(Some(relay(2).estavelle_id), one, &registry).is_none());
+
+        // And with nowhere else to go, the retiring relay is kept.
+        let registry = vec![retiring(1), retiring(2)];
+        assert!(home_target(Some(one), one, &registry).is_none());
     }
 
     /// Retiring is a preference, not a withdrawal: with nowhere else to go the
