@@ -726,9 +726,12 @@ func (e EstavelleAllocationFailedStep) Valid() bool {
 // Defines values for EstavelleAllocationReplacementFailedStep.
 const (
 	EstavelleAllocationReplacementFailedStepAdmitting    EstavelleAllocationReplacementFailedStep = "admitting"
+	EstavelleAllocationReplacementFailedStepAdvertising  EstavelleAllocationReplacementFailedStep = "advertising"
+	EstavelleAllocationReplacementFailedStepConfirming   EstavelleAllocationReplacementFailedStep = "confirming"
 	EstavelleAllocationReplacementFailedStepDestroying   EstavelleAllocationReplacementFailedStep = "destroying"
 	EstavelleAllocationReplacementFailedStepDraining     EstavelleAllocationReplacementFailedStep = "draining"
 	EstavelleAllocationReplacementFailedStepProvisioning EstavelleAllocationReplacementFailedStep = "provisioning"
+	EstavelleAllocationReplacementFailedStepRetiring     EstavelleAllocationReplacementFailedStep = "retiring"
 )
 
 // Valid indicates whether the value is a known member of the EstavelleAllocationReplacementFailedStep enum.
@@ -736,11 +739,17 @@ func (e EstavelleAllocationReplacementFailedStep) Valid() bool {
 	switch e {
 	case EstavelleAllocationReplacementFailedStepAdmitting:
 		return true
+	case EstavelleAllocationReplacementFailedStepAdvertising:
+		return true
+	case EstavelleAllocationReplacementFailedStepConfirming:
+		return true
 	case EstavelleAllocationReplacementFailedStepDestroying:
 		return true
 	case EstavelleAllocationReplacementFailedStepDraining:
 		return true
 	case EstavelleAllocationReplacementFailedStepProvisioning:
+		return true
+	case EstavelleAllocationReplacementFailedStepRetiring:
 		return true
 	default:
 		return false
@@ -750,16 +759,23 @@ func (e EstavelleAllocationReplacementFailedStep) Valid() bool {
 // Defines values for EstavelleAllocationReplacementState.
 const (
 	EstavelleAllocationReplacementStateAdmitting    EstavelleAllocationReplacementState = "admitting"
+	EstavelleAllocationReplacementStateAdvertising  EstavelleAllocationReplacementState = "advertising"
+	EstavelleAllocationReplacementStateConfirming   EstavelleAllocationReplacementState = "confirming"
 	EstavelleAllocationReplacementStateDestroying   EstavelleAllocationReplacementState = "destroying"
 	EstavelleAllocationReplacementStateDraining     EstavelleAllocationReplacementState = "draining"
 	EstavelleAllocationReplacementStateFailed       EstavelleAllocationReplacementState = "failed"
 	EstavelleAllocationReplacementStateProvisioning EstavelleAllocationReplacementState = "provisioning"
+	EstavelleAllocationReplacementStateRetiring     EstavelleAllocationReplacementState = "retiring"
 )
 
 // Valid indicates whether the value is a known member of the EstavelleAllocationReplacementState enum.
 func (e EstavelleAllocationReplacementState) Valid() bool {
 	switch e {
 	case EstavelleAllocationReplacementStateAdmitting:
+		return true
+	case EstavelleAllocationReplacementStateAdvertising:
+		return true
+	case EstavelleAllocationReplacementStateConfirming:
 		return true
 	case EstavelleAllocationReplacementStateDestroying:
 		return true
@@ -768,6 +784,8 @@ func (e EstavelleAllocationReplacementState) Valid() bool {
 	case EstavelleAllocationReplacementStateFailed:
 		return true
 	case EstavelleAllocationReplacementStateProvisioning:
+		return true
+	case EstavelleAllocationReplacementStateRetiring:
 		return true
 	default:
 		return false
@@ -2630,6 +2648,15 @@ type EstavelleAllocation struct {
 	// PermittedGroups Stable account group IDs granted access once ready.
 	PermittedGroups []string `json:"permitted_groups"`
 
+	// ReplacementClientsRemaining ADR-0080: clients still connected to the previous instance, from its latest telemetry report made since confirming began. Absent until there is one. Kept after confirming, so a replacement that ran out its deadline still shows who was left.
+	ReplacementClientsRemaining *int `json:"replacement_clients_remaining,omitempty"`
+
+	// ReplacementDevicesOnline ADR-0080: the account's devices online while confirming.
+	ReplacementDevicesOnline *int `json:"replacement_devices_online,omitempty"`
+
+	// ReplacementDevicesReached ADR-0080: of replacement_devices_online, how many have been sent the netmap that marks the previous instance retiring.
+	ReplacementDevicesReached *int `json:"replacement_devices_reached,omitempty"`
+
 	// ReplacementFailedStep Only meaningful while replacement_state is failed.
 	ReplacementFailedStep    *EstavelleAllocationReplacementFailedStep `json:"replacement_failed_step,omitempty"`
 	ReplacementFailureReason *string                                   `json:"replacement_failure_reason,omitempty"`
@@ -2637,7 +2664,7 @@ type EstavelleAllocation struct {
 	// ReplacementInstanceId The new instance
 	ReplacementInstanceId *string `json:"replacement_instance_id,omitempty"`
 
-	// ReplacementState Issue #560: empty means no replacement is in flight. Never changes allocation state itself -- the access grant stays untouched throughout.
+	// ReplacementState Issue #560: empty means no replacement is in flight. Never changes allocation state itself -- the access grant stays untouched throughout. ADR-0080 (#684): once the replacement is admitting, the previous instance is marked retiring (advertising), its clients are given until they have moved or a deadline passes (confirming), and only then is it deenrolled and stopped (retiring). draining is the step before ADR-0080; a replacement still there finishes as retiring does.
 	ReplacementState *EstavelleAllocationReplacementState `json:"replacement_state,omitempty"`
 
 	// Revision Expected revision for the next compare-and-set action against this allocation.
@@ -2655,7 +2682,7 @@ type EstavelleAllocationFailedStep string
 // EstavelleAllocationReplacementFailedStep Only meaningful while replacement_state is failed.
 type EstavelleAllocationReplacementFailedStep string
 
-// EstavelleAllocationReplacementState Issue #560: empty means no replacement is in flight. Never changes allocation state itself -- the access grant stays untouched throughout.
+// EstavelleAllocationReplacementState Issue #560: empty means no replacement is in flight. Never changes allocation state itself -- the access grant stays untouched throughout. ADR-0080 (#684): once the replacement is admitting, the previous instance is marked retiring (advertising), its clients are given until they have moved or a deadline passes (confirming), and only then is it deenrolled and stopped (retiring). draining is the step before ADR-0080; a replacement still there finishes as retiring does.
 type EstavelleAllocationReplacementState string
 
 // EstavelleAllocationState defines model for EstavelleAllocation.State.

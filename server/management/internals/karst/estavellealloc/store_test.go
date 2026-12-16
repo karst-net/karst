@@ -836,13 +836,78 @@ func TestTransitionReplacementWalksProvisioningToDestroying(t *testing.T) {
 	require.Equal(t, "instance-2", admitting.ReplacementInstanceID)
 	require.Equal(t, "instance-1", admitting.InstanceID, "cutover has not happened yet")
 
-	draining, err := e.store.TransitionReplacement(ctx, created.ID, admitting.Revision, ReplacementStateAdmitting, ReplacementStateDraining, "")
-	require.NoError(t, err)
-	require.Equal(t, ReplacementStateDraining, draining.ReplacementState)
+	current := admitting
+	for _, to := range []string{ReplacementStateAdvertising, ReplacementStateConfirming, ReplacementStateRetiring, ReplacementStateDestroying} {
+		next, err := e.store.TransitionReplacement(ctx, created.ID, current.Revision, current.ReplacementState, to, "")
+		require.NoError(t, err, "%s to %s", current.ReplacementState, to)
+		require.Equal(t, to, next.ReplacementState)
+		current = next
+	}
+}
 
+// ADR-0080: nothing goes from admitting straight to stopping the old
+// instance any more; a replacement already draining may still finish.
+func TestTransitionReplacementNoLongerDrainsStraightAfterAdmitting(t *testing.T) {
+	e := fixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	created, err := e.store.Create(ctx, e.draft())
+	require.NoError(t, err)
+	ready := readyAllocation(t, e, ctx, created)
+	replacing, err := e.store.RequestReplace(ctx, created.ID, ready.Revision, "v2")
+	require.NoError(t, err)
+	admitting, err := e.store.TransitionReplacement(ctx, created.ID, replacing.Revision, ReplacementStateProvisioning, ReplacementStateAdmitting, "instance-2")
+	require.NoError(t, err)
+
+	_, err = e.store.TransitionReplacement(ctx, created.ID, admitting.Revision, ReplacementStateAdmitting, ReplacementStateDraining, "")
+	require.ErrorIs(t, err, ErrInvalid)
+
+	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", created.ID).Update("replacement_state", ReplacementStateDraining).Error)
+	draining, err := e.store.Get(ctx, created.ID)
+	require.NoError(t, err)
 	destroying, err := e.store.TransitionReplacement(ctx, created.ID, draining.Revision, ReplacementStateDraining, ReplacementStateDestroying, "")
 	require.NoError(t, err)
 	require.Equal(t, ReplacementStateDestroying, destroying.ReplacementState)
+}
+
+// Progress is bookkeeping on the step it was read in: it leaves the revision
+// alone, is refused once the replacement has moved on, and is cleared by
+// the next replacement.
+func TestRecordReplacementProgress(t *testing.T) {
+	e := fixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	created, err := e.store.Create(ctx, e.draft())
+	require.NoError(t, err)
+	ready := readyAllocation(t, e, ctx, created)
+	replacing, err := e.store.RequestReplace(ctx, created.ID, ready.Revision, "v2")
+	require.NoError(t, err)
+
+	generation, clients := uint64(7), 4
+	require.NoError(t, e.store.RecordReplacementProgress(ctx, created.ID, ReplacementStateProvisioning,
+		ReplacementProgress{AdvertGeneration: &generation, ClientsRemaining: &clients}))
+	got, err := e.store.Get(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, replacing.Revision, got.Revision)
+	require.Equal(t, uint64(7), got.ReplacementAdvertGeneration)
+	require.Equal(t, 4, *got.ReplacementClientsRemaining)
+	require.Nil(t, got.ReplacementDevicesOnline, "fields left nil are not written")
+
+	require.ErrorIs(t, e.store.RecordReplacementProgress(ctx, created.ID, ReplacementStateConfirming,
+		ReplacementProgress{ClientsRemaining: &clients}), ErrExists)
+
+	failed, err := e.store.FailReplacement(ctx, created.ID, got.Revision, ReplacementStateProvisioning, "boom")
+	require.NoError(t, err)
+	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", created.ID).Update("replacement_state", "").Error)
+	idle, err := e.store.Get(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, failed.Revision, idle.Revision)
+	again, err := e.store.RequestReplace(ctx, created.ID, idle.Revision, "v2")
+	require.NoError(t, err)
+	require.Zero(t, again.ReplacementAdvertGeneration)
+	require.Nil(t, again.ReplacementClientsRemaining)
+	stored, err := e.store.Get(ctx, created.ID)
+	require.NoError(t, err)
+	require.Zero(t, stored.ReplacementAdvertGeneration)
+	require.Nil(t, stored.ReplacementClientsRemaining)
 }
 
 func TestTransitionReplacementRejectsAnIllegalEdge(t *testing.T) {
@@ -919,10 +984,11 @@ func TestCompleteReplacementCutsOverAndClearsReplacementFields(t *testing.T) {
 	require.NoError(t, err)
 	admitting, err := e.store.TransitionReplacement(ctx, created.ID, replacing.Revision, ReplacementStateProvisioning, ReplacementStateAdmitting, "instance-2")
 	require.NoError(t, err)
-	draining, err := e.store.TransitionReplacement(ctx, created.ID, admitting.Revision, ReplacementStateAdmitting, ReplacementStateDraining, "")
-	require.NoError(t, err)
-	destroying, err := e.store.TransitionReplacement(ctx, created.ID, draining.Revision, ReplacementStateDraining, ReplacementStateDestroying, "")
-	require.NoError(t, err)
+	destroying := admitting
+	for _, to := range []string{ReplacementStateAdvertising, ReplacementStateConfirming, ReplacementStateRetiring, ReplacementStateDestroying} {
+		destroying, err = e.store.TransitionReplacement(ctx, created.ID, destroying.Revision, destroying.ReplacementState, to, "")
+		require.NoError(t, err)
+	}
 
 	done, err := e.store.CompleteReplacement(ctx, created.ID, destroying.Revision, "instance-2", "relay-2", "v2")
 	require.NoError(t, err)

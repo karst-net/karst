@@ -553,8 +553,16 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 			// relayStore (estavellereg.Store) already implements
 			// LatestTelemetry -- issue #560's zero-downtime replacement
 			// "admitting" check reuses it rather than a second dependency.
-			Telemetry:           relayStore,
-			Probe:               estavelleProber,
+			Telemetry: relayStore,
+			Probe:     estavelleProber,
+			// ADR-0080 (#684): a replacement moves the old instance's
+			// clients before stopping it -- marked retiring (relayStore),
+			// confirmed by its telemetry and by the account's online
+			// devices having been sent the change (nodes, #683).
+			Retiring:            relayStore,
+			Cutover:             nodes,
+			Devices:             accountDeviceHandles(sql),
+			ConfirmDeadline:     replaceConfirmDeadline(),
 			ControlAPIBase:      relayAllocateControlAPIBase,
 			ControlAPICACertPEM: relayAllocateControlAPICACertPEM,
 		}, relayAllocatePollInterval, func(err error) {

@@ -54,10 +54,39 @@ type estavelleFinder interface {
 
 // estavelleDeenroller is estavellereg.Store's own DeleteByTLSServerName -- issue
 // #329's driver-teardown call, now made directly instead of through
-// enroll::deenroll's HTTP round-trip.
+// enroll::deenroll's HTTP round-trip -- and Delete, which a replacement's
+// retiring step uses with the allocation's own recorded EstavelleID, so it
+// does not depend on the driver still being able to name the old instance.
 type estavelleDeenroller interface {
 	DeleteByTLSServerName(ctx context.Context, tlsServerName string) error
+	Delete(ctx context.Context, id string) error
 }
+
+// estavelleRetirer is estavellereg.Store's own SetRetiring (#682): a retiring
+// Estavelle still serves, but nodes move their homes off it, and the change
+// is pushed to the account's nodes at once.
+type estavelleRetirer interface {
+	SetRetiring(ctx context.Context, id string, retiring bool) error
+}
+
+// cutoverTracker is node.Store's netmap generation (#683): bumped after a
+// change commits, and counted against the devices that have been sent it.
+type cutoverTracker interface {
+	BumpNetmapGeneration(ctx context.Context, accountID string) (uint64, error)
+	CutoverProgress(ctx context.Context, handles []string, generation uint64) (reached, online int, err error)
+}
+
+// AccountDevices lists the device handles of every node in an account, the
+// devices a change to the account's Estavelles reaches.
+type AccountDevices func(ctx context.Context, accountID string) ([]string, error)
+
+// DefaultReplaceConfirmDeadline is how long a replacement waits for the old
+// instance's clients to leave and for its retirement to reach online devices
+// before it stops the old instance anyway (ADR-0080): a device that is
+// asleep or gone must not hold a replacement open for ever. Whoever is left
+// is reported, and moves on the retirement notice or its own failure
+// handling.
+const DefaultReplaceConfirmDeadline = 10 * time.Minute
 
 // estavelleTelemetryReader is estavellereg.Store's own LatestTelemetry --
 // issue #560's "admitting" check needs more than TLSServerName resolving
@@ -154,6 +183,18 @@ type AllocateDeps struct {
 	// (#686). Nil admits no replacement: being registered and reporting
 	// does not show that clients can reach an instance.
 	Probe estavelleProber
+	// Retiring marks a replacement's old Estavelle retiring (ADR-0080).
+	// Nil fails a replacement at its advertising step rather than stopping
+	// an old instance its clients were never told to leave.
+	Retiring estavelleRetirer
+	// Cutover and Devices confirm that the retirement reached the account's
+	// online devices. With either nil that half is never confirmed, and a
+	// replacement waits out its whole ConfirmDeadline.
+	Cutover cutoverTracker
+	Devices AccountDevices
+	// ConfirmDeadline bounds a replacement's confirming step. Zero means
+	// DefaultReplaceConfirmDeadline.
+	ConfirmDeadline time.Duration
 	// ControlAPIBase is the management server's own externally-reachable
 	// API base URL, embedded in every created instance's enroll bundle so
 	// karst-estavelle enroll knows where to call back -- the Rust loop's own
@@ -468,8 +509,12 @@ func driveReplacement(ctx scopedContexts, store *Store, deps AllocateDeps, alloc
 		return replaceProvisionStep(ctx, store, deps, allocation)
 	case ReplacementStateAdmitting:
 		return replaceAdmitStep(ctx, store, deps, allocation)
-	case ReplacementStateDraining:
-		return replaceDrainStep(ctx, store, deps, allocation)
+	case ReplacementStateAdvertising:
+		return replaceAdvertiseStep(ctx, store, deps, allocation)
+	case ReplacementStateConfirming:
+		return replaceConfirmStep(ctx, store, deps, allocation)
+	case ReplacementStateRetiring, ReplacementStateDraining:
+		return replaceRetireStep(ctx, store, deps, allocation)
 	case ReplacementStateDestroying:
 		return replaceDestroyStep(ctx, store, deps, allocation)
 	default:
@@ -646,7 +691,7 @@ func replaceAdmitStep(ctx scopedContexts, store *Store, deps AllocateDeps, alloc
 	}
 	if admitting {
 		revokeProbe(ctx, deps, driver, allocation)
-		_, err = store.TransitionReplacement(ctx.alloc, allocation.ID, allocation.Revision, ReplacementStateAdmitting, ReplacementStateDraining, "")
+		_, err = store.TransitionReplacement(ctx.alloc, allocation.ID, allocation.Revision, ReplacementStateAdmitting, ReplacementStateAdvertising, "")
 		return err
 	}
 	if time.Since(allocation.ReplacementUpdatedAt) <= replaceAdmittingTimeout {
@@ -674,27 +719,142 @@ func replaceAdmitStep(ctx scopedContexts, store *Store, deps AllocateDeps, alloc
 	return failReplacement(ctx.alloc, store, allocation, ReplacementStateAdmitting, cause)
 }
 
-// replaceDrainStep drains the *old* instance -- only reached once
-// replaceAdmitStep has confirmed the new one is admitting, so this can
-// never produce an estavelle-admission gap. driver.Drain's own bounded poll
-// (both drivers' drainTimeout) is what gives in-flight clients on the old
-// instance time to be told and migrate, exactly as deprovisionStep already
-// relies on for ordinary teardown.
-func replaceDrainStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Allocation) error {
+// replaceAdvertiseStep marks the old Estavelle retiring, which pushes the
+// change to the account's nodes: each moves its home to the new instance,
+// which is already admitting, before the old one goes (ADR-0080). It then
+// records the account's netmap generation, bumped here, after the change
+// committed, so that a device at that generation or later was sent a netmap
+// saying the old instance is retiring. Reading the push's own bump instead
+// would race it: the push is coalesced and bumps on a timer.
+//
+// Safe to run again: marking an Estavelle retiring twice changes nothing,
+// and a second bump only raises the bar to a generation the push still
+// reaches.
+func replaceAdvertiseStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Allocation) error {
+	if deps.Retiring == nil {
+		return failReplacement(ctx.alloc, store, allocation, ReplacementStateAdvertising,
+			errors.New("no way to mark the previous instance retiring is configured, so its clients cannot be moved first"))
+	}
+	if allocation.EstavelleID != "" {
+		err := deps.Retiring.SetRetiring(ctx.estavelle, allocation.EstavelleID, true)
+		if err != nil && !errors.Is(err, estavellereg.ErrNotFound) {
+			return failReplacement(ctx.alloc, store, allocation, ReplacementStateAdvertising, err)
+		}
+	}
+	var generation uint64
+	if deps.Cutover != nil {
+		var err error
+		generation, err = deps.Cutover.BumpNetmapGeneration(ctx.alloc, allocation.AccountID)
+		if err != nil {
+			return failReplacement(ctx.alloc, store, allocation, ReplacementStateAdvertising, err)
+		}
+	}
+	if err := store.RecordReplacementProgress(ctx.alloc, allocation.ID, ReplacementStateAdvertising, ReplacementProgress{AdvertGeneration: &generation}); err != nil {
+		return err
+	}
+	_, err := store.TransitionReplacement(ctx.alloc, allocation.ID, allocation.Revision, ReplacementStateAdvertising, ReplacementStateConfirming, "")
+	return err
+}
+
+// replaceConfirmStep waits until the old instance reports no clients, in a
+// telemetry report made since this step began, and every online device in
+// the account has been sent the retirement, or until the confirm deadline
+// passes. Either way it then moves on to retiring: a straggler is reported
+// (in the allocation's progress fields and the log), never waited for
+// without end. A reading that fails is not a failure of the replacement:
+// the deadline still bounds the wait.
+func replaceConfirmStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Allocation) error {
+	started := allocation.ReplacementUpdatedAt
+	var progress ReplacementProgress
+	clients := -1 // not yet known
+	if deps.Telemetry != nil && allocation.EstavelleID != "" {
+		record, err := deps.Telemetry.LatestTelemetry(ctx.estavelle, allocation.EstavelleID)
+		switch {
+		case err != nil:
+			log.WithError(err).WithField("allocation_id", allocation.ID).Warn("karst: estavelle allocation: replacement: reading the previous instance's telemetry failed")
+		case record != nil && record.ReportedAt.After(started):
+			clients = record.LocalClients
+			progress.ClientsRemaining = &clients
+		}
+	}
+	reached, online := 0, -1 // online < 0: not yet known
+	if deps.Cutover != nil && deps.Devices != nil {
+		handles, err := deps.Devices(ctx.alloc, allocation.AccountID)
+		if err == nil {
+			reached, online, err = deps.Cutover.CutoverProgress(ctx.alloc, handles, allocation.ReplacementAdvertGeneration)
+		}
+		if err != nil {
+			online = -1
+			log.WithError(err).WithField("allocation_id", allocation.ID).Warn("karst: estavelle allocation: replacement: counting devices with the retirement failed")
+		} else {
+			progress.DevicesReached, progress.DevicesOnline = &reached, &online
+		}
+	}
+	if err := store.RecordReplacementProgress(ctx.alloc, allocation.ID, ReplacementStateConfirming, progress); err != nil {
+		return err
+	}
+	confirmed := clients == 0 && online >= 0 && reached >= online
+	if !confirmed {
+		deadline := deps.ConfirmDeadline
+		if deadline <= 0 {
+			deadline = DefaultReplaceConfirmDeadline
+		}
+		if time.Since(started) <= deadline {
+			return nil // clients still moving -- check again next tick
+		}
+		log.WithFields(log.Fields{
+			"allocation_id":     allocation.ID,
+			"clients_remaining": clients,
+			"devices_reached":   reached,
+			"devices_online":    online,
+		}).Warnf("karst: estavelle allocation: replacement: the previous instance's clients did not all move within %s; retiring it anyway", deadline)
+	}
+	_, err := store.TransitionReplacement(ctx.alloc, allocation.ID, allocation.Revision, ReplacementStateConfirming, ReplacementStateRetiring, "")
+	return err
+}
+
+// replaceRetireStep takes the old instance out of service: deenrolls it,
+// moves the allocation's own grant to the new Estavelle, and only then stops
+// it (ADR-0080). Deenrolled first, so that nodes drop it from their netmaps
+// and stragglers move before it stops, and so that it is never registered
+// without a grant: an Estavelle with no grant is unmanaged, open to every
+// account's devices, and Retarget is what takes this one's away. Also
+// finishes a replacement left at the old draining step.
+//
+// Resumable: deenrolling an Estavelle that is already gone, a Retarget that
+// already happened and a Drain of a stopped instance all succeed.
+func replaceRetireStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Allocation) error {
+	from := allocation.ReplacementState
 	driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location)
 	if err != nil {
-		return failReplacement(ctx.alloc, store, allocation, ReplacementStateDraining, err)
+		return failReplacement(ctx.alloc, store, allocation, from, err)
+	}
+	newEstavelle, err := replacementEstavelle(ctx, deps, driver, allocation)
+	if err == nil && newEstavelle == nil {
+		err = errors.New("the replacement instance is no longer registered")
+	}
+	if err != nil {
+		return failReplacement(ctx.alloc, store, allocation, from, err)
+	}
+	if allocation.EstavelleID != "" {
+		if err := deps.Deenroll.Delete(ctx.estavelle, allocation.EstavelleID); err != nil && !errors.Is(err, estavellereg.ErrNotFound) {
+			return failReplacement(ctx.alloc, store, allocation, from, err)
+		}
+	}
+	if err := deps.Grants.Retarget(ctx.grant, allocation.ID, replacementGrantID(allocation.ID), newEstavelle.ID); err != nil {
+		return failReplacement(ctx.alloc, store, allocation, from, err)
 	}
 	if err := driver.Drain(ctx.infra, allocation.InstanceID); err != nil {
-		return failReplacement(ctx.alloc, store, allocation, ReplacementStateDraining, err)
+		return failReplacement(ctx.alloc, store, allocation, from, err)
 	}
-	_, err = store.TransitionReplacement(ctx.alloc, allocation.ID, allocation.Revision, ReplacementStateDraining, ReplacementStateDestroying, "")
+	_, err = store.TransitionReplacement(ctx.alloc, allocation.ID, allocation.Revision, from, ReplacementStateDestroying, "")
 	return err
 }
 
 // replaceDestroyStep destroys the old instance, deenrolls its registry
-// row, then cuts over: the new instance becomes the allocation's instance
-// of record (CompleteReplacement). Resumable: a retry after a failure here
+// row (already done by replaceRetireStep, so normally a no-op), then cuts
+// over: the new instance becomes the allocation's instance of record
+// (CompleteReplacement). Resumable: a retry after a failure here
 // re-destroys allocation.InstanceID (the drivers' own Destroy is
 // idempotent once nothing is left, mirroring deprovisionStep's identical
 // assumption) rather than creating anything new.

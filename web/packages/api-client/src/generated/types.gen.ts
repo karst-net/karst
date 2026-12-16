@@ -840,9 +840,9 @@ export type EstavelleAllocation = {
      */
     readonly running_image?: string;
     /**
-     * Issue #560: empty means no replacement is in flight. Never changes allocation state itself -- the access grant stays untouched throughout.
+     * Issue #560: empty means no replacement is in flight. Never changes allocation state itself -- the access grant stays untouched throughout. ADR-0080 (#684): once the replacement is admitting, the previous instance is marked retiring (advertising), its clients are given until they have moved or a deadline passes (confirming), and only then is it deenrolled and stopped (retiring). draining is the step before ADR-0080; a replacement still there finishes as retiring does.
      */
-    readonly replacement_state?: 'provisioning' | 'admitting' | 'draining' | 'destroying' | 'failed';
+    readonly replacement_state?: 'provisioning' | 'admitting' | 'advertising' | 'confirming' | 'retiring' | 'draining' | 'destroying' | 'failed';
     /**
      * The new instance
      */
@@ -850,8 +850,20 @@ export type EstavelleAllocation = {
     /**
      * Only meaningful while replacement_state is failed.
      */
-    readonly replacement_failed_step?: 'provisioning' | 'admitting' | 'draining' | 'destroying';
+    readonly replacement_failed_step?: 'provisioning' | 'admitting' | 'advertising' | 'confirming' | 'retiring' | 'draining' | 'destroying';
     readonly replacement_failure_reason?: string;
+    /**
+     * ADR-0080: clients still connected to the previous instance, from its latest telemetry report made since confirming began. Absent until there is one. Kept after confirming, so a replacement that ran out its deadline still shows who was left.
+     */
+    readonly replacement_clients_remaining?: number;
+    /**
+     * ADR-0080: of replacement_devices_online, how many have been sent the netmap that marks the previous instance retiring.
+     */
+    readonly replacement_devices_reached?: number;
+    /**
+     * ADR-0080: the account's devices online while confirming.
+     */
+    readonly replacement_devices_online?: number;
 };
 
 export type RolloutPlan = {

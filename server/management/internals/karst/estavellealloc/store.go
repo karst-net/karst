@@ -65,12 +65,24 @@ const (
 // can resume into itself after StateFailed -- every step is written to be
 // idempotent/resumable (RetryReplacement), so there is no reason to force a
 // restart from ReplacementStateProvisioning.
+//
+// ADR-0080 (#684) puts the old instance's clients on the new one before the
+// old one stops: once the new instance is admitting, the old one is marked
+// retiring and the change pushed (advertising), the loop waits for its
+// clients to leave and the advert to reach online devices, or for a
+// deadline (confirming), and only then deenrolls and stops it (retiring).
 const (
 	ReplacementStateProvisioning = "provisioning"
 	ReplacementStateAdmitting    = "admitting"
-	ReplacementStateDraining     = "draining"
-	ReplacementStateDestroying   = "destroying"
-	ReplacementStateFailed       = "failed"
+	ReplacementStateAdvertising  = "advertising"
+	ReplacementStateConfirming   = "confirming"
+	ReplacementStateRetiring     = "retiring"
+	// ReplacementStateDraining is the step before ADR-0080 that stopped the
+	// old instance straight after admitting. Nothing enters it any more; a
+	// replacement already there, or failed there, finishes as retiring does.
+	ReplacementStateDraining   = "draining"
+	ReplacementStateDestroying = "destroying"
+	ReplacementStateFailed     = "failed"
 )
 
 type accountKey struct{}
@@ -143,6 +155,28 @@ type Allocation struct {
 	ReplacementFailedStep    string    `json:"replacement_failed_step,omitempty"`
 	ReplacementFailureReason string    `json:"replacement_failure_reason,omitempty"`
 	ReplacementUpdatedAt     time.Time `json:"-"`
+	// ReplacementAdvertGeneration is the account's netmap generation once
+	// the old instance was marked retiring (ADR-0080, #683): a device
+	// recorded at it or later was sent a netmap that says so.
+	ReplacementAdvertGeneration uint64 `gorm:"not null;default:0" json:"-"`
+	// ReplacementClientsRemaining, ReplacementDevicesReached and
+	// ReplacementDevicesOnline are the confirming step's last reading: the
+	// old instance's own client count, from a telemetry report made since
+	// the step began (nil until there is one), and how many of the
+	// account's online devices have the advert. They stay after the step,
+	// so a cutover that ran out its deadline still shows who was left.
+	ReplacementClientsRemaining *int `json:"replacement_clients_remaining,omitempty"`
+	ReplacementDevicesReached   *int `json:"replacement_devices_reached,omitempty"`
+	ReplacementDevicesOnline    *int `json:"replacement_devices_online,omitempty"`
+}
+
+// ReplacementProgress is what RecordReplacementProgress writes. Nil fields
+// are left as they are.
+type ReplacementProgress struct {
+	AdvertGeneration *uint64
+	ClientsRemaining *int
+	DevicesReached   *int
+	DevicesOnline    *int
 }
 
 func (Allocation) TableName() string { return "karst_estavelle_allocations" }
@@ -582,8 +616,12 @@ func validReplacementTransition(from, to string) bool {
 	case ReplacementStateProvisioning:
 		return to == ReplacementStateAdmitting
 	case ReplacementStateAdmitting:
-		return to == ReplacementStateDraining
-	case ReplacementStateDraining:
+		return to == ReplacementStateAdvertising
+	case ReplacementStateAdvertising:
+		return to == ReplacementStateConfirming
+	case ReplacementStateConfirming:
+		return to == ReplacementStateRetiring
+	case ReplacementStateRetiring, ReplacementStateDraining:
 		return to == ReplacementStateDestroying
 	default:
 		return false
@@ -679,6 +717,7 @@ func (s *Store) RequestReplace(ctx context.Context, id string, expectedRevision 
 			"revision":                   current.Revision + 1,
 			"updated_at":                 now,
 		}
+		clearReplacementProgress(updates)
 		result := tx.Model(&Allocation{}).Where("account_id = ? AND id = ? AND revision = ?", account, id, expectedRevision).Updates(updates)
 		if result.Error != nil {
 			return result.Error
@@ -690,6 +729,7 @@ func (s *Store) RequestReplace(ctx context.Context, id string, expectedRevision 
 			return err
 		}
 		current.DesiredImage = desiredImage
+		current.clearReplacementProgress()
 		current.ReplacementState = ReplacementStateProvisioning
 		current.ReplacementInstanceID = ""
 		current.ReplacementFailedStep = ""
@@ -823,6 +863,59 @@ func (s *Store) TransitionReplacement(ctx context.Context, id string, expectedRe
 	return &current, nil
 }
 
+// RecordReplacementProgress writes the non-nil fields of progress onto a
+// replacement still at expectedState. It is bookkeeping, not a step: it
+// writes no history and leaves the revision alone, so a console holding the
+// allocation's revision is not made stale every tick while clients move.
+// ErrExists means the replacement has moved on.
+func (s *Store) RecordReplacementProgress(ctx context.Context, id, expectedState string, progress ReplacementProgress) error {
+	account, err := accountFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	updates := map[string]any{}
+	if progress.AdvertGeneration != nil {
+		updates["replacement_advert_generation"] = *progress.AdvertGeneration
+	}
+	if progress.ClientsRemaining != nil {
+		updates["replacement_clients_remaining"] = *progress.ClientsRemaining
+	}
+	if progress.DevicesReached != nil {
+		updates["replacement_devices_reached"] = *progress.DevicesReached
+	}
+	if progress.DevicesOnline != nil {
+		updates["replacement_devices_online"] = *progress.DevicesOnline
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	result := s.db.WithContext(ctx).Model(&Allocation{}).
+		Where("account_id = ? AND id = ? AND replacement_state = ?", account, id, expectedState).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrExists
+	}
+	return nil
+}
+
+// clearReplacementProgress resets, in a column update, what a previous
+// replacement's confirming step recorded.
+func clearReplacementProgress(updates map[string]any) {
+	updates["replacement_advert_generation"] = 0
+	updates["replacement_clients_remaining"] = nil
+	updates["replacement_devices_reached"] = nil
+	updates["replacement_devices_online"] = nil
+}
+
+func (a *Allocation) clearReplacementProgress() {
+	a.ReplacementAdvertGeneration = 0
+	a.ReplacementClientsRemaining = nil
+	a.ReplacementDevicesReached = nil
+	a.ReplacementDevicesOnline = nil
+}
+
 // FailReplacement records that the replacement stuck at fromStep -- the old
 // instance (State/InstanceID/EstavelleID) is never touched by this call, by
 // construction: a replacement failure must never put the allocation's
@@ -910,6 +1003,7 @@ func (s *Store) CompleteReplacement(ctx context.Context, id string, expectedRevi
 			"revision":                   current.Revision + 1,
 			"updated_at":                 now,
 		}
+		clearReplacementProgress(updates)
 		result := tx.Model(&Allocation{}).Where("account_id = ? AND id = ? AND revision = ?", account, id, expectedRevision).Updates(updates)
 		if result.Error != nil {
 			return result.Error
@@ -923,6 +1017,7 @@ func (s *Store) CompleteReplacement(ctx context.Context, id string, expectedRevi
 		current.InstanceID = newInstanceID
 		current.EstavelleID = newEstavelleID
 		current.RunningImage = newRunningImage
+		current.clearReplacementProgress()
 		current.ReplacementState = ""
 		current.ReplacementInstanceID = ""
 		current.ReplacementFailedStep = ""
