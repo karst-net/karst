@@ -27,12 +27,32 @@ name: macOS packet tunnel extension (Swift)
 
 on:
   workflow_dispatch:
+  # **On pull requests, only what the Swift build itself reads.** These
+  # build on macOS runners, the scarce ones, and used to run on every push
+  # to every branch that touched `bins/karstd`, which is most Rust pull
+  # requests, once for each push. A karstd change reaches this build only
+  # through `karst-ffi`'s compile, which CI's macOS client job already
+  # checks with the same `network-extension` feature on every Rust pull
+  # request. Main keeps the wide filter, so anything that does slip through
+  # is caught the day it merges.
   push:
+    branches: [main]
     paths:
       - 'packaging/macos/KarstPacketTunnel/**'
       - 'crates/karst-ffi/**'
       - 'bins/karstd/**'
       - '.github/workflows/macos-packettunnel-swift-build.yml'
+  pull_request:
+    paths:
+      - 'packaging/macos/KarstPacketTunnel/**'
+      - 'crates/karst-ffi/**'
+      - '.github/workflows/macos-packettunnel-swift-build.yml'
+
+# A newer push to the same pull request supersedes the older run; on main
+# every commit is kept, since that is where the wide filter is the backstop.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:

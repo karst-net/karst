@@ -16,7 +16,11 @@ name: macOS status app (Swift)
 
 on:
   workflow_dispatch:
+  # Main and pull requests, not every push to every branch: a branch with a
+  # pull request ran this once for the push and could not cancel it when the
+  # next push superseded it. These run on macOS runners, the scarce ones.
   push:
+    branches: [main]
     paths:
       - 'packaging/macos/KarstStatus/**'
       - 'packaging/macos/KarstAppStore/**'
@@ -30,6 +34,26 @@ on:
       - '.github/workflows/macos-status-swift-build.yml'
       - 'scripts/*macos*version.sh'
       - 'scripts/release-version.sh'
+  pull_request:
+    paths:
+      - 'packaging/macos/KarstStatus/**'
+      - 'packaging/macos/KarstAppStore/**'
+      - 'packaging/macos/tests/status-parser/**'
+      - 'packaging/macos/tests/software-menu/**'
+      - 'packaging/macos/tests/identity-menu/**'
+      - 'packaging/macos/tests/exit-node-menu/**'
+      - 'packaging/macos/tests/menu-bar-state/**'
+      - 'scripts/build-macos-pkg.sh'
+      - 'scripts/macos-menu-marks.swift'
+      - '.github/workflows/macos-status-swift-build.yml'
+      - 'scripts/*macos*version.sh'
+      - 'scripts/release-version.sh'
+
+# A newer push to the same pull request supersedes the older run; on main
+# every commit is kept, since that is where the wide filter is the backstop.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:

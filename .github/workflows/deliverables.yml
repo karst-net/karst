@@ -319,6 +319,19 @@ jobs:
   release-artifacts:
     name: Checksums, signatures and SBOMs
     needs: [packages, packages-verify, packages-systemd, enrollment-desktop, macos-package, web-assets]
+    # A branch push that skipped the macOS packages still assembles and
+    # checks the rest of the set. A skip is only possible off main and tags,
+    # so a release can never go out without them.
+    if: >-
+      !cancelled()
+      && needs.packages.result == 'success'
+      && needs.packages-verify.result == 'success'
+      && needs.packages-systemd.result == 'success'
+      && needs.enrollment-desktop.result == 'success'
+      && needs.web-assets.result == 'success'
+      && (needs.macos-package.result == 'success'
+          || (needs.macos-package.result == 'skipped'
+              && github.ref_type == 'branch' && github.ref != 'refs/heads/main'))
     runs-on: ubuntu-latest
     env:
       RELEASE_GPG_KEY: ${{ secrets.RELEASE_GPG_KEY }}
@@ -338,6 +351,7 @@ jobs:
       # Pattern-based like the Linux packages above: the macos-package job is
       # a matrix of one artifact per architecture, not a single upload.
       - uses: actions/download-artifact@v4
+        if: needs.macos-package.result == 'success'
         with:
           pattern: macos-package-*-${{ github.sha }}
           path: dist/release
@@ -634,9 +648,54 @@ jobs:
   # **Notarization runs on tags only.** It is slow and rate-limited, so a
   # per-push notarization queue is a per-push wait; and `--require-signing`
   # goes with it, so a tag can never quietly produce an unsigned artifact.
+  # **Whether a branch push needs the macOS packages built.** macOS runners
+  # are the scarce ones, and every push to every branch used to take three
+  # of them here (two packages and the App Store package) for half an hour
+  # each. Main and tags always build them: they are what a release ships,
+  # and main is where anything a filter here wrongly let through is caught.
+  # A branch builds them only when it changes what packaging reads beyond
+  # what CI's macOS client job already compiles on the pull request — the
+  # packaging itself, its scripts, the FFI the App Store extension links,
+  # and the dependency set and toolchain the final link uses.
+  #
+  # The diff is against where the branch left main: a branch's first push
+  # has no `before` to compare with, and a later one's `before` would hide
+  # what earlier pushes changed.
+  macos-changes:
+    name: macOS packages needed
+    runs-on: ubuntu-latest
+    outputs:
+      macos: ${{ steps.diff.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.ref_type == 'branch' && github.ref != 'refs/heads/main'
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - id: diff
+        run: |
+          if [ "$GITHUB_REF_TYPE" != branch ] || [ "$GITHUB_REF" = refs/heads/main ]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$(git merge-base origin/main HEAD)" HEAD)
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -qE \
+              '^(packaging/macos/|crates/karst-ffi/|scripts/[^/]*macos|scripts/release-(version|manifest)\.sh$|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/deliverables\.yml$)'; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::no macOS packaging changes on this branch: the macOS packages are built on main"
+          fi
+
   macos-package:
     name: macOS package (${{ matrix.arch }})
+    needs: macos-changes
+    if: needs.macos-changes.outputs.macos == 'true'
     runs-on: ${{ matrix.runner }}
+    # Running time only; waiting for a runner is not counted. The longest
+    # successful run in a week took 40 minutes.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -864,7 +923,10 @@ jobs:
   # below (Apple Silicon is what a Store submission would actually target).
   macos-appstore-package:
     name: macOS App Store package (arm64)
+    needs: macos-changes
+    if: needs.macos-changes.outputs.macos == 'true'
     runs-on: macos-15
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Compute release version
