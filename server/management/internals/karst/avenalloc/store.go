@@ -139,6 +139,11 @@ type Allocation struct {
 	// existed has it filled in when a replacement starts.
 	PeerKey  string   `json:"-"`
 	RouteIDs []string `gorm:"serializer:json" json:"route_ids,omitempty"`
+	// InstanceCorrelationID is what InstanceID was created under at the
+	// driver: empty for the allocation's first instance, which used ID;
+	// a replacement's own ID once CompleteReplacement has made it the
+	// allocation's. See Allocation.instanceCorrelation.
+	InstanceCorrelationID string `json:"-"`
 	// RekeyAttempts counts ADR-0073 re-keys since the aven was last ready
 	// for rekeyAttemptsResetAfter; RekeyLaunchedAt is set once the current
 	// attempt has restarted the instance, and cleared on leaving rekeying.
@@ -147,9 +152,13 @@ type Allocation struct {
 	// DesiredImage and the Replacement fields track one version replacement
 	// (see ReplacementState). The Replacement instance, key and peer are the
 	// new Aven's until CompleteReplacement makes them the allocation's own.
-	DesiredImage             string    `json:"desired_image,omitempty"`
-	ReplacementState         string    `json:"replacement_state,omitempty"`
-	ReplacementInstanceID    string    `json:"replacement_instance_id,omitempty"`
+	DesiredImage          string `json:"desired_image,omitempty"`
+	ReplacementState      string `json:"replacement_state,omitempty"`
+	ReplacementInstanceID string `json:"replacement_instance_id,omitempty"`
+	// ReplacementCorrelationID is what the new instance is created under at
+	// the driver: unique to this replacement, set when it is requested. See
+	// Allocation.replacementCorrelation.
+	ReplacementCorrelationID string    `json:"-"`
 	ReplacementEnrollKeyID   string    `json:"-"`
 	ReplacementPeerID        string    `json:"replacement_peer_id,omitempty"`
 	ReplacementPeerKey       string    `json:"-"`

@@ -568,7 +568,10 @@ func relaunchForRekey(ctx scopedContexts, store *Store, deps Deps, allocation Al
 	invitation, err := Invitation(deps, secret)
 	if err == nil {
 		var instance infraprovision.Instance
-		instance, err = rekeyer.Rekey(ctx.infra, allocation.InstanceID, allocation.ID, infraprovision.CreateRequest{
+		// The ID the instance was created under, not the allocation's: after
+		// a replacement the two differ, and the driver checks the instance
+		// against it.
+		instance, err = rekeyer.Rekey(ctx.infra, allocation.InstanceID, allocation.instanceCorrelation(), infraprovision.CreateRequest{
 			Workload:   infraprovision.WorkloadAven,
 			Invitation: invitation,
 			Image:      allocation.Image,

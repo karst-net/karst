@@ -53,13 +53,6 @@ const (
 	quietReportsRequired = 2
 )
 
-// replacementCorrelationID tags the new instance at the driver, distinct
-// from the allocation's own ID so the driver never mistakes the old
-// instance, still running under that ID, for the new one.
-func replacementCorrelationID(allocationID string) string {
-	return allocationID + "/replace"
-}
-
 func driveReplacement(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
 	switch allocation.ReplacementState {
 	case ReplacementStateProvisioning:
@@ -114,7 +107,7 @@ func replaceProvisionStep(ctx scopedContexts, store *Store, deps Deps, allocatio
 	invitation, err := Invitation(deps, secret)
 	if err == nil {
 		var instance infraprovision.Instance
-		instance, err = driver.Create(ctx.infra, replacementCorrelationID(allocation.ID), infraprovision.CreateRequest{
+		instance, err = driver.Create(ctx.infra, allocation.replacementCorrelation(), infraprovision.CreateRequest{
 			Workload:   infraprovision.WorkloadAven,
 			Invitation: invitation,
 			Image:      allocation.DesiredImage,
