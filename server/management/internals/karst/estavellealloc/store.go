@@ -155,6 +155,10 @@ type Allocation struct {
 	ReplacementFailedStep    string    `json:"replacement_failed_step,omitempty"`
 	ReplacementFailureReason string    `json:"replacement_failure_reason,omitempty"`
 	ReplacementUpdatedAt     time.Time `json:"-"`
+	// ReplacementCorrelationID is the ID the replacement's new instance is
+	// created under at the driver, set when the replacement is requested
+	// (issue #724). See replacementCorrelation.
+	ReplacementCorrelationID string `json:"-"`
 	// ReplacementAdvertGeneration is the account's netmap generation once
 	// the old instance was marked retiring (ADR-0080, #683): a device
 	// recorded at it or later was sent a netmap that says so.
@@ -707,10 +711,14 @@ func (s *Store) RequestReplace(ctx context.Context, id string, expectedRevision 
 				}
 			}
 		}
+		// Each replacement gets an ID of its own: the revision it starts at
+		// is never reused by this allocation.
+		replacementCorrelationID := fmt.Sprintf("%s-r%d", id, current.Revision+1)
 		updates := map[string]any{
 			"desired_image":              desiredImage,
 			"replacement_state":          ReplacementStateProvisioning,
 			"replacement_instance_id":    "",
+			"replacement_correlation_id": replacementCorrelationID,
 			"replacement_failed_step":    "",
 			"replacement_failure_reason": "",
 			"replacement_updated_at":     now,
@@ -732,6 +740,7 @@ func (s *Store) RequestReplace(ctx context.Context, id string, expectedRevision 
 		current.clearReplacementProgress()
 		current.ReplacementState = ReplacementStateProvisioning
 		current.ReplacementInstanceID = ""
+		current.ReplacementCorrelationID = replacementCorrelationID
 		current.ReplacementFailedStep = ""
 		current.ReplacementFailureReason = ""
 		current.ReplacementUpdatedAt = now
@@ -997,6 +1006,7 @@ func (s *Store) CompleteReplacement(ctx context.Context, id string, expectedRevi
 			"running_image":              newRunningImage,
 			"replacement_state":          "",
 			"replacement_instance_id":    "",
+			"replacement_correlation_id": "",
 			"replacement_failed_step":    "",
 			"replacement_failure_reason": "",
 			"replacement_updated_at":     now,
@@ -1020,6 +1030,7 @@ func (s *Store) CompleteReplacement(ctx context.Context, id string, expectedRevi
 		current.clearReplacementProgress()
 		current.ReplacementState = ""
 		current.ReplacementInstanceID = ""
+		current.ReplacementCorrelationID = ""
 		current.ReplacementFailedStep = ""
 		current.ReplacementFailureReason = ""
 		current.ReplacementUpdatedAt = now

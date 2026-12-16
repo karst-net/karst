@@ -55,6 +55,10 @@ type fakeDriver struct {
 	// ops, when set, is a log shared with the other fakes, for tests that
 	// assert the order of calls across them.
 	ops *[]string
+	// live, when set, makes Create look before it creates, as the real
+	// drivers do: a correlation ID it has seen before returns the instance
+	// created under it, and a new one gets a new instance.
+	live map[string]infraprovision.Instance
 }
 
 // logOp appends op to a shared operation log, if there is one.
@@ -70,6 +74,14 @@ func (f *fakeDriver) Create(_ context.Context, allocationID string, req infrapro
 	f.createCalls++
 	if f.createErr != nil {
 		return infraprovision.Instance{}, f.createErr
+	}
+	if f.live != nil {
+		if instance, ok := f.live[allocationID]; ok {
+			return instance, nil
+		}
+		instance := infraprovision.Instance{ID: fmt.Sprintf("i-%d", len(f.live)+1)}
+		f.live[allocationID] = instance
+		return instance, nil
 	}
 	if f.createCalls > 1 && f.replacementInstance.ID != "" {
 		return f.replacementInstance, nil
@@ -574,12 +586,63 @@ func TestReplaceProvisionStepUsesACorrelationIDDistinctFromTheOriginal(t *testin
 	require.Equal(t, ReplacementStateAdmitting, got.ReplacementState)
 	require.Equal(t, "i-2", got.ReplacementInstanceID)
 	require.Equal(t, "i-1", got.InstanceID, "the old instance stays of record until cutover")
+	require.Equal(t, ready.ID+"-r"+fmt.Sprint(replacing.Revision), replacing.ReplacementCorrelationID)
 	require.Equal(t,
-		[]string{ready.ID, replacementCorrelationID(ready.ID)},
+		[]string{ready.ID, replacing.ReplacementCorrelationID},
 		driver.createAllocationIDs,
 		"the replacement Create must never reuse the original allocation ID -- that would collide with the still-running old instance's own crash-safe dedup lookup",
 	)
 	require.Equal(t, []string{"", "ghcr.io/karst-net/karst-estavelle:v2"}, driver.createImages)
+}
+
+// Issue #724: every replacement is created under an ID of its own that is a
+// valid name part for every driver. One shared by every replacement would be
+// found on the instance the previous replacement left running, and the
+// second replacement would adopt it instead of launching the new version.
+func TestEachReplacementLaunchesItsOwnInstance(t *testing.T) {
+	driver := &fakeDriver{live: map[string]infraprovision.Instance{}}
+	de := newReplacementDriveEnv(t, driver, replacementFixtureEstavelles(), fakeTelemetry{})
+	require.NoError(t, de.db.Create(&infraconnections.ApprovedImage{ID: "img-3", AccountID: "a", ConnectionID: "conn-1", Image: "ghcr.io/karst-net/karst-estavelle:v3"}).Error)
+	created, err := de.store.Create(de.ctx.alloc, de.draft())
+	require.NoError(t, err)
+	require.NoError(t, provisionStep(de.ctx, de.store, de.deps, *created))
+	ready, err := de.store.Transition(de.ctx.alloc, created.ID, get(t, de, created.ID).Revision, StateProvisioning, StateGranting, "", "", "")
+	require.NoError(t, err)
+	ready, err = de.store.Transition(de.ctx.alloc, created.ID, ready.Revision, StateGranting, StateReady, "", "", "relay-1")
+	require.NoError(t, err)
+
+	current := ready
+	for _, image := range []string{"v2", "v3"} {
+		replacing, err := de.store.RequestReplace(de.ctx.alloc, created.ID, current.Revision, image)
+		require.NoError(t, err)
+		require.NoError(t, replaceProvisionStep(de.ctx, de.store, de.deps, *replacing))
+		admitting := get(t, de, created.ID)
+		require.Equal(t, ReplacementStateAdmitting, admitting.ReplacementState)
+		require.NotEqual(t, admitting.InstanceID, admitting.ReplacementInstanceID,
+			"replacing to %s must launch a new instance, not adopt the running one", image)
+
+		destroying := admitting
+		for _, to := range []string{ReplacementStateAdvertising, ReplacementStateConfirming, ReplacementStateRetiring, ReplacementStateDestroying} {
+			destroying, err = de.store.TransitionReplacement(de.ctx.alloc, created.ID, destroying.Revision, destroying.ReplacementState, to, "")
+			require.NoError(t, err)
+		}
+		current, err = de.store.CompleteReplacement(de.ctx.alloc, created.ID, destroying.Revision, admitting.ReplacementInstanceID, "relay-"+image, image)
+		require.NoError(t, err)
+		require.Empty(t, current.ReplacementCorrelationID)
+	}
+
+	require.Len(t, driver.createAllocationIDs, 3)
+	require.Len(t, driver.live, 3, "the first instance and one per replacement")
+	for _, id := range driver.createAllocationIDs {
+		require.Regexp(t, `^[a-z0-9-]+$`, id, "a valid part of a GCP instance, Azure VM or Kubernetes pod name")
+	}
+}
+
+// A replacement requested before the ID was stored resumes under the ID it
+// started with, so a crash-safe Create retry still finds what it created.
+func TestAReplacementRequestedBeforeItsIDWasStoredKeepsTheLegacyID(t *testing.T) {
+	require.Equal(t, "abc/replace", replacementCorrelation(Allocation{ID: "abc"}))
+	require.Equal(t, "abc-r7", replacementCorrelation(Allocation{ID: "abc", ReplacementCorrelationID: "abc-r7"}))
 }
 
 func TestReplaceAdmitStepNeverAdvancesWithoutFreshTelemetryAndARosterCycle(t *testing.T) {
