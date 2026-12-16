@@ -5319,6 +5319,15 @@ fn a_recipients_route_follows_its_effective_gateway_to_a_standby() {
     );
 }
 
+/// A handle, safe in a query string. Handles are standard base64, and a `+`
+/// left as it is reads back as a space, naming a node that does not exist.
+fn query_escape(value: &str) -> String {
+    value
+        .replace('+', "%2B")
+        .replace('/', "%2F")
+        .replace('=', "%3D")
+}
+
 /// A request to the fixture's control surface; true on a 200.
 fn fixture_call(method: &str, path: &str, body: Option<&str>) -> bool {
     let url = format!("http://{IP_PUB}:{CONTROL_PORT}{path}");
@@ -5556,7 +5565,10 @@ fn an_exit_moves_to_its_avens_replacement_without_leaving_the_tunnel() {
     let move_took = moved_at.elapsed();
 
     // 3. Retire A: out of the route, out of the account, stopped.
-    let remove = format!("/routes/candidates?route_id=internet&aven_handle={old}");
+    let remove = format!(
+        "/routes/candidates?route_id=internet&aven_handle={}",
+        query_escape(&old)
+    );
     assert!(
         fixture_call("DELETE", &remove, None),
         "taking node A out of the route"
@@ -6275,7 +6287,10 @@ fn fixture_remove(handle: &str) -> bool {
             "%{http_code}",
             "-X",
             "POST",
-            &format!("http://{IP_PUB}:{CONTROL_PORT}/remove?handle={handle}"),
+            &format!(
+                "http://{IP_PUB}:{CONTROL_PORT}/remove?handle={}",
+                query_escape(handle)
+            ),
         ])
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "200")
