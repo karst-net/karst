@@ -102,6 +102,75 @@ func (e AvenAllocationFailedStep) Valid() bool {
 	}
 }
 
+// Defines values for AvenAllocationReplacementFailedStep.
+const (
+	AvenAllocationReplacementFailedStepAdmitting    AvenAllocationReplacementFailedStep = "admitting"
+	AvenAllocationReplacementFailedStepAdvertising  AvenAllocationReplacementFailedStep = "advertising"
+	AvenAllocationReplacementFailedStepConfirming   AvenAllocationReplacementFailedStep = "confirming"
+	AvenAllocationReplacementFailedStepDestroying   AvenAllocationReplacementFailedStep = "destroying"
+	AvenAllocationReplacementFailedStepEnrolling    AvenAllocationReplacementFailedStep = "enrolling"
+	AvenAllocationReplacementFailedStepProvisioning AvenAllocationReplacementFailedStep = "provisioning"
+	AvenAllocationReplacementFailedStepRetiring     AvenAllocationReplacementFailedStep = "retiring"
+)
+
+// Valid indicates whether the value is a known member of the AvenAllocationReplacementFailedStep enum.
+func (e AvenAllocationReplacementFailedStep) Valid() bool {
+	switch e {
+	case AvenAllocationReplacementFailedStepAdmitting:
+		return true
+	case AvenAllocationReplacementFailedStepAdvertising:
+		return true
+	case AvenAllocationReplacementFailedStepConfirming:
+		return true
+	case AvenAllocationReplacementFailedStepDestroying:
+		return true
+	case AvenAllocationReplacementFailedStepEnrolling:
+		return true
+	case AvenAllocationReplacementFailedStepProvisioning:
+		return true
+	case AvenAllocationReplacementFailedStepRetiring:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AvenAllocationReplacementState.
+const (
+	AvenAllocationReplacementStateAdmitting    AvenAllocationReplacementState = "admitting"
+	AvenAllocationReplacementStateAdvertising  AvenAllocationReplacementState = "advertising"
+	AvenAllocationReplacementStateConfirming   AvenAllocationReplacementState = "confirming"
+	AvenAllocationReplacementStateDestroying   AvenAllocationReplacementState = "destroying"
+	AvenAllocationReplacementStateEnrolling    AvenAllocationReplacementState = "enrolling"
+	AvenAllocationReplacementStateFailed       AvenAllocationReplacementState = "failed"
+	AvenAllocationReplacementStateProvisioning AvenAllocationReplacementState = "provisioning"
+	AvenAllocationReplacementStateRetiring     AvenAllocationReplacementState = "retiring"
+)
+
+// Valid indicates whether the value is a known member of the AvenAllocationReplacementState enum.
+func (e AvenAllocationReplacementState) Valid() bool {
+	switch e {
+	case AvenAllocationReplacementStateAdmitting:
+		return true
+	case AvenAllocationReplacementStateAdvertising:
+		return true
+	case AvenAllocationReplacementStateConfirming:
+		return true
+	case AvenAllocationReplacementStateDestroying:
+		return true
+	case AvenAllocationReplacementStateEnrolling:
+		return true
+	case AvenAllocationReplacementStateFailed:
+		return true
+	case AvenAllocationReplacementStateProvisioning:
+		return true
+	case AvenAllocationReplacementStateRetiring:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AvenAllocationState.
 const (
 	AvenAllocationStateDegraded       AvenAllocationState = "degraded"
@@ -2052,6 +2121,9 @@ type AuthorityStatus string
 type AvenAllocation struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 
+	// DesiredImage #687: the image a replacement in flight is moving to. Empty when none is.
+	DesiredImage *string `json:"desired_image,omitempty"`
+
 	// EnrollKeyId The single-use aven-enroll setup key minted for the instance.
 	EnrollKeyId *string `json:"enroll_key_id,omitempty"`
 	ExitV4      *bool   `json:"exit_v4,omitempty"`
@@ -2080,7 +2152,29 @@ type AvenAllocation struct {
 
 	// RekeyAttempts Re-key attempts (ADR-0073) since the aven was last ready for an hour; control stops at 3.
 	RekeyAttempts *int `json:"rekey_attempts,omitempty"`
-	Revision      *int `json:"revision,omitempty"`
+
+	// ReplacementDevicesOnline The account's devices online while confirming.
+	ReplacementDevicesOnline *int `json:"replacement_devices_online,omitempty"`
+
+	// ReplacementDevicesReached Of replacement_devices_online, how many have been sent the netmap that marks the running aven retiring.
+	ReplacementDevicesReached *int `json:"replacement_devices_reached,omitempty"`
+
+	// ReplacementFailedStep Only meaningful while replacement_state is failed; retry-replacement resumes here.
+	ReplacementFailedStep    *AvenAllocationReplacementFailedStep `json:"replacement_failed_step,omitempty"`
+	ReplacementFailureReason *string                              `json:"replacement_failure_reason,omitempty"`
+
+	// ReplacementInstanceId The new instance
+	ReplacementInstanceId *string `json:"replacement_instance_id,omitempty"`
+
+	// ReplacementPeerId The peer the new instance enrolled as. peer_id keeps naming the running one until the replacement completes.
+	ReplacementPeerId *string `json:"replacement_peer_id,omitempty"`
+
+	// ReplacementState #687: empty means no replacement is in flight. Never changes state, group or routes. Until the new aven is past admitting no other device is offered it; advertising marks the running one retiring; confirming waits for its traffic to stop and the change to reach online devices, or a deadline; retiring and destroying remove it.
+	ReplacementState *AvenAllocationReplacementState `json:"replacement_state,omitempty"`
+
+	// ReplacementTrafficQuiet While confirming: whether the running aven has carried next to nothing on every route for two reports in a row. Absent until read.
+	ReplacementTrafficQuiet *bool `json:"replacement_traffic_quiet,omitempty"`
+	Revision                *int  `json:"revision,omitempty"`
 
 	// RouteIds The routes the aven offers
 	RouteIds *[]string `json:"route_ids,omitempty"`
@@ -2093,6 +2187,12 @@ type AvenAllocation struct {
 
 // AvenAllocationFailedStep Only meaningful while state is failed.
 type AvenAllocationFailedStep string
+
+// AvenAllocationReplacementFailedStep Only meaningful while replacement_state is failed; retry-replacement resumes here.
+type AvenAllocationReplacementFailedStep string
+
+// AvenAllocationReplacementState #687: empty means no replacement is in flight. Never changes state, group or routes. Until the new aven is past admitting no other device is offered it; advertising marks the running one retiring; confirming waits for its traffic to stop and the change to reach online devices, or a deadline; retiring and destroying remove it.
+type AvenAllocationReplacementState string
 
 // AvenAllocationState provisioning: launched, waiting for the node to enroll. routing: enrolled, routes being created. degraded: was ready, but its peer is gone or has been offline for over 5 minutes; returns to ready when the peer reconnects. rekeying: degraded for 10 minutes, so control is giving the aven a fresh identity on its existing instance (ADR-0073); its routes stay.
 type AvenAllocationState string
@@ -3803,6 +3903,18 @@ type DeprovisionAvenAllocationJSONBody struct {
 // DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovision defines parameters for DeprovisionAvenAllocation.
 type DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovision bool
 
+// ReplaceAvenAllocationJSONBody defines parameters for ReplaceAvenAllocation.
+type ReplaceAvenAllocationJSONBody struct {
+	// DesiredImage The image to move to. A bare release tag is expanded to `ghcr.io/karst-net/karstd:<tag>`, as for `image` on creation.
+	DesiredImage string `json:"desired_image"`
+	Revision     int    `json:"revision"`
+}
+
+// RetryAvenAllocationReplacementJSONBody defines parameters for RetryAvenAllocationReplacement.
+type RetryAvenAllocationReplacementJSONBody struct {
+	Revision int `json:"revision"`
+}
+
 // ListBedrockLogParams defines parameters for ListBedrockLog.
 type ListBedrockLogParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -4090,6 +4202,12 @@ type CreateAvenAllocationJSONRequestBody = AvenAllocationRequest
 
 // DeprovisionAvenAllocationJSONRequestBody defines body for DeprovisionAvenAllocation for application/json ContentType.
 type DeprovisionAvenAllocationJSONRequestBody DeprovisionAvenAllocationJSONBody
+
+// ReplaceAvenAllocationJSONRequestBody defines body for ReplaceAvenAllocation for application/json ContentType.
+type ReplaceAvenAllocationJSONRequestBody ReplaceAvenAllocationJSONBody
+
+// RetryAvenAllocationReplacementJSONRequestBody defines body for RetryAvenAllocationReplacement for application/json ContentType.
+type RetryAvenAllocationReplacementJSONRequestBody RetryAvenAllocationReplacementJSONBody
 
 // ImportBedrockBootstrapJSONRequestBody defines body for ImportBedrockBootstrap for application/json ContentType.
 type ImportBedrockBootstrapJSONRequestBody = BedrockBootstrapBundle

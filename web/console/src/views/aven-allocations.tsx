@@ -6,7 +6,7 @@ import { Dialog, EmptyState, Status } from "@karst-net/ui";
 import type { AvenAllocation, DiscoveredResource, KubernetesClusterNetworks } from "@karst-net/api-client";
 import { api } from "../api";
 import { Failure, Notice, Rows, useMutation, usePolledResource, useResource } from "../common";
-import { avenAllocationStatus, avenCapabilities, parseSubnets } from "../aven-allocation-status";
+import { avenAllocationStatus, avenCapabilities, avenReplacementStatus, parseSubnets } from "../aven-allocation-status";
 import { placementAllows, placementSummary } from "../placements";
 import { recentKarstReleases } from "../karst-releases";
 import { GroupPicker } from "./access";
@@ -20,12 +20,16 @@ export function AvenAllocations() {
   const connections = useResource(api.infrastructureConnections);
   const { message, setMessage, run } = useMutation(() => allocations.reload());
   const [provisioning, setProvisioning] = useState(false);
+  const [changingVersion, setChangingVersion] = useState<AvenAllocation>();
 
   const groupName = (id: string) => groups.value?.find(group => group.id === id)?.name ?? "Unavailable group";
   const connectionName = (id?: string) => { const c = connections.value?.find(connection => connection.id === id); return c ? (c.label || c.type) : id; };
   const deprovision = (allocation: AvenAllocation) => {
     if (!confirm(`Deprovision ${allocation.name}? Its routes are withdrawn and its peer removed first, then the instance is destroyed. Clients using it as their exit lose internet access through it immediately.`)) return;
     void run(() => api.deprovisionAvenAllocation(allocation.id!, allocation.revision!), `${allocation.name} deprovisioning requested.`);
+  };
+  const retryReplacement = (allocation: AvenAllocation) => {
+    void run(() => api.retryAvenAllocationReplacement(allocation.id!, allocation.revision!), `${allocation.name} version change resumed from ${allocation.replacement_failed_step ?? "where it stopped"}.`);
   };
   const remove = (allocation: AvenAllocation) => {
     if (!confirm(`Remove the ${allocation.name} record? Nothing it created remains.`)) return;
@@ -45,21 +49,69 @@ export function AvenAllocations() {
           const status = avenAllocationStatus(allocation);
           const canDeprovision = allocation.state === "ready" || allocation.state === "degraded" || allocation.state === "rekeying" || allocation.state === "failed";
           const canRemove = allocation.state === "requested" || allocation.state === "deprovisioned";
+          const replacement = avenReplacementStatus(allocation);
+          // #687: only a ready aven with no replacement in existence; a
+          // failed one is resumed, never restarted.
+          const canChangeVersion = allocation.state === "ready" && !allocation.replacement_state;
+          const canRetryReplacement = allocation.state === "ready" && allocation.replacement_state === "failed";
           return <tr key={allocation.id}>
             <td><strong>{allocation.name}</strong>{allocation.image && <><br /><code>{allocation.image.split(":").pop()}</code></>}</td>
             <td>{connectionName(allocation.infra_connection_id)}: <code>{allocation.location}</code></td>
             <td>{avenCapabilities(allocation)}</td>
             <td>{groups.error ? "Group names unavailable" : (allocation.permitted_groups ?? []).map(groupName).join(", ")}</td>
-            <td><Status state={status.state} label={status.label} /></td>
+            <td><Status state={status.state} label={status.label} />{replacement && <><br /><Status state={replacement.state} label={replacement.label} /></>}</td>
             <td><div className="actions">
+              {canChangeVersion && <button onClick={() => { setMessage(undefined); setChangingVersion(allocation); }}>Change version</button>}
+              {canRetryReplacement && <button onClick={() => retryReplacement(allocation)}>Retry replacement</button>}
               {canDeprovision && <button onClick={() => deprovision(allocation)}>Deprovision</button>}
               {canRemove && <button className="danger" onClick={() => remove(allocation)}>Remove</button>}
             </div></td>
           </tr>;
         })}
       </Rows>}
+    {changingVersion && <ChangeAvenVersion allocation={changingVersion} onClose={() => setChangingVersion(undefined)} onStarted={() => { const name = changingVersion.name; setChangingVersion(undefined); allocations.reload(); setMessage(`${name} version change started. Clients keep using the current node until the new one is forwarding.`); }} />}
     {provisioning && <ProvisionAven onClose={() => setProvisioning(false)} onProvisioned={() => { setProvisioning(false); allocations.reload(); setMessage("Aven requested. It shows as launching until the node enrolls, then offers its routes."); }} />}
   </section>;
+}
+
+/** #687's "Change version": pick a release, review what happens, start.
+ * The server refuses the version already running, an aven that is not
+ * ready, and a second change while one exists. */
+function ChangeAvenVersion({ allocation, onClose, onStarted }: { allocation: AvenAllocation; onClose: () => void; onStarted: () => void }) {
+  const releases = useResource(recentKarstReleases);
+  const running = allocation.image?.split(":").pop() ?? "";
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    if (version || !releases.value?.length) return;
+    setVersion(releases.value.find(tag => tag !== running) ?? "");
+  }, [releases.value]);
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string>();
+  const ready = Boolean(version.trim()) && version.trim() !== running;
+
+  const start = async () => {
+    setBusy(true); setMessage(undefined);
+    try {
+      await api.replaceAvenAllocation(allocation.id!, allocation.revision!, version.trim());
+      onStarted();
+    } catch (error) { setMessage((error as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  return <Dialog open title={`Change ${allocation.name}'s version`} onClose={() => { if (!busy) onClose(); }}>
+    {message && <p role="alert">{message}</p>}
+    <p>Running: <code>{running || "unknown"}</code></p>
+    {releases.error
+      ? <label>New version<input required value={version} placeholder="v0.1.0" onChange={event => setVersion(event.target.value)} /></label>
+      : <label>New version<select aria-label="New version" required disabled={releases.loading} value={version} onChange={event => setVersion(event.target.value)}>
+        {(releases.value ?? []).map(tag => <option key={tag} value={tag} disabled={tag === running}>{tag}{tag === running ? " (running)" : ""}</option>)}
+      </select></label>}
+    <p className="lede">Control launches a second node at this version next to the current one. No client is offered it until it reports itself forwarding on every route; then clients are moved to it, and the current node is removed only once its traffic has stopped and every online device has been told — or after 10 minutes. The route clients chose stays the same throughout.</p>
+    <p className="lede">Both instances run, and are billed, while the change is in progress. If a step fails, the current node keeps serving and you can retry from that step.</p>
+    <label><input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />I reviewed this change.</label>
+    <div className="actions"><button disabled={busy} onClick={onClose}>Cancel</button><button className="primary" disabled={!ready || !acknowledged || busy} onClick={() => void start()}>Start version change</button></div>
+  </Dialog>;
 }
 
 /** The create form: connection and authorized location as the estavelle

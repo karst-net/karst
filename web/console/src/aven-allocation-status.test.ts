@@ -3,7 +3,7 @@
 
 import { expect, test } from "vitest";
 import type { AvenAllocation } from "@karst-net/api-client";
-import { avenAllocationStatus, avenCapabilities, parseSubnets } from "./aven-allocation-status";
+import { avenAllocationStatus, avenCapabilities, avenReplacementStatus, parseSubnets } from "./aven-allocation-status";
 
 const allocation = (state: AvenAllocation["state"], extra: Partial<AvenAllocation> = {}): AvenAllocation => ({ name: "oregon", state, ...extra });
 
@@ -43,4 +43,24 @@ test("capabilities read as the Avens page names them", () => {
 test("subnets split on commas, spaces and newlines", () => {
   expect(parseSubnets(" 10.0.0.0/16,10.1.0.0/16\nfd00::/64  ")).toEqual(["10.0.0.0/16", "10.1.0.0/16", "fd00::/64"]);
   expect(parseSubnets("")).toEqual([]);
+});
+
+test("no replacement in flight shows nothing extra", () => {
+  expect(avenReplacementStatus(allocation("ready"))).toBeNull();
+});
+
+test("a replacement names its target and, while confirming, only what has been read", () => {
+  const target = { desired_image: "ghcr.io/karst-net/karstd:v0.9.0" };
+  expect(avenReplacementStatus(allocation("ready", { ...target, replacement_state: "admitting" }))?.label).toContain("to v0.9.0");
+  expect(avenReplacementStatus(allocation("ready", { ...target, replacement_state: "confirming" }))?.label).not.toContain("(");
+  const status = avenReplacementStatus(allocation("ready", { ...target, replacement_state: "confirming", replacement_traffic_quiet: false, replacement_devices_reached: 3, replacement_devices_online: 4 }));
+  expect(status?.label).toContain("still carrying traffic");
+  expect(status?.label).toContain("3 of 4 online devices updated");
+});
+
+test("a failed replacement is danger, names its step, and says the current node still serves", () => {
+  const status = avenReplacementStatus(allocation("ready", { replacement_state: "failed", replacement_failed_step: "admitting", replacement_failure_reason: "did not forward" }));
+  expect(status?.state).toBe("danger");
+  expect(status?.label).toContain("at admitting: did not forward");
+  expect(status?.label).toContain("keeps serving");
 });
