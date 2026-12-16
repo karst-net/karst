@@ -502,6 +502,9 @@ func buildNetmapServer(preload int, dnsZone string, sshPolicy string, gatewayVer
 	// this gets a byte-identical netmap, and a routing row needs no extra
 	// flag to reach the admin surface below.
 	r.netmap.Routes = r.routes
+	// #687: an Aven replacement's new Aven is held back from other nodes
+	// until admitted, as avenalloc's HeldAvenCandidates does in production.
+	r.netmap.HeldAvens = r.routes
 	r.netmap.Estavelles = relayEntries()
 	// Production pushes an account when a node's reported home moves (#684),
 	// so its peers stop sending to the relay it left; so does the fixture.

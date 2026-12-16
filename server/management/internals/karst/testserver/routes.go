@@ -31,11 +31,18 @@ import (
 type routeRegistry struct {
 	mu      sync.Mutex
 	account *memoryAccount
-	routes  map[string]*nbroute.Route
+	// routes holds each route's first candidate under its route ID, and any
+	// further candidate (addCandidate) under "<route ID>:<handle>", the way
+	// production's network map names one row per HA candidate.
+	routes map[string]*nbroute.Route
+	// held is what avenalloc's HeldAvenCandidates returns in production
+	// (#687): route ID to the one candidate other nodes may be offered while
+	// an Aven replacement holds its new Aven back.
+	held map[string]string
 }
 
 func newRouteRegistry(account *memoryAccount) *routeRegistry {
-	return &routeRegistry{account: account, routes: map[string]*nbroute.Route{}}
+	return &routeRegistry{account: account, routes: map[string]*nbroute.Route{}, held: map[string]string{}}
 }
 
 // GetNetworkMap implements the interface `control.NetmapHandler.Routes` wants.
@@ -154,4 +161,79 @@ func (r *routeRegistry) delete(routeID string) bool {
 
 	r.account.notify(r.account.allPeerIDs())
 	return true
+}
+
+// addCandidate offers routeID from one more Aven, a copy of the route's own
+// row with its gateway changed: what enrolling a second Aven into an Aven
+// allocation's peer group does to that allocation's routes in production
+// (#687). Pushed to every node.
+func (r *routeRegistry) addCandidate(ctx context.Context, routeID, handle string) error {
+	if _, err := r.account.GetPeerByPeerPubKey(ctx, handle); err != nil {
+		return fmt.Errorf("aven_handle %q: %w", handle, err)
+	}
+	r.mu.Lock()
+	primary, ok := r.routes[routeID]
+	if !ok {
+		r.mu.Unlock()
+		return fmt.Errorf("no route %q to add a candidate to", routeID)
+	}
+	candidate := *primary
+	candidate.ID = nbroute.ID(routeID + ":" + handle)
+	candidate.Peer = handle
+	r.routes[string(candidate.ID)] = &candidate
+	r.mu.Unlock()
+	r.account.notify(r.account.allPeerIDs())
+	return nil
+}
+
+// removeCandidate takes one Aven out of routeID's candidates, whichever row
+// it is on: what deleting an Aven's peer does to its allocation's routes.
+func (r *routeRegistry) removeCandidate(routeID, handle string) bool {
+	r.mu.Lock()
+	key := routeID + ":" + handle
+	if primary, ok := r.routes[routeID]; ok && primary.Peer == handle {
+		key = routeID
+	}
+	_, ok := r.routes[key]
+	delete(r.routes, key)
+	r.mu.Unlock()
+	if ok {
+		r.account.notify(r.account.allPeerIDs())
+	}
+	return ok
+}
+
+// hold keeps every candidate of routeID but admitted out of other nodes'
+// offers; release lifts it. Pushed, though production's admission is not
+// pushed on its own: the advertising step that follows it is.
+func (r *routeRegistry) hold(routeID, admitted string) {
+	r.mu.Lock()
+	r.held[routeID] = admitted
+	r.mu.Unlock()
+	r.account.notify(r.account.allPeerIDs())
+}
+
+func (r *routeRegistry) release(routeID string) bool {
+	r.mu.Lock()
+	_, ok := r.held[routeID]
+	delete(r.held, routeID)
+	r.mu.Unlock()
+	if ok {
+		r.account.notify(r.account.allPeerIDs())
+	}
+	return ok
+}
+
+// HeldAvenCandidates implements control.NetmapHandler.HeldAvens.
+func (r *routeRegistry) HeldAvenCandidates(context.Context, string) (map[string]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.held) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(r.held))
+	for routeID, admitted := range r.held {
+		out[routeID] = admitted
+	}
+	return out, nil
 }

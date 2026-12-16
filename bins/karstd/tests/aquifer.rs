@@ -5319,6 +5319,378 @@ fn a_recipients_route_follows_its_effective_gateway_to_a_standby() {
     );
 }
 
+/// A handle, safe in a query string. Handles are standard base64, and a `+`
+/// left as it is reads back as a space, naming a node that does not exist.
+fn query_escape(value: &str) -> String {
+    value
+        .replace('+', "%2B")
+        .replace('/', "%2F")
+        .replace('=', "%3D")
+}
+
+/// A request to the fixture's control surface; true on a 200.
+fn fixture_call(method: &str, path: &str, body: Option<&str>) -> bool {
+    let url = format!("http://{IP_PUB}:{CONTROL_PORT}{path}");
+    let mut args = vec![
+        "netns",
+        "exec",
+        NS_PUB,
+        "curl",
+        "-s",
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        "-X",
+        method,
+    ];
+    if let Some(body) = body {
+        args.extend(["-H", "content-type: application/json", "-d", body]);
+    }
+    args.push(&url);
+    Command::new("ip")
+        .args(&args)
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "200")
+}
+
+/// #687's acceptance case (ADR-0080): a recipient with an Aven's exit selected
+/// moves to that Aven's replacement with the same route ID selected, and no
+/// packet of its could leave from its own address at any point.
+///
+/// The replacement is acted out the way avenalloc's drive loop does it,
+/// through the fixture's control surface, each step pushed:
+///
+/// 1. **Enroll** a second Aven, node C, as another candidate of the route —
+///    held back first, so nobody but C itself is offered it.
+/// 2. **Admit** it once it forwards, and **advertise**: mark the old Aven,
+///    node A, retiring. The recipient moves to C without being asked.
+/// 3. **Retire:** take A out of the route and the account, then stop it.
+///
+/// Throughout, two samplers run in the recipient's namespace: one asks the
+/// kernel every 100 ms which device a packet to the destination would leave
+/// through, and what `karst status` says is selected; the other connects to
+/// the destination every 200 ms and records which Aven's copy of it answered.
+/// The destination is isolated, so a leak would not show up as reachability:
+/// the kernel's answer is the leak check, as in
+/// [`a_selected_exit_fails_closed_until_its_session_is_up`].
+#[test]
+#[ignore = "needs root, network namespaces and a Go toolchain"]
+#[allow(clippy::too_many_lines)]
+fn an_exit_moves_to_its_avens_replacement_without_leaving_the_tunnel() {
+    if !have_prerequisites() {
+        return;
+    }
+    let (mut net, pins, ca) = start_routing_topology("avenreplace");
+    let old_ip = overlay_peer_address(&net, "b", NS_B);
+    let old = fixture_handle_for(&old_ip);
+    assert!(fixture_create_route(&RouteOfferBody {
+        route_id: "internet",
+        prefix: "0.0.0.0/0",
+        aven_handle: &old,
+        metric: 100,
+        masquerade: true,
+        keep_route: false,
+        enabled: None,
+    }));
+    wait_for(
+        &net,
+        "node B's netmap to carry the exit offer",
+        PUSH_BOUND,
+        || {
+            field(&status(&net, "b", NS_B), "offers")
+                .as_deref()
+                .is_some_and(|n| n != "0")
+        },
+    );
+    aven_exit_action(&net, "use", Some("internet"));
+    wait_for(
+        &net,
+        "the selected exit to become active",
+        Duration::from_secs(60),
+        || field(&status(&net, "b", NS_B), "exit_route_active").as_deref() == Some("true"),
+    );
+
+    // Each Aven's copy of the destination answers with its own name, so the
+    // prober can tell which one carried a connection.
+    let listener = |label: &str| {
+        format!(
+            "import socket\n\
+             s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\n\
+             s.bind(('{DEST_HOST}',22)); s.listen(16)\n\
+             while True:\n\
+             \x20   c,_=s.accept(); c.sendall(b'{label}'); c.close()\n"
+        )
+    };
+    net.spawn_service(
+        NS_DEST,
+        "python3",
+        &["-c", &listener("via A")],
+        "listener-a.log",
+    );
+    let probe_once = || {
+        let script = format!(
+            "import socket,sys\n\
+             s=socket.create_connection(('{DEST_HOST}',22),timeout=5)\n\
+             sys.exit(0 if s.recv(64) == b'via A' else 1)\n"
+        );
+        Command::new("ip")
+            .args(["netns", "exec", NS_B, "python3", "-c", &script])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    wait_for_reachable(
+        &net,
+        "the recipient to reach the destination through Aven A",
+        Duration::from_secs(30),
+        "a",
+        NS_A,
+        probe_once,
+    );
+
+    // The samplers, from here to the end.
+    let socket = net.dir.join("run/b.sock");
+    let karst = bin("karst");
+    let sampler = format!(
+        "import subprocess,sys,time\n\
+         sock,karst=sys.argv[1],sys.argv[2]\n\
+         while True:\n\
+         \x20   r=subprocess.run(['ip','route','get','{DEST_HOST}'],capture_output=True,text=True).stdout\n\
+         \x20   s=subprocess.run([karst,'status','--socket',sock],capture_output=True,text=True).stdout\n\
+         \x20   sel=next((l.split('=',1)[1].strip() for l in s.splitlines() if l.startswith('selected_exit')),'?')\n\
+         \x20   where='tunnel' if 'dev karst-tnb' in r else 'LEAK '+r.strip().replace(' ','_')\n\
+         \x20   print(f'{{time.time():.3f}} {{where}} {{sel}}',flush=True)\n\
+         \x20   time.sleep(0.1)\n"
+    );
+    net.spawn_service(
+        NS_B,
+        "python3",
+        &["-c", &sampler, &socket.to_string_lossy(), &karst],
+        "route-sampler.log",
+    );
+    let prober = format!(
+        "import socket,time\n\
+         while True:\n\
+         \x20   try:\n\
+         \x20       s=socket.create_connection(('{DEST_HOST}',22),timeout=1); got=s.recv(64).decode() or 'empty'; s.close()\n\
+         \x20   except Exception as e: got='fail'\n\
+         \x20   print(f'{{time.time():.3f}} {{got.replace(\" \",\"_\")}}',flush=True)\n\
+         \x20   time.sleep(0.2)\n"
+    );
+    net.spawn_service(NS_B, "python3", &["-c", &prober], "prober.log");
+    std::thread::sleep(Duration::from_secs(3));
+
+    // The window the samplers must cover, on the same clock as their own
+    // timestamps (`time.time()`).
+    let wall = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64())
+    };
+    let began = wall();
+
+    // 1. Stand up the replacement, node C, and enroll it into the route held
+    //    back: other nodes are offered only A.
+    must(&["ip", "netns", "add", NS_C]);
+    must(&nsr(NS_C, &["ip", "link", "set", "lo", "up"]));
+    public_leg("ktn-c", NS_C, IP_C_PUBLIC);
+    write_node_config(&net, "c", SEED_C, IP_C_PUBLIC, &pins, &ca, "");
+    start_node(&mut net, "c", NS_C);
+    wait_for(&net, "node C to come up", Duration::from_secs(30), || {
+        net.log("c.log").contains("up, mtu")
+    });
+    let new = fixture_handle_for(&overlay_peer_address_self(&net, "c", NS_C));
+    let hold = format!("{{\"route_id\":\"internet\",\"aven_handle\":{old:?}}}");
+    assert!(
+        fixture_call("POST", "/routes/hold", Some(&hold)),
+        "holding the route"
+    );
+    let candidate = format!("{{\"route_id\":\"internet\",\"aven_handle\":{new:?}}}");
+    assert!(
+        fixture_call("POST", "/routes/candidates", Some(&candidate)),
+        "enrolling node C into the route"
+    );
+    wait_for(
+        &net,
+        "node C to forward for the route it was enrolled into",
+        Duration::from_secs(30),
+        || field(&status(&net, "c", NS_C), "gateway_active").as_deref() == Some("true"),
+    );
+    attach_destination_lan_to(NS_C, NS_DEST_C, "ktn-c-dest", "ktn-dest-c");
+    net.spawn_service(
+        NS_DEST_C,
+        "python3",
+        &["-c", &listener("via C")],
+        "listener-c.log",
+    );
+    wait_for(
+        &net,
+        "node B to establish a session with node C",
+        Duration::from_secs(60),
+        || peer_established_other_than(&status(&net, "b", NS_B), IP_A_PUBLIC),
+    );
+    // Held: B is offered A alone, however long it waits.
+    std::thread::sleep(PUSH_BOUND);
+    let offered = status(&net, "b", NS_B)
+        .matches("route_id = \"internet\"")
+        .count();
+    assert_eq!(
+        offered,
+        1,
+        "node B was offered a held-back Aven:\n{}",
+        status(&net, "b", NS_B)
+    );
+    assert!(
+        !net.log("prober.log").contains("via_C"),
+        "traffic reached node C while it was held back"
+    );
+
+    // 2. Admit, and advertise: A retiring moves B to C.
+    assert!(
+        fixture_call("DELETE", "/routes/hold?route_id=internet", None),
+        "admitting node C"
+    );
+    let retiring = format!("{{\"aven_handle\":{old:?},\"retiring\":true}}");
+    assert!(
+        fixture_call("POST", "/avens/retiring", Some(&retiring)),
+        "marking node A retiring"
+    );
+    let moved_at = Instant::now();
+    wait_for_every(
+        &net,
+        "node B's traffic to move to node C",
+        Duration::from_secs(60),
+        Duration::from_millis(200),
+        || {
+            net.log("prober.log")
+                .lines()
+                .rev()
+                .take(5)
+                .filter(|l| l.ends_with("via_C"))
+                .count()
+                == 5
+        },
+    );
+    let move_took = moved_at.elapsed();
+
+    // 3. Retire A: out of the route, out of the account, stopped.
+    let remove = format!(
+        "/routes/candidates?route_id=internet&aven_handle={}",
+        query_escape(&old)
+    );
+    assert!(
+        fixture_call("DELETE", &remove, None),
+        "taking node A out of the route"
+    );
+    assert!(fixture_remove(&old), "removing node A's peer");
+    net.stop_node("a", NS_A);
+    // Long enough after the stop for anything still depending on A to show.
+    std::thread::sleep(Duration::from_secs(10));
+    let ended = wall();
+
+    let samples = net.log("route-sampler.log");
+    let probes = net.log("prober.log");
+    let diagnostics = || {
+        format!(
+            "── route samples ──\n{samples}\n── probes ──\n{probes}\n── node B ──\n{}\n\
+             ── b.log ──\n{}\n── c.log ──\n{}\n── server log ──\n{}",
+            status(&net, "b", NS_B),
+            net.log("b.log"),
+            net.log("c.log"),
+            net.log("server.log"),
+        )
+    };
+    let leaks: Vec<&str> = samples.lines().filter(|l| l.contains(" LEAK ")).collect();
+    assert!(
+        leaks.is_empty(),
+        "the recipient's traffic would have left outside the tunnel:\n{}\n{}",
+        leaks.join("\n"),
+        diagnostics()
+    );
+    let deselected: Vec<&str> = samples
+        .lines()
+        // `?` is a status call that failed: no reading, not a change.
+        .filter(|l| !l.ends_with("Some(\"internet\")") && !l.ends_with(" ?"))
+        .collect();
+    let unread = samples.lines().filter(|l| l.ends_with(" ?")).count();
+    assert!(
+        unread * 10 < samples.lines().count(),
+        "{unread} of the recipient's status reads failed:\n{}",
+        diagnostics()
+    );
+    assert!(
+        deselected.is_empty(),
+        "the recipient's exit selection changed during the replacement:\n{}\n{}",
+        deselected.join("\n"),
+        diagnostics()
+    );
+    // The leak check is only as good as its coverage: the sampler must have
+    // run from before the replacement began until after the old Aven was
+    // gone, at least once a second throughout. One a second, not a fixed
+    // count: a round is two subprocesses, slower on a slow runner, and the
+    // window itself is as long as the replacement takes.
+    let stamps: Vec<f64> = samples
+        .lines()
+        .filter_map(|l| l.split_whitespace().next()?.parse().ok())
+        .collect();
+    let (first, last) = (
+        stamps.first().copied().unwrap_or(f64::MAX),
+        stamps.last().copied().unwrap_or(0.0),
+    );
+    let in_window = stamps.iter().filter(|&&t| t >= began && t <= ended).count();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let floor = (ended - began).ceil() as usize;
+    assert!(
+        first <= began && last >= ended - 2.0 && in_window >= floor,
+        "the route sampler did not cover the replacement: {in_window} samples in a \
+         {:.1} s window (at least {floor} needed), first at {first:.3}, last at \
+         {last:.3}, window {began:.3}..{ended:.3}\n{}",
+        ended - began,
+        diagnostics()
+    );
+    // How long new connections failed at a stretch: what the move cost.
+    let mut outage = Duration::ZERO;
+    let mut since: Option<f64> = None;
+    let mut last_via = "";
+    for line in probes.lines() {
+        let Some((at, got)) = line.split_once(' ') else {
+            continue;
+        };
+        let Ok(at) = at.parse::<f64>() else {
+            continue;
+        };
+        if got == "fail" {
+            since.get_or_insert(at);
+        } else if let Some(start) = since.take() {
+            outage = outage.max(Duration::from_secs_f64(at - start));
+        }
+        if got.starts_with("via_") {
+            last_via = got;
+        }
+    }
+    eprintln!(
+        "aven replacement: moved in {move_took:?}; longest probe outage {outage:?}; {in_window} route samples over {:.1} s, {} probes",
+        ended - began,
+        probes.lines().count()
+    );
+    assert_eq!(
+        last_via,
+        "via_C",
+        "the recipient did not end on node C:\n{}",
+        diagnostics()
+    );
+    assert!(
+        since.is_none(),
+        "the recipient lost the destination after the old Aven was retired:\n{}",
+        diagnostics()
+    );
+    assert!(
+        outage <= Duration::from_secs(5),
+        "new connections failed for {outage:?} at a stretch:\n{}",
+        diagnostics()
+    );
+}
+
 /// The `[[peer]]` block in `status` that is not the peer at `exclude_ip`'s
 /// `:51820` endpoint. [`field`] alone (first-match) cannot distinguish peers
 /// once a row has more than one — the failover row is the only one that
@@ -5944,7 +6316,10 @@ fn fixture_remove(handle: &str) -> bool {
             "%{http_code}",
             "-X",
             "POST",
-            &format!("http://{IP_PUB}:{CONTROL_PORT}/remove?handle={handle}"),
+            &format!(
+                "http://{IP_PUB}:{CONTROL_PORT}/remove?handle={}",
+                query_escape(handle)
+            ),
         ])
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "200")

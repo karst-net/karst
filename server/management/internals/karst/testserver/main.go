@@ -254,6 +254,19 @@ func controlAddr() string {
 //	                                      relay, or updates the one at
 //	                                      address, and pushes the change
 //	DELETE /relays?address=<addr>    -> 200 removed / 404 no such relay
+//	POST   /routes/candidates        -> {route_id, aven_handle}: offer an
+//	                                      existing route from one more Aven
+//	DELETE /routes/candidates?route_id=<id>&aven_handle=<handle>
+//	                                   -> 200 removed / 404 not a candidate
+//	POST   /routes/hold              -> {route_id, aven_handle}: offer
+//	                                      other nodes only that candidate
+//	DELETE /routes/hold?route_id=<id> -> 200 released / 404 not held
+//	POST   /avens/retiring           -> {aven_handle, retiring}: mark an
+//	                                      Aven retiring (#682) and push
+//
+// The last three act out an Aven version replacement (#687) the way
+// avenalloc's drive loop does: enroll the new Aven into the route, hold it
+// back until it is admitted, mark the old one retiring, then remove it.
 func serveControl(addr string, r *router) {
 	mux := http.NewServeMux()
 	if r.compliance != nil {
@@ -327,6 +340,83 @@ func serveControl(addr string, r *router) {
 		default:
 			http.Error(w, "POST or DELETE only", http.StatusMethodNotAllowed)
 		}
+	})
+	type avenRequest struct {
+		RouteID    string `json:"route_id"`
+		AvenHandle string `json:"aven_handle"`
+		Retiring   bool   `json:"retiring"`
+	}
+	decodeAven := func(w http.ResponseWriter, req *http.Request) (avenRequest, bool) {
+		var body avenRequest
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, fmt.Sprintf("decode: %v", err), http.StatusBadRequest)
+			return body, false
+		}
+		if body.AvenHandle == "" {
+			http.Error(w, "aven_handle is required", http.StatusBadRequest)
+			return body, false
+		}
+		return body, true
+	}
+	mux.HandleFunc("/routes/candidates", func(w http.ResponseWriter, req *http.Request) {
+		switch req.Method {
+		case http.MethodPost:
+			body, ok := decodeAven(w, req)
+			if !ok {
+				return
+			}
+			if err := r.routes.addCandidate(req.Context(), body.RouteID, body.AvenHandle); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			fmt.Fprintln(w, "ok")
+		case http.MethodDelete:
+			q := req.URL.Query()
+			if !r.routes.removeCandidate(q.Get("route_id"), q.Get("aven_handle")) {
+				http.Error(w, "not a candidate", http.StatusNotFound)
+				return
+			}
+			fmt.Fprintln(w, "removed")
+		default:
+			http.Error(w, "POST or DELETE only", http.StatusMethodNotAllowed)
+		}
+	})
+	mux.HandleFunc("/routes/hold", func(w http.ResponseWriter, req *http.Request) {
+		switch req.Method {
+		case http.MethodPost:
+			body, ok := decodeAven(w, req)
+			if !ok {
+				return
+			}
+			r.routes.hold(body.RouteID, body.AvenHandle)
+			fmt.Fprintln(w, "held")
+		case http.MethodDelete:
+			if !r.routes.release(req.URL.Query().Get("route_id")) {
+				http.Error(w, "not held", http.StatusNotFound)
+				return
+			}
+			fmt.Fprintln(w, "released")
+		default:
+			http.Error(w, "POST or DELETE only", http.StatusMethodNotAllowed)
+		}
+	})
+	mux.HandleFunc("/avens/retiring", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		body, ok := decodeAven(w, req)
+		if !ok {
+			return
+		}
+		if err := r.nodes.SetRetiring(req.Context(), body.AvenHandle, body.Retiring); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		// SetRetiring does not push; its caller does, as the advertising
+		// step does in production.
+		r.account.notify(r.account.allPeerIDs())
+		fmt.Fprintln(w, "ok")
 	})
 	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	if err := server.ListenAndServe(); err != nil {

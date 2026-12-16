@@ -213,3 +213,60 @@ func TestRouteRegistryServesRoute(t *testing.T) {
 		t.Fatal("a disabled route offers nothing")
 	}
 }
+
+// #687: a second Aven joins a route as another row with the same route ID,
+// a hold names the one candidate other nodes may see, and removing the
+// first candidate leaves the second as the route.
+func TestRouteRegistryCandidatesAndHolds(t *testing.T) {
+	account := newMemoryAccount()
+	account.register("old-aven", "old")
+	account.register("new-aven", "new")
+	registry := newRouteRegistry(account)
+	ctx := context.Background()
+
+	if err := registry.addCandidate(ctx, "internet", "new-aven"); err == nil {
+		t.Fatal("a candidate was added to a route that does not exist")
+	}
+	if err := registry.upsert(ctx, routeOfferRequest{RouteID: "internet", Prefix: "0.0.0.0/0", AvenHandle: "old-aven", Masquerade: true}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if err := registry.addCandidate(ctx, "internet", "unknown"); err == nil {
+		t.Fatal("a candidate was added for a peer the account does not hold")
+	}
+	if err := registry.addCandidate(ctx, "internet", "new-aven"); err != nil {
+		t.Fatalf("addCandidate: %v", err)
+	}
+	nm, _ := registry.GetNetworkMap(ctx, "irrelevant")
+	gateways := map[string]string{}
+	for _, rt := range nm.Routes {
+		gateways[rt.Peer] = string(rt.GetResourceID())
+		if !rt.Masquerade || rt.Network.String() != "0.0.0.0/0" {
+			t.Errorf("candidate %s did not copy the route: %+v", rt.Peer, rt)
+		}
+	}
+	if gateways["old-aven"] != "internet" || gateways["new-aven"] != "internet" {
+		t.Fatalf("candidates = %v, want both under route ID internet", gateways)
+	}
+
+	if held, _ := registry.HeldAvenCandidates(ctx, "a"); held != nil {
+		t.Fatalf("held before any hold: %v", held)
+	}
+	registry.hold("internet", "old-aven")
+	if held, _ := registry.HeldAvenCandidates(ctx, "a"); held["internet"] != "old-aven" {
+		t.Fatalf("held = %v, want internet held to old-aven", held)
+	}
+	if !registry.release("internet") || registry.release("internet") {
+		t.Fatal("release reported the wrong thing")
+	}
+
+	if !registry.removeCandidate("internet", "old-aven") {
+		t.Fatal("the first candidate could not be removed")
+	}
+	nm, _ = registry.GetNetworkMap(ctx, "irrelevant")
+	if len(nm.Routes) != 1 || nm.Routes[0].Peer != "new-aven" || string(nm.Routes[0].GetResourceID()) != "internet" {
+		t.Fatalf("after removing the old Aven, routes = %+v, want only the new one under internet", nm.Routes)
+	}
+	if registry.removeCandidate("internet", "old-aven") {
+		t.Fatal("a removed candidate was removed again")
+	}
+}
