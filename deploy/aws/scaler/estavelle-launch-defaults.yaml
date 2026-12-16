@@ -431,11 +431,15 @@ Resources:
   # needs. The cloudformation:* statement is scoped to
   # cloudformationdriver.stackNameFor's own convention
   # ("karst-estavelle-<allocation id>").
+  #
+  # A managed policy, not an inline AWS::IAM::Policy, as in
+  # karst-allocator.yaml (#618): IAM caps a user's inline policies at 2,048
+  # bytes in all, and this one is larger.
   AllocatorPolicy:
-    Type: AWS::IAM::Policy
+    Type: AWS::IAM::ManagedPolicy
     Condition: CreateAllocator
     Properties:
-      PolicyName: karst-estavelle-allocate
+      Description: Karst estavelle and aven allocator (ADR-0063, ADR-0071)
       Users:
         - !Ref AllocatorUser
       PolicyDocument:
@@ -567,6 +571,55 @@ Resources:
             Condition:
               "Null":
                 "aws:ResourceTag/karst:pool": "false"
+          # Aven egress addresses (issue #688): cloudformationdriver
+          # associates an Elastic IP with each aven task's own network
+          # interface (aven-instance.yaml runs it in awsvpc mode), the
+          # allocation's own address or an interim one for a replacement,
+          # and moves the allocation's to the replacement at cutover. As with
+          # the stacks, it may allocate an address only with the karst:pool
+          # tag, and change or release only one that carries it.
+          - Sid: KarstAvenAllocateElasticIps
+            Effect: Allow
+            Action: ec2:AllocateAddress
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/*"
+            Condition:
+              "Null":
+                "aws:RequestTag/karst:pool": "false"
+          - Sid: KarstAvenTagElasticIpsOnAllocate
+            Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/*"
+            Condition:
+              StringEquals:
+                "ec2:CreateAction": AllocateAddress
+          - Sid: KarstAvenManageElasticIps
+            Effect: Allow
+            Action:
+              - ec2:AssociateAddress
+              - ec2:DisassociateAddress
+              - ec2:ReleaseAddress
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/*"
+            Condition:
+              "Null":
+                "aws:ResourceTag/karst:pool": "false"
+          # The interface side of an association. ECS creates and tags the
+          # task's interface, so it cannot be scoped by karst:pool; the
+          # statement above still limits which addresses go on it.
+          - Sid: KarstAvenAssociateWithTaskInterfaces
+            Effect: Allow
+            Action:
+              - ec2:AssociateAddress
+              - ec2:DisassociateAddress
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+          # Finding a task's interface and the addresses on it. Read-only;
+          # none of these supports a narrower resource.
+          - Sid: KarstAvenReadElasticIpsAndTasks
+            Effect: Allow
+            Action:
+              - ec2:DescribeAddresses
+              - ecs:ListTasks
+              - ecs:DescribeTasks
+            Resource: "*"
 
 Outputs:
   ClusterArn:

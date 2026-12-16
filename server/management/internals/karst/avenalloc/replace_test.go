@@ -5,6 +5,7 @@ package avenalloc
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,7 +110,8 @@ func TestReplace_AnAvenMovesToANewVersionMakeBeforeBreak(t *testing.T) {
 	a = current(t, r.e, a.ID)
 	require.Equal(t, ReplacementStateEnrolling, a.ReplacementState, a.ReplacementFailureReason)
 	require.Equal(t, normalizeImage("v2"), r.driver.requests[len(r.driver.requests)-1].Image)
-	require.Equal(t, "karst-aven-"+a.ID+"/replace", a.ReplacementInstanceID)
+	require.Equal(t, "karst-aven-"+a.ReplacementCorrelationID, a.ReplacementInstanceID)
+	require.True(t, strings.HasPrefix(a.ReplacementCorrelationID, a.ID+"-r"), "a correlation ID every driver can name an instance after: %q", a.ReplacementCorrelationID)
 	require.NotEqual(t, oldEnrollKey, a.ReplacementEnrollKeyID)
 	require.Equal(t, a.GroupID, r.accounts.keys[a.ReplacementEnrollKeyID])
 
@@ -120,7 +122,7 @@ func TestReplace_AnAvenMovesToANewVersionMakeBeforeBreak(t *testing.T) {
 	a = current(t, r.e, a.ID)
 	require.Equal(t, ReplacementStateAdmitting, a.ReplacementState, a.ReplacementFailureReason)
 	require.Equal(t, newPeer, a.ReplacementPeerID)
-	newKey := a.ReplacementPeerKey
+	newKey, newInstance := a.ReplacementPeerKey, a.ReplacementInstanceID
 
 	// Admitting: held back until it reports forwarding, since it enrolled.
 	r.tick(t)
@@ -176,7 +178,7 @@ func TestReplace_AnAvenMovesToANewVersionMakeBeforeBreak(t *testing.T) {
 	require.Equal(t, normalizeImage("v2"), a.Image)
 	require.Equal(t, newPeer, a.PeerID)
 	require.Equal(t, newKey, a.PeerKey)
-	require.Equal(t, "karst-aven-"+a.ID+"/replace", a.InstanceID)
+	require.Equal(t, newInstance, a.InstanceID)
 	require.Equal(t, routes, a.RouteIDs, "the routes, and so every client's selection, are the same throughout")
 	for _, id := range routes {
 		require.Contains(t, r.accounts.routes, route.ID(id))
@@ -320,4 +322,60 @@ func TestRequestReplace_RefusesWhatItCannotDo(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalid, "one already in progress")
 	_, err = r.e.store.RetryReplacement(scoped(), a.ID, started.Revision)
 	require.ErrorIs(t, err, ErrInvalid, "nothing failed to retry")
+}
+
+// replaceToCompletion drives a's requested replacement through every step,
+// acting out the new Aven's enrollment and reports, and returns the result.
+func (r *replacementRig) replaceToCompletion(t *testing.T, a Allocation) Allocation {
+	t.Helper()
+	r.tick(t)
+	r.accounts.enroll(a.GroupID)
+	r.tick(t)
+	a = current(t, r.e, a.ID)
+	require.Equal(t, ReplacementStateAdmitting, a.ReplacementState, a.ReplacementFailureReason)
+	r.health.report(a.ReplacementPeerKey, a.RouteIDs, routetelemetry.StoredAvenHealth{ReadinessReported: true, ForwardingActive: true, ReportedAt: time.Now()})
+	r.tick(t)
+	r.tick(t)
+	r.health.report(a.PeerKey, a.RouteIDs, routetelemetry.StoredAvenHealth{QuietReports: 2, ReportedAt: time.Now()})
+	r.cutover.reached = r.cutover.online
+	for range 3 {
+		r.tick(t)
+	}
+	a = current(t, r.e, a.ID)
+	require.Equal(t, "", a.ReplacementState, a.ReplacementFailureReason)
+	return a
+}
+
+// A second replacement must launch an instance of its own: under the first
+// replacement's correlation ID it would find the instance it is replacing,
+// already running, and take it for the new one.
+func TestReplace_EachReplacementLaunchesItsOwnInstance(t *testing.T) {
+	r := newReplacementRig(t)
+	a := r.replaceToCompletion(t, r.replacing(t))
+	first := a.InstanceID
+
+	_, err := r.e.store.RequestReplace(scoped(), a.ID, a.Revision, "v3")
+	require.NoError(t, err)
+	r.tick(t)
+	a = current(t, r.e, a.ID)
+	require.Equal(t, ReplacementStateEnrolling, a.ReplacementState, a.ReplacementFailureReason)
+	require.NotEqual(t, first, a.ReplacementInstanceID, "the second replacement found the first one's instance")
+}
+
+// After a replacement, the instance of record was created under the
+// replacement's correlation ID, and a re-key names that one: a driver checks
+// the instance it restarts against it.
+func TestReplace_ARekeyAfterAReplacementNamesTheNewInstancesCorrelation(t *testing.T) {
+	r := newReplacementRig(t)
+	a := r.replaceToCompletion(t, r.replacing(t))
+	correlation := a.InstanceCorrelationID
+	require.True(t, strings.HasPrefix(correlation, a.ID+"-r"), correlation)
+	require.Equal(t, "karst-aven-"+correlation, a.InstanceID)
+
+	degradeAven(t, r.e, r.deps, a, r.accounts.peers[a.PeerID], rekeyAfter+time.Minute)
+	r.tick(t) // rekeying
+	r.tick(t) // relaunch
+	require.Len(t, r.driver.rekeys, 1)
+	require.Equal(t, a.InstanceID, r.driver.rekeys[0].instanceID)
+	require.Equal(t, correlation, r.driver.rekeys[0].allocationID)
 }

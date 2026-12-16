@@ -171,6 +171,47 @@ type Rekeyer interface {
 // not a Rekeyer.
 var ErrRekeyUnsupported = errors.New("this infrastructure connection's driver cannot re-key an aven")
 
+// EgressAddressOwner says whose public address AttachEgressAddress gives an
+// instance.
+type EgressAddressOwner int
+
+const (
+	// AllocationAddress is the allocation's own egress address: allocated
+	// the first time it is attached, moved from whichever instance held it,
+	// and kept across every instance until ReleaseEgressAddress. It is what
+	// keeps an exit's egress IP the same across an Aven replacement (#688,
+	// ADR-0080).
+	AllocationAddress EgressAddressOwner = iota
+	// InstanceAddress is an address of the instance's own, so a replacement
+	// Aven can enroll and be health-checked before the allocation's address
+	// moves to it. An instance that already has a public address keeps it.
+	// The driver releases it when the allocation's address replaces it or
+	// the instance is destroyed.
+	InstanceAddress
+)
+
+// EgressAddresser is implemented by drivers whose Aven's public egress
+// address can belong to the allocation rather than to one instance. A
+// driver that does not implement it gives each instance its own address, so
+// replacing an Aven changes the exit's egress IP.
+type EgressAddresser interface {
+	// AttachEgressAddress makes sure instanceID's Aven reaches the internet
+	// from a public address of owner's, and returns that address. "", nil
+	// means not yet: the instance has nothing running to attach it to.
+	// Idempotent; an error wrapping ErrEgressAddressUnsupported means this
+	// instance cannot take one, such as one launched before the driver
+	// could.
+	AttachEgressAddress(ctx context.Context, allocationID, instanceID string, owner EgressAddressOwner) (string, error)
+	// ReleaseEgressAddress releases allocationID's own egress address, once
+	// no instance of the allocation is left. Releasing one that does not
+	// exist succeeds.
+	ReleaseEgressAddress(ctx context.Context, allocationID string) error
+}
+
+// ErrEgressAddressUnsupported is what AttachEgressAddress wraps for an
+// instance that cannot take an egress address.
+var ErrEgressAddressUnsupported = errors.New("this instance cannot take a movable egress address")
+
 // TLSServerNameFor derives the stable, unique, whitespace-free ASCII
 // correlation label a Driver implementation uses -- SHA-256(token), first
 // 6 bytes, lowercase hex, dotted with suffix so two drivers' labels (or a

@@ -6,7 +6,7 @@ import { Dialog, EmptyState, Status } from "@karst-net/ui";
 import type { AvenAllocation, DiscoveredResource, KubernetesClusterNetworks } from "@karst-net/api-client";
 import { api } from "../api";
 import { Failure, Notice, Rows, useMutation, usePolledResource, useResource } from "../common";
-import { avenAllocationStatus, avenCapabilities, avenReplacementStatus, parseSubnets } from "../aven-allocation-status";
+import { avenAllocationStatus, avenCapabilities, avenEgressChange, avenReplacementStatus, parseSubnets } from "../aven-allocation-status";
 import { placementAllows, placementSummary } from "../placements";
 import { recentKarstReleases } from "../karst-releases";
 import { GroupPicker } from "./access";
@@ -56,7 +56,7 @@ export function AvenAllocations() {
           const canRetryReplacement = allocation.state === "ready" && allocation.replacement_state === "failed";
           return <tr key={allocation.id}>
             <td><strong>{allocation.name}</strong>{allocation.image && <><br /><code>{allocation.image.split(":").pop()}</code></>}</td>
-            <td>{connectionName(allocation.infra_connection_id)}: <code>{allocation.location}</code></td>
+            <td>{connectionName(allocation.infra_connection_id)}: <code>{allocation.location}</code>{allocation.egress_address && <><br />Egress <code>{allocation.egress_address}</code></>}</td>
             <td>{avenCapabilities(allocation)}</td>
             <td>{groups.error ? "Group names unavailable" : (allocation.permitted_groups ?? []).map(groupName).join(", ")}</td>
             <td><Status state={status.state} label={status.label} />{replacement && <><br /><Status state={replacement.state} label={replacement.label} /></>}</td>
@@ -89,6 +89,7 @@ function ChangeAvenVersion({ allocation, onClose, onStarted }: { allocation: Ave
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string>();
   const ready = Boolean(version.trim()) && version.trim() !== running;
+  const egress = avenEgressChange(allocation);
 
   const start = async () => {
     setBusy(true); setMessage(undefined);
@@ -108,6 +109,7 @@ function ChangeAvenVersion({ allocation, onClose, onStarted }: { allocation: Ave
         {(releases.value ?? []).map(tag => <option key={tag} value={tag} disabled={tag === running}>{tag}{tag === running ? " (running)" : ""}</option>)}
       </select></label>}
     <p className="lede">Control launches a second node at this version next to the current one. No client is offered it until it reports itself forwarding on every route; then clients are moved to it, and the current node is removed only once its traffic has stopped and every online device has been told — or after 10 minutes. The route clients chose stays the same throughout.</p>
+    <Status state={egress.keeps ? "healthy" : "warning"} label={egress.text} />
     <p className="lede">Both instances run, and are billed, while the change is in progress. If a step fails, the current node keeps serving and you can retry from that step.</p>
     <label><input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />I reviewed this change.</label>
     <div className="actions"><button disabled={busy} onClick={onClose}>Cancel</button><button className="primary" disabled={!ready || !acknowledged || busy} onClick={() => void start()}>Start version change</button></div>

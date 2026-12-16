@@ -15,8 +15,8 @@ import (
 
 // replacementColumns is every column a replacement write may change.
 var replacementColumns = []string{
-	"Revision", "Image", "EnrollKeyID", "InstanceID", "PeerID", "PeerKey",
-	"DesiredImage", "ReplacementState", "ReplacementInstanceID", "ReplacementEnrollKeyID",
+	"Revision", "Image", "EnrollKeyID", "InstanceID", "InstanceCorrelationID", "PeerID", "PeerKey",
+	"DesiredImage", "ReplacementState", "ReplacementInstanceID", "ReplacementCorrelationID", "ReplacementEnrollKeyID",
 	"ReplacementPeerID", "ReplacementPeerKey", "ReplacementFailedStep", "ReplacementFailureReason",
 	"ReplacementUpdatedAt", "ReplacementAdvertGeneration", "ReplacementTrafficQuiet",
 	"ReplacementDevicesReached", "ReplacementDevicesOnline",
@@ -41,6 +41,28 @@ func validReplacementTransition(from, to string) bool {
 	default:
 		return false
 	}
+}
+
+// instanceCorrelation is the ID InstanceID was created under at the driver,
+// which a driver's Rekey checks the instance against.
+func (a Allocation) instanceCorrelation() string {
+	if a.InstanceCorrelationID != "" {
+		return a.InstanceCorrelationID
+	}
+	return a.ID
+}
+
+// replacementCorrelation is the ID the new instance is created under at the
+// driver. It differs from the ID the Aven of record was created under, so
+// the driver's look-before-create never mistakes the running instance for
+// the new one, and it is a valid name part for every driver (a stack, VM or
+// job name). A replacement requested before the ID was stored keeps the one
+// it started with.
+func (a Allocation) replacementCorrelation() string {
+	if a.ReplacementCorrelationID != "" {
+		return a.ReplacementCorrelationID
+	}
+	return a.ID + "/replace"
 }
 
 // replacementInFlight reports whether a replacement is being driven: one
@@ -143,6 +165,10 @@ func (s *Store) RequestReplace(ctx context.Context, id string, expectedRevision 
 		func(a *Allocation) {
 			a.DesiredImage = desiredImage
 			a.ReplacementState = ReplacementStateProvisioning
+			// The revision this write gives the row: never used by an
+			// earlier replacement of this allocation, whose own request
+			// had an older one.
+			a.ReplacementCorrelationID = fmt.Sprintf("%s-r%d", a.ID, a.Revision+1)
 			a.ReplacementInstanceID, a.ReplacementEnrollKeyID = "", ""
 			a.ReplacementPeerID, a.ReplacementPeerKey = "", ""
 			a.ReplacementFailedStep, a.ReplacementFailureReason = "", ""
@@ -290,6 +316,26 @@ func (s *Store) RecordReplacementProgress(ctx context.Context, id, expectedState
 	return nil
 }
 
+// RecordEgressAddress stores the allocation's own egress address, in any
+// state and without bumping the revision: it is the driver's report of what
+// already happened, and must not invalidate the console's view.
+func (s *Store) RecordEgressAddress(ctx context.Context, id, address string) error {
+	account, err := accountFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	result := s.db.WithContext(ctx).Model(&Allocation{}).
+		Where("account_id = ? AND id = ?", account, id).
+		UpdateColumn("egress_address", address)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // CompleteReplacement makes the new Aven the allocation's own: its
 // instance, key, peer and image become the allocation's, and the
 // replacement ends. The old instance must already be gone.
@@ -307,6 +353,8 @@ func (s *Store) CompleteReplacement(ctx context.Context, id string, expectedRevi
 		func(a *Allocation) {
 			a.Image = a.DesiredImage
 			a.InstanceID, a.EnrollKeyID = a.ReplacementInstanceID, a.ReplacementEnrollKeyID
+			a.InstanceCorrelationID = a.replacementCorrelation()
+			a.ReplacementCorrelationID = ""
 			a.PeerID, a.PeerKey = a.ReplacementPeerID, a.ReplacementPeerKey
 			a.DesiredImage, a.ReplacementState = "", ""
 			a.ReplacementInstanceID, a.ReplacementEnrollKeyID = "", ""

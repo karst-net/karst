@@ -2124,6 +2124,9 @@ type AvenAllocation struct {
 	// DesiredImage #687: the image a replacement in flight is moving to. Empty when none is.
 	DesiredImage *string `json:"desired_image,omitempty"`
 
+	// EgressAddress #688: the public IPv4 address the aven egresses from, owned by the allocation and kept across version changes (an Elastic IP on AWS). Absent where the connection's driver gives each instance its own address, or for an aven provisioned before it could, so a version change changes the exit's egress IP.
+	EgressAddress *string `json:"egress_address,omitempty"`
+
 	// EnrollKeyId The single-use aven-enroll setup key minted for the instance.
 	EnrollKeyId *string `json:"enroll_key_id,omitempty"`
 	ExitV4      *bool   `json:"exit_v4,omitempty"`

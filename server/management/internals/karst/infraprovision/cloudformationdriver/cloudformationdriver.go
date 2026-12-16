@@ -53,6 +53,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
@@ -243,8 +244,9 @@ Outputs:
 const avenStackNamePrefix = "karst-aven-"
 
 // avenTemplate is deploy/aws/scaler/aven-instance.yaml without its comments
-// -- see that file for why an aven runs on EC2 capacity in bridge mode with
-// NET_ADMIN, /dev/net/tun and the forwarding sysctls.
+// -- see that file for why an aven runs on EC2 capacity in awsvpc mode with
+// NET_ADMIN, /dev/net/tun and the forwarding sysctls, and egresses from an
+// Elastic IP this driver associates (egress.go).
 const avenTemplate = `AWSTemplateFormatVersion: "2010-09-09"
 
 Description: >
@@ -284,6 +286,10 @@ Parameters:
     Default: ""
   Ec2CapacityProviderName:
     Type: String
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+  SecurityGroupIds:
+    Type: List<AWS::EC2::SecurityGroup::Id>
 
 Conditions:
   HasPullCredentials: !Not [!Equals [!Ref PullCredentialsSecretArn, ""]]
@@ -294,7 +300,7 @@ Resources:
     Properties:
       Family: !Sub "karst-aven-${PoolId}"
       RequiresCompatibilities: [EC2]
-      NetworkMode: bridge
+      NetworkMode: awsvpc
       Cpu: !Ref Cpu
       Memory: !Ref Memory
       ExecutionRoleArn: !Ref ExecutionRoleArn
@@ -359,6 +365,11 @@ Resources:
       CapacityProviderStrategy:
         - CapacityProvider: !Ref Ec2CapacityProviderName
           Weight: 1
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: [!Ref SubnetId]
+          SecurityGroups: !Ref SecurityGroupIds
       EnableECSManagedTags: true
       PropagateTags: SERVICE
       Tags:
@@ -429,6 +440,8 @@ type cfnAPI interface {
 type ecsAPI interface {
 	DescribeServices(ctx context.Context, in *ecs.DescribeServicesInput, optFns ...func(*ecs.Options)) (*ecs.DescribeServicesOutput, error)
 	UpdateService(ctx context.Context, in *ecs.UpdateServiceInput, optFns ...func(*ecs.Options)) (*ecs.UpdateServiceOutput, error)
+	ListTasks(ctx context.Context, in *ecs.ListTasksInput, optFns ...func(*ecs.Options)) (*ecs.ListTasksOutput, error)
+	DescribeTasks(ctx context.Context, in *ecs.DescribeTasksInput, optFns ...func(*ecs.Options)) (*ecs.DescribeTasksOutput, error)
 }
 
 // secretsAPI holds an aven's invitation for the lifetime of its stack. Only
@@ -449,13 +462,15 @@ type Driver struct {
 	cfn      cfnAPI
 	ecs      ecsAPI
 	secrets  secretsAPI
+	ec2      ec2API
 	defaults LaunchDefaults
 }
 
 // New builds a Driver from ready SDK clients -- infraconnections owns
-// building them (region, credentials) from its own decrypted secret.
-func New(cfn *cloudformation.Client, ecsClient *ecs.Client, secretsClient *secretsmanager.Client, defaults LaunchDefaults) *Driver {
-	return &Driver{cfn: cfn, ecs: ecsClient, secrets: secretsClient, defaults: defaults}
+// building them (region, credentials) from its own decrypted secret. The
+// EC2 client is only for avens' Elastic IPs (egress.go).
+func New(cfn *cloudformation.Client, ecsClient *ecs.Client, secretsClient *secretsmanager.Client, ec2Client *ec2.Client, defaults LaunchDefaults) *Driver {
+	return &Driver{cfn: cfn, ecs: ecsClient, secrets: secretsClient, ec2: ec2Client, defaults: defaults}
 }
 
 // avenInvitationSecretName is where createAven stores an aven's invitation:
@@ -678,6 +693,9 @@ func (d *Driver) createAven(ctx context.Context, allocationID string, req infrap
 	if req.Invitation == "" {
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs an invitation"}
 	}
+	if d.defaults.SubnetID == "" || len(d.defaults.SecurityGroupIDs) == 0 {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs the placement's subnet and security groups for its own network interface -- set subnet_id and security_group_ids in this connection's launch defaults"}
+	}
 	stackName := avenStackNamePrefix + allocationID
 	stack, err := describeStack(ctx, d.cfn, stackName)
 	if err != nil && !errors.Is(err, errStackNotFound) {
@@ -710,6 +728,8 @@ func (d *Driver) createAven(ctx context.Context, allocationID string, req infrap
 			{ParameterKey: aws.String("InvitationSecretArn"), ParameterValue: aws.String(secretARN)},
 			{ParameterKey: aws.String("PullCredentialsSecretArn"), ParameterValue: aws.String(d.defaults.PullCredentialsSecretARN)},
 			{ParameterKey: aws.String("Ec2CapacityProviderName"), ParameterValue: aws.String(d.defaults.Ec2CapacityProviderName)},
+			{ParameterKey: aws.String("SubnetId"), ParameterValue: aws.String(d.defaults.SubnetID)},
+			{ParameterKey: aws.String("SecurityGroupIds"), ParameterValue: aws.String(strings.Join(d.defaults.SecurityGroupIDs, ","))},
 		},
 		Tags: []cftypes.Tag{{Key: aws.String(poolTagKey), Value: aws.String(allocationID)}},
 	})
@@ -874,6 +894,11 @@ func (d *Driver) Destroy(ctx context.Context, stackName string) (string, error) 
 	gone := func() (string, error) {
 		if allocationID, ok := strings.CutPrefix(stackName, avenStackNamePrefix); ok {
 			if err := d.deleteAvenInvitation(ctx, allocationID); err != nil {
+				return "", &infraprovision.DriverError{Msg: err.Error()}
+			}
+			// An interim address belongs to this stack alone. The
+			// allocation's own outlives it (ReleaseEgressAddress).
+			if err := d.releaseInterimAddresses(ctx, stackName); err != nil {
 				return "", &infraprovision.DriverError{Msg: err.Error()}
 			}
 		}

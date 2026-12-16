@@ -3,7 +3,7 @@
 
 import { expect, test } from "vitest";
 import type { AvenAllocation } from "@karst-net/api-client";
-import { avenAllocationStatus, avenCapabilities, avenReplacementStatus, parseSubnets } from "./aven-allocation-status";
+import { avenAllocationStatus, avenCapabilities, avenEgressChange, avenReplacementStatus, parseSubnets } from "./aven-allocation-status";
 
 const allocation = (state: AvenAllocation["state"], extra: Partial<AvenAllocation> = {}): AvenAllocation => ({ name: "oregon", state, ...extra });
 
@@ -63,4 +63,13 @@ test("a failed replacement is danger, names its step, and says the current node 
   expect(status?.state).toBe("danger");
   expect(status?.label).toContain("at admitting: did not forward");
   expect(status?.label).toContain("keeps serving");
+});
+
+test("a version change keeps an egress address the allocation owns, and warns where there is none", () => {
+  const kept = avenEgressChange({ egress_address: "203.0.113.7" });
+  expect(kept.keeps).toBe(true);
+  expect(kept.text).toContain("203.0.113.7");
+  const changed = avenEgressChange({});
+  expect(changed.keeps).toBe(false);
+  expect(changed.text).toContain("egress IP will change");
 });

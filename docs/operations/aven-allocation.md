@@ -43,6 +43,32 @@ redeploy adds the `karst-aven-*` stack permission to the allocator policy and
 opens UDP 51820 in the security group. Each aven runs as one ECS service from
 `deploy/aws/scaler/aven-instance.yaml`, on the cluster's EC2 capacity.
 
+**Egress address.** An aven's task runs in `awsvpc` mode, on a network
+interface of its own, and egresses from an Elastic IP that belongs to the
+allocation, not to the task (#688). Control allocates it when the first
+task starts and moves it to the new task when the aven's version is
+changed, so the exit's egress IP stays the same across an upgrade and
+anything allowlisting it keeps working. It's released when the allocation
+is deprovisioned. Things to plan for:
+
+- **Elastic IP quota.** Each aven holds one Elastic IP, and a version change
+  holds a second, interim one until cutover. The default quota is 5 per
+  region.
+- **Network interfaces per host.** Each aven task uses one of its EC2 host's
+  interfaces, and the host keeps one for itself. The template's `t3.medium`
+  hosts have three, so two avens per host, and a version change briefly
+  runs two avens.
+- **IAM.** The allocator needs the Elastic IP and ECS task permissions
+  added for this. Redeploy `karst-allocator.yaml` or the launch-defaults
+  stack before provisioning an aven, or changing an aven's version, on a
+  connection set up before them. Until then, those fail with an EC2
+  `UnauthorizedOperation`.
+- **Avens provisioned before this change** run in bridge mode and egress from
+  their EC2 host's public IP, which they can't keep. Their first version
+  change moves them to `awsvpc` and an Elastic IP, which changes the exit's
+  egress IP that one time; the console warns before it. Later changes keep
+  it.
+
 The server refuses an aven request against an AWS connection whose launch
 defaults use Fargate, and the console marks such connections "Fargate: no
 avens".
@@ -119,6 +145,11 @@ they carry it. It may tag ECS resources only while creating them, so it
 can't tag a foreign service and then delete it. It may pass only the
 placement stacks' execution roles (`karst-estavelle-execution-*`), and only
 to ECS tasks.
+
+Both allocators may allocate an Elastic IP only with the `karst:pool` tag,
+and associate, move or release only one that carries it. The other side of
+an association, the task's network interface, is created and tagged by ECS,
+so that statement can't be scoped by tag.
 
 ### Nomad
 
@@ -342,6 +373,12 @@ firewall rule must admit UDP 51820 to instances tagged `karst-aven`.
   - Avens launched with a karstd older than this release recover only if
     the restarted task lands on a fresh volume, because their state has
     no record of the invitation it came from.
+- **Changing its version** replaces the aven make-before-break (ADR-0080):
+  a new instance joins the same routes, and clients move to it before the
+  old one is removed. Where the driver can move the egress address (AWS,
+  above), the exit keeps its egress IP. Elsewhere the new instance has its
+  own, so the exit's egress IP changes, and the console says so before you
+  confirm. That matters for any `pinned_egress_ip` or remote allowlist.
 - **When it fails**, the allocation shows the step and the reason. Deprovision
   it to clean up whatever was created, then provision again. To check the
   node itself, read the instance's logs on the connection (CloudWatch stream
