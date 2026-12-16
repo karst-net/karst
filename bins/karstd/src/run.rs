@@ -2508,14 +2508,6 @@ fn home_target(
         Some(id) if eligible.contains(&id) => {
             registry.iter().find(|r| r.estavelle_id == id).cloned()
         }
-        // A choice that has started retiring while somewhere else serves
-        // (ADR-0080, #682). The selector only drops it on its next
-        // measurement round, up to `PROBE_INTERVAL` away, and a node that
-        // waited for that would leave a retiring relay a minute late: the
-        // worker asks this every second, so the answer is given here. Where
-        // it already is stands, if that is still somewhere to be.
-        Some(_) if eligible.contains(&current) => None,
-        Some(_) => first_eligible_home(registry),
         // No choice at all: either nothing has been measured yet, or the
         // netmap withdrew the relay this node was on and `retain` released it.
         // The second is worth acting on — **a node left on a withdrawn relay is
@@ -2525,8 +2517,15 @@ fn home_target(
         //
         // A retiring relay counts as withdrawn here while there is anywhere
         // else to go (ADR-0080): it still serves, but it is going away.
-        None if eligible.contains(&current) => None,
-        None => first_eligible_home(registry),
+        //
+        // **A choice no longer eligible is no choice** (#682): one that has
+        // started retiring while somewhere else serves. The selector only
+        // drops it on its next measurement round, up to `PROBE_INTERVAL`
+        // away, and a node that waited for that would leave a retiring relay
+        // a minute late; the worker asks this every second, so the answer is
+        // given here.
+        _ if eligible.contains(&current) => None,
+        _ => first_eligible_home(registry),
     }
 }
 
