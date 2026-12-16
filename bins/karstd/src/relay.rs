@@ -117,6 +117,19 @@ pub enum Event {
         /// `resurgence-v1.md` §6.2 and this module owns Ponor framing.
         endpoint: [u8; ENDPOINT_LEN],
     },
+    /// The relay is closing this connection, and says why — `ponor-v1.md`
+    /// §10. What follows is the end of the stream.
+    ///
+    /// **`Replaced` is the one a node must act on.** A relay keeps one
+    /// connection per node id, newest wins (§7.6), so a node told its
+    /// connection was replaced holds a newer one to the same relay. Redialing
+    /// at once, as for any other lost connection, takes that one down in turn,
+    /// and two connections from one node take turns, each losing whatever was
+    /// in flight on it (#684).
+    Closed {
+        /// Why, as the relay put it.
+        reason: frame::Reason,
+    },
 }
 
 /// Incremental, bounded decoder for one node-to-relay connection.
@@ -730,6 +743,7 @@ async fn write_handshake_events(
             deferred_event @ (Event::Reflector { .. }
             | Event::Gone { .. }
             | Event::Restarting { .. }
+            | Event::Closed { .. }
             | Event::Ping { .. }) => {
                 deferred.push(deferred_event);
             }
@@ -877,6 +891,12 @@ impl Session {
             // the path to every other peer.
             if let Frame::PeerGone { peer_id, reason } = *frame {
                 return Ok(Some(Event::Gone { peer_id, reason }));
+            }
+            // §10. Before this a `Close` fell through to `received` and became
+            // `OutOfOrder`: the connection ended as it was going to anyway, but
+            // the reason, and with it whether to redial, was lost.
+            if let Frame::Close(reason) = *frame {
+                return Ok(Some(Event::Closed { reason }));
             }
             return self
                 .received(frame)
@@ -1113,6 +1133,46 @@ mod tests {
                 .on_frame(&Frame::Ping(&token), &TestSigner, &TestVerifier)
                 .expect("an unsolicited ping is answerable, not an error"),
             Some(Event::Ping { token })
+        );
+    }
+
+    #[test]
+    fn a_close_from_the_relay_carries_its_reason() {
+        // #684: the reason is what tells a node whose connection was replaced
+        // by a newer one of its own not to redial and replace that one back.
+        let relay = relay();
+        let mut session = Session::new([0x11; ID_LEN], &relay, [0x22; ID_LEN]);
+        session
+            .on_frame(
+                &Frame::EstavelleHello {
+                    estavelle_id: relay.estavelle_id,
+                    relay_random: [0x33; ID_LEN],
+                },
+                &TestSigner,
+                &TestVerifier,
+            )
+            .expect("relay hello");
+        session
+            .on_frame(
+                &Frame::EstavelleAuth {
+                    signature: &[0x66; SIG_LEN],
+                },
+                &TestSigner,
+                &TestVerifier,
+            )
+            .expect("relay auth");
+
+        assert_eq!(
+            session
+                .on_frame(
+                    &Frame::Close(frame::Reason::Replaced),
+                    &TestSigner,
+                    &TestVerifier
+                )
+                .expect("a close is an event, not a protocol error"),
+            Some(Event::Closed {
+                reason: frame::Reason::Replaced
+            })
         );
     }
 
