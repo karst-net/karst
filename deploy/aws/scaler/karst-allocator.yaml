@@ -25,6 +25,8 @@
 # - Stacks, ECS services and invitation secrets may be created only with
 #   the karst:pool tag, and changed or deleted only when they carry it.
 #   cloudformationdriver tags all three with the allocation id.
+# - Elastic IPs (aven egress addresses, issue #688) likewise: allocated
+#   only with karst:pool, associated, moved or released only with it.
 # - ecs:TagResource is allowed only as part of CreateService or
 #   RegisterTaskDefinition (ecs:CreateAction), so the user cannot tag a
 #   foreign service karst:pool and then delete it.
@@ -154,6 +156,55 @@ Resources:
             Condition:
               "Null":
                 "aws:ResourceTag/karst:pool": "false"
+          # Aven egress addresses (issue #688): cloudformationdriver
+          # associates an Elastic IP with each aven task's own network
+          # interface (aven-instance.yaml runs it in awsvpc mode), the
+          # allocation's own address or an interim one for a replacement,
+          # and moves the allocation's to the replacement at cutover. As with
+          # the stacks, it may allocate an address only with the karst:pool
+          # tag, and change or release only one that carries it.
+          - Sid: KarstAllocateElasticIps
+            Effect: Allow
+            Action: ec2:AllocateAddress
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:elastic-ip/*"
+            Condition:
+              "Null":
+                "aws:RequestTag/karst:pool": "false"
+          - Sid: KarstTagElasticIpsOnAllocate
+            Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:elastic-ip/*"
+            Condition:
+              StringEquals:
+                "ec2:CreateAction": AllocateAddress
+          - Sid: KarstManageElasticIps
+            Effect: Allow
+            Action:
+              - ec2:AssociateAddress
+              - ec2:DisassociateAddress
+              - ec2:ReleaseAddress
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:elastic-ip/*"
+            Condition:
+              "Null":
+                "aws:ResourceTag/karst:pool": "false"
+          # The interface side of an association. ECS creates and tags the
+          # task's interface, so it cannot be scoped by karst:pool; the
+          # statement above still limits which addresses go on it.
+          - Sid: KarstAssociateWithTaskInterfaces
+            Effect: Allow
+            Action:
+              - ec2:AssociateAddress
+              - ec2:DisassociateAddress
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:network-interface/*"
+          # Finding a task's interface and the addresses on it. Read-only;
+          # none of these supports a narrower resource.
+          - Sid: KarstReadElasticIpsAndTasks
+            Effect: Allow
+            Action:
+              - ec2:DescribeAddresses
+              - ecs:ListTasks
+              - ecs:DescribeTasks
+            Resource: "*"
 
 Outputs:
   AllocatorUserName:

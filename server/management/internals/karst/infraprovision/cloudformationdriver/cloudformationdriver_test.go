@@ -35,6 +35,10 @@ type fakeService struct {
 	arn          string
 	runningCount int32
 	tags         []ecstypes.Tag
+	// awsvpc is an aven service from aven-instance.yaml, whose tasks each
+	// get their own network interface; tasks are its running tasks.
+	awsvpc bool
+	tasks  []ecstypes.Task
 }
 
 func newFakeECS() *fakeECS { return &fakeECS{services: map[string]*fakeService{}} }
@@ -47,11 +51,15 @@ func (f *fakeECS) DescribeServices(_ context.Context, in *ecs.DescribeServicesIn
 	var out []ecstypes.Service
 	for _, name := range in.Services {
 		if svc, ok := f.services[name]; ok {
-			out = append(out, ecstypes.Service{
+			service := ecstypes.Service{
 				ServiceArn:   aws.String(svc.arn),
 				RunningCount: svc.runningCount,
 				Tags:         svc.tags,
-			})
+			}
+			if svc.awsvpc {
+				service.NetworkConfiguration = &ecstypes.NetworkConfiguration{AwsvpcConfiguration: &ecstypes.AwsVpcConfiguration{Subnets: []string{"subnet-test"}}}
+			}
+			out = append(out, service)
 		}
 	}
 	return &ecs.DescribeServicesOutput{Services: out}, nil
@@ -121,6 +129,9 @@ func (f *fakeCFN) CreateStack(_ context.Context, in *cloudformation.CreateStackI
 			{Key: aws.String(poolTagKey), Value: aws.String(f.lastParams["PoolId"])},
 			{Key: aws.String(tlsServerNameTagKey), Value: aws.String(f.lastParams["TlsServerName"])},
 		})
+	}
+	if svc, ok := f.ecs.services[name]; ok && aws.ToString(in.TemplateBody) == avenTemplate {
+		svc.awsvpc = true
 	}
 	f.stacks[name] = &fakeStack{status: status}
 	return &cloudformation.CreateStackOutput{}, nil
@@ -217,7 +228,7 @@ func (f *fakeSecrets) DeleteSecret(_ context.Context, in *secretsmanager.DeleteS
 }
 
 func testDriver(cfn cfnAPI, ecsFake ecsAPI) *Driver {
-	return &Driver{cfn: cfn, ecs: ecsFake, secrets: newFakeSecrets(), defaults: LaunchDefaults{
+	return &Driver{cfn: cfn, ecs: ecsFake, secrets: newFakeSecrets(), ec2: newFakeEC2(), defaults: LaunchDefaults{
 		ClusterARN: "arn:aws:ecs:test:cluster/karst-test", ExecutionRoleARN: "arn:aws:iam::test:role/exec",
 		CPU: "256", Memory: "512", LogGroup: "/karst/test", SubnetID: "subnet-test", SecurityGroupIDs: []string{"sg-test"},
 	}}
@@ -828,8 +839,9 @@ func TestAvenTemplateMatchesTheReviewedYAML(t *testing.T) {
 	}
 }
 
-// Docker's bridge mode disables IPv6 in the container; without these karstd
-// cannot put its IPv6 mesh address on karst0 and exits on every start.
+// A task's network namespace can start with IPv6 disabled (Docker's bridge
+// mode, which avens ran in before awsvpc, does); without these karstd cannot
+// put its IPv6 mesh address on karst0 and exits on every start.
 func TestAvenTemplateEnablesIPv6InTheContainer(t *testing.T) {
 	for _, sysctl := range []string{"net.ipv6.conf.all.disable_ipv6", "net.ipv6.conf.default.disable_ipv6"} {
 		want := "- Namespace: " + sysctl + "\n              Value: \"0\""

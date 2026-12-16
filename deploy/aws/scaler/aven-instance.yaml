@@ -15,12 +15,29 @@
 # (estavelle-launch-defaults.yaml with ComputeType=ec2); the driver refuses an
 # aven allocation on a Fargate-only connection up front.
 #
-# Bridge networking, as estavelle-instance.yaml's EC2 path uses: the task's
-# own network namespace takes the forwarding sysctls (SystemControls is not
-# supported in host mode), karstd's masquerade rule applies to that
-# namespace's eth0, and Docker's own NAT carries the result out of the
-# instance. WireGuard's UDP 51820 is published on the host so peers can
-# reach the aven directly; the launch-defaults security group opens it.
+# awsvpc networking (issue #688): the task gets a network interface of its
+# own in the placement's subnet, behind the launch-defaults security group,
+# which opens WireGuard's UDP 51820 so peers reach the aven directly. The
+# task's network namespace takes the forwarding sysctls (SystemControls is
+# not supported in host mode) and karstd's masquerade rule applies to its
+# eth0, so the aven's traffic leaves from that interface's own address
+# rather than the EC2 host's.
+#
+# That is what lets the exit's egress IP outlive the task. ECS does not give
+# an awsvpc task on EC2 capacity a public IP, so cloudformationdriver
+# associates an Elastic IP with the task's interface once it is running:
+# the allocation's own, tagged karst:egress=allocation, which moves to a
+# replacement aven's task at cutover; or, for a replacement still being
+# health-checked, an interim one of its own (karst:egress=instance), released
+# when the allocation's moves to it. A task that restarts comes back on a
+# new interface without one, and control attaches it again. Under bridge
+# networking the aven egressed from its host's public IP, which every task
+# on the host shares and which no replacement on another host can keep.
+#
+# Each awsvpc task uses one of its host's network interfaces: a t3.medium
+# has three, the host's own and two for tasks. A replacement runs two avens
+# at once for a while, and needs two Elastic IPs, so leave room for both in
+# the region's Elastic IP quota (5 by default).
 #
 # Enrollment is in-binary, as for the estavelle: karstd sees
 # KARST_INVITATION on first start, enrolls with that single-use aven-enroll
@@ -84,6 +101,12 @@ Parameters:
     Default: ""
   Ec2CapacityProviderName:
     Type: String
+  # The placement's subnet and security groups, which the task's own
+  # network interface is created in.
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+  SecurityGroupIds:
+    Type: List<AWS::EC2::SecurityGroup::Id>
 
 Conditions:
   HasPullCredentials: !Not [!Equals [!Ref PullCredentialsSecretArn, ""]]
@@ -96,7 +119,7 @@ Resources:
       # AllocatorPolicy and cloudformationdriver's avenStackNamePrefix.
       Family: !Sub "karst-aven-${PoolId}"
       RequiresCompatibilities: [EC2]
-      NetworkMode: bridge
+      NetworkMode: awsvpc
       Cpu: !Ref Cpu
       Memory: !Ref Memory
       ExecutionRoleArn: !Ref ExecutionRoleArn
@@ -137,10 +160,12 @@ Resources:
               Value: "1"
             - Namespace: net.ipv6.conf.all.forwarding
               Value: "1"
-            # Docker's bridge mode turns IPv6 off inside the container, so
-            # karstd's IPv6 mesh address on karst0 was refused (SIOCSIFADDR:
-            # Permission denied) and karstd exited on every start. "default"
-            # covers karst0, which karstd creates after the task starts.
+            # A task's network namespace can start with IPv6 off (Docker's
+            # bridge mode, which avens used before awsvpc, does), and then
+            # karstd's IPv6 mesh address on karst0 is refused (SIOCSIFADDR:
+            # Permission denied) and karstd exits on every start. Kept
+            # explicit under awsvpc. "default" covers karst0, which karstd
+            # creates after the task starts.
             - Namespace: net.ipv6.conf.all.disable_ipv6
               Value: "0"
             - Namespace: net.ipv6.conf.default.disable_ipv6
@@ -173,6 +198,13 @@ Resources:
       CapacityProviderStrategy:
         - CapacityProvider: !Ref Ec2CapacityProviderName
           Weight: 1
+      # No public IP: ECS cannot assign one to an awsvpc task on EC2
+      # capacity. cloudformationdriver associates the Elastic IP.
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: [!Ref SubnetId]
+          SecurityGroups: !Ref SecurityGroupIds
       EnableECSManagedTags: true
       PropagateTags: SERVICE
       Tags:

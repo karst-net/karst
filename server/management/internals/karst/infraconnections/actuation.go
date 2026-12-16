@@ -11,6 +11,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v7"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/network/armnetwork/v7"
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 
@@ -94,7 +95,7 @@ func (s *Store) awsActuationDriver(ctx context.Context, record *Account, locatio
 		ComputeType:              placement.ComputeType,
 		Ec2CapacityProviderName:  placement.Ec2CapacityProvider,
 	}
-	return cloudformationdriver.New(cloudformation.NewFromConfig(cfg), ecs.NewFromConfig(cfg), secretsmanager.NewFromConfig(cfg), defaults), nil
+	return cloudformationdriver.New(cloudformation.NewFromConfig(cfg), ecs.NewFromConfig(cfg), secretsmanager.NewFromConfig(cfg), ec2.NewFromConfig(cfg), defaults), nil
 }
 
 // nomadActuationDriver needs at least one job to dispatch. Which one a
