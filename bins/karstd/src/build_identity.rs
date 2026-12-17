@@ -57,7 +57,10 @@ fn hash_executable(mut reader: impl std::io::Read) -> std::io::Result<String> {
             .ok_or_else(|| std::io::Error::other("invalid read length"))?;
         digest.update(chunk);
     }
-    Ok(format!("sha256:{:x}", digest.finalize()))
+    Ok(format!(
+        "sha256:{}",
+        crate::config::encode_hex(&digest.finalize())
+    ))
 }
 
 #[cfg(test)]

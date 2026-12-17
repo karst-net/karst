@@ -246,8 +246,8 @@ fn spki_sha256(cert: &CertificateDer<'_>) -> Result<[u8; 32], rustls::Error> {
         ))
     })?;
     let spki = parsed
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .to_der()
         .map_err(|error| {
             rustls::Error::General(format!("trace export: could not re-encode SPKI: {error}"))

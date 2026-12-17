@@ -133,8 +133,8 @@ impl DiscoKey {
     fn keyed(key: &[u8]) -> HmacSha512 {
         // HMAC accepts any key length; this cannot fail. Same shape as
         // `karst-proto::dos::FragMacKey::new`.
-        <HmacSha512 as hmac::Mac>::new_from_slice(key).unwrap_or_else(|_| {
-            <HmacSha512 as hmac::Mac>::new_from_slice(&[]).unwrap_or_else(|_| unreachable!())
+        <HmacSha512 as hmac::KeyInit>::new_from_slice(key).unwrap_or_else(|_| {
+            <HmacSha512 as hmac::KeyInit>::new_from_slice(&[]).unwrap_or_else(|_| unreachable!())
         })
     }
 }

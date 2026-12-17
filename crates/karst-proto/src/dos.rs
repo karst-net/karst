@@ -22,9 +22,9 @@
 //! AEAD tag. Treating a valid `frag_mac` as evidence about the sender's
 //! identity would be a vulnerability.
 
-use aes_gcm::aead::{Aead as _, KeyInit as _, Payload};
+use aes_gcm::aead::{Aead as _, Payload};
 use aes_gcm::Aes256Gcm;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha512};
 use subtle::ConstantTimeEq;
 
@@ -98,8 +98,8 @@ impl FragMacKey {
     #[must_use]
     pub fn new(mac_key: &[u8; MAC_KEY_LEN]) -> Self {
         // HMAC accepts any key length; this cannot fail.
-        let keyed = <HmacSha512 as Mac>::new_from_slice(mac_key).unwrap_or_else(|_| {
-            <HmacSha512 as Mac>::new_from_slice(&[]).unwrap_or_else(|_| unreachable!())
+        let keyed = <HmacSha512 as KeyInit>::new_from_slice(mac_key).unwrap_or_else(|_| {
+            <HmacSha512 as KeyInit>::new_from_slice(&[]).unwrap_or_else(|_| unreachable!())
         });
         Self { keyed }
     }
@@ -295,8 +295,8 @@ impl CookieSecret {
     }
 
     fn compute(secret: &[u8; 32], source: &SourceKey) -> [u8; COOKIE_LEN] {
-        let mut m = <HmacSha512 as Mac>::new_from_slice(secret).unwrap_or_else(|_| {
-            <HmacSha512 as Mac>::new_from_slice(&[]).unwrap_or_else(|_| unreachable!())
+        let mut m = <HmacSha512 as KeyInit>::new_from_slice(secret).unwrap_or_else(|_| {
+            <HmacSha512 as KeyInit>::new_from_slice(&[]).unwrap_or_else(|_| unreachable!())
         });
         m.update(source);
         let full = m.finalize().into_bytes();

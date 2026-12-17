@@ -253,7 +253,7 @@ fn artifact_identity_describes_the_running_executable_after_an_on_disk_upgrade()
         }
         digest.update(buffer.get(..count).expect("valid read length"));
     }
-    let expected = format!("sha256:{:x}", digest.finalize());
+    let expected = format!("sha256:{}", karstd::config::encode_hex(&digest.finalize()));
     let replacement = node.dir.join("replacement");
     std::fs::write(&replacement, b"a different installed build").expect("replacement");
     std::fs::rename(&replacement, node.dir.join("karstd")).expect("install replacement");

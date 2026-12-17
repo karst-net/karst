@@ -165,7 +165,7 @@ pub fn derive_keys(
 fn nonce_for(seq: u64) -> Nonce {
     let mut n = [0u8; 12];
     n[4..].copy_from_slice(&seq.to_be_bytes());
-    *Nonce::from_slice(&n)
+    Nonce::from(n)
 }
 
 /// Associated data binds the cleartext envelope fields to the ciphertext, so a
