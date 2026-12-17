@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi, type Mock } from "vitest";
 import { createAuth, SessionExpiredError } from "@karst-net/auth";
 
 const oidc = vi.hoisted(() => ({
@@ -24,7 +24,7 @@ vi.mock("oidc-client-ts", () => ({
 
 const config = { oidcAuthority: "https://identity.test", oidcClientId: "console" };
 const user = (expired = false) => ({ expired, access_token: expired ? "expired" : "valid" });
-let apiFetch: ReturnType<typeof vi.fn>;
+let apiFetch: Mock<(url: string, init?: RequestInit) => Promise<Response>>;
 
 beforeEach(() => {
   vi.clearAllMocks();
