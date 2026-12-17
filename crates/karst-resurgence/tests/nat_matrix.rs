@@ -909,19 +909,26 @@ fn restrict_to_contacted_addresses() {
 
 /// Path to the `natprobe` example, built by the caller.
 fn natprobe() -> String {
-    // The test binary lives in target/<profile>/deps/; the example is two
-    // directories up. Derived rather than hard-coded so a `--release` run works.
+    // Walk up from the test executable to the first directory holding it,
+    // rather than assuming a fixed depth: cargo has put test executables in
+    // target/<profile>/deps/ and, from Rust 1.100, in
+    // target/<profile>/build/<package>/<hash>/out/. `is_file` matters: the
+    // newer layout has a target/<profile>/build/<package>/ *directory* that
+    // can share a binary's name. Derived rather than hard-coded so a
+    // `--release` run works.
     let exe = std::env::current_exe().expect("test binary path");
-    let dir = exe
-        .parent()
-        .and_then(std::path::Path::parent)
-        .expect("target/<profile>");
-    let p = dir.join("examples").join("natprobe");
-    assert!(
-        p.exists(),
-        "{} is missing — build it with `cargo build -p karst-resurgence --example natprobe`",
-        p.display()
-    );
+    let Some(p) = exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join("examples").join("natprobe"))
+        .find(|p| p.is_file())
+    else {
+        panic!(
+            "examples/natprobe is missing from every directory above {} — build it with \
+             `cargo build -p karst-resurgence --example natprobe`",
+            exe.display()
+        );
+    };
     p.to_string_lossy().into_owned()
 }
 

@@ -22,9 +22,14 @@ executables = [row["executable"] for line in (products / "artifacts.jsonl").read
 if len(executables) != 1:
     raise SystemExit("expected exactly one compiled aquifer test executable")
 shutil.copy2(executables[0], products / "aquifer")
-# The executable is target/<profile>/deps/aquifer-HASH, so these are the
-# products from that same build even when CARGO_TARGET_DIR is customized.
-profile = Path(executables[0]).parent.parent
+# The products from that same build sit in target/<profile>, even when
+# CARGO_TARGET_DIR is customized. Walk up to it rather than assuming a fixed
+# depth: cargo has put test executables in target/<profile>/deps/ and, from
+# Rust 1.100, in target/<profile>/build/<package>/<hash>/out/. `is_file`
+# skips target/<profile>/build/karstd/, a directory named like the binary.
+profile = next((p for p in Path(executables[0]).parents if (p / "karstd").is_file()), None)
+if profile is None:
+    raise SystemExit(f"no karstd binary above {executables[0]}")
 for name in ("karstd", "karst"):
     shutil.copy2(profile / name, products / name)
 source = Path(os.environ.get("KARST_AQUIFER_RELAY_BIN", profile / "karst-estavelle"))

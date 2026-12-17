@@ -303,7 +303,6 @@ fn repo() -> String {
 }
 
 fn bin(name: &str) -> String {
-    // The test binary is in target/<profile>/deps/; the products are two up.
     if let Some(directory) = std::env::var_os("KARST_AQUIFER_BIN_DIR") {
         let p = PathBuf::from(directory).join(name);
         assert!(
@@ -313,17 +312,25 @@ fn bin(name: &str) -> String {
         );
         return p.to_string_lossy().into_owned();
     }
+    // Walk up from the test executable to the first directory holding it,
+    // rather than assuming a fixed depth: cargo has put test executables in
+    // target/<profile>/deps/ and, from Rust 1.100, in
+    // target/<profile>/build/<package>/<hash>/out/. `is_file` matters: the
+    // newer layout has a target/<profile>/build/<package>/ *directory* that
+    // can share a binary's name. Derived rather than hard-coded so a
+    // `--release` run works.
     let exe = std::env::current_exe().expect("test binary path");
-    let dir = exe
-        .parent()
-        .and_then(Path::parent)
-        .expect("target/<profile>");
-    let p = dir.join(name);
-    assert!(
-        p.exists(),
-        "{} is missing — build the workspace first",
-        p.display()
-    );
+    let Some(p) = exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
+    else {
+        panic!(
+            "{name} is missing from every directory above {} — build the workspace first",
+            exe.display()
+        );
+    };
     p.to_string_lossy().into_owned()
 }
 
