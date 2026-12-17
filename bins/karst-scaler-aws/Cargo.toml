@@ -93,7 +93,7 @@ rustls-native-certs = "0.8"
 # Only for `bundle::tls_server_name`'s derivation -- already a dependency of
 # a dozen other crates in this workspace (e.g. crates/karst-crypto), not a
 # new addition to the overall build graph.
-sha2 = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 # Encoding the enroll bundle into `RunInstances`'s `UserData` field, which
 # (confirmed by reading aws-sdk-ec2's own generated code, not assumed from
 # its doc comment alone) is a plain `String` the caller must already have

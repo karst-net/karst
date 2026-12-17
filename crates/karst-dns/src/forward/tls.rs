@@ -139,8 +139,8 @@ pub(super) fn spki_sha256(cert: &CertificateDer<'_>) -> Result<[u8; 32], io::Err
     let parsed = x509_cert::Certificate::from_der(cert.as_ref())
         .map_err(|error| io::Error::other(format!("DoT: malformed peer certificate: {error}")))?;
     let spki = parsed
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .to_der()
         .map_err(|error| io::Error::other(format!("DoT: could not re-encode SPKI: {error}")))?;
     Ok(Sha256::digest(spki).into())

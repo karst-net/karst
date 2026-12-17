@@ -33,8 +33,8 @@ rustls-native-certs = "0.8"
 # ADR-0034's optional pinning. RustCrypto family, consistent with `der`/
 # `spki` already in this workspace's dependency tree via `ml-dsa`'s `pkcs8`
 # dependency, rather than the differently-styled `x509-parser`.
-x509-cert = "0.2"
-sha2 = { version = "0.10", default-features = false }
+x509-cert = "0.3"
+sha2 = { version = "0.11", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # A fully safe wrapper (part of the microsoft/windows-rs project) over the

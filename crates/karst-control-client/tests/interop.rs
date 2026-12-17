@@ -111,9 +111,11 @@ struct NodeSigner {
 
 impl NodeSigner {
     fn generate() -> Self {
-        use rand::RngCore;
+        use rand::TryRng as _;
         let mut seed = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut seed);
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut seed)
+            .expect("OS randomness");
         let signing = ml_dsa::ExpandedSigningKey::<ml_dsa::MlDsa87>::from_seed(&seed.into());
         let public = signing.verifying_key().encode().to_vec();
         Self { signing, public }
@@ -155,13 +157,17 @@ impl Verifier for NodeVerifier {
 }
 
 fn randomness() -> EncapRandomness {
-    use rand::RngCore;
+    use rand::TryRng as _;
     let mut r = EncapRandomness {
         statik: [0u8; 32],
         ephemeral: [0u8; 32],
     };
-    rand::rngs::OsRng.fill_bytes(&mut r.statik);
-    rand::rngs::OsRng.fill_bytes(&mut r.ephemeral);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut r.statik)
+        .expect("OS randomness");
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut r.ephemeral)
+        .expect("OS randomness");
     r
 }
 

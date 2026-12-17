@@ -65,7 +65,7 @@
 
 use aes_gcm::Aes256Gcm;
 
-use aes_gcm::aead::{Aead as _, AeadInPlace as _, KeyInit as _, Payload};
+use aes_gcm::aead::{Aead as _, AeadInOut as _, KeyInit as _, Payload};
 
 // A compile-time guarantee, not a runtime one — this crate forbids
 // `unsafe_code`, which rules out inspecting freed memory the way `aes`'s own
@@ -217,7 +217,7 @@ impl Cipher {
         buffer: &mut [u8],
     ) -> Result<[u8; TAG_LEN], AeadError> {
         let tag = match self {
-            Self::Aes(c) => c.encrypt_in_place_detached(nonce.into(), aad, buffer),
+            Self::Aes(c) => c.encrypt_inout_detached(nonce.into(), aad, buffer.into()),
         }
         .map_err(|_| AeadError)?;
         (*tag).try_into().map_err(|_| AeadError)
@@ -239,7 +239,7 @@ impl Cipher {
         tag: &[u8; TAG_LEN],
     ) -> Result<(), AeadError> {
         match self {
-            Self::Aes(c) => c.decrypt_in_place_detached(nonce.into(), aad, buffer, tag.into()),
+            Self::Aes(c) => c.decrypt_inout_detached(nonce.into(), aad, buffer.into(), tag.into()),
         }
         .map_err(|_| AeadError)
     }
