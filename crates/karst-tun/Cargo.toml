@@ -39,7 +39,7 @@ libc = "0.2"
 # is loaded at runtime via `LoadLibraryExW` from the protected install
 # directory — see `sys_windows`, not this dependency.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_LibraryLoader",

@@ -43,18 +43,12 @@ sha2 = { version = "0.11", default-features = false }
 # `#![forbid(unsafe_code)]` can depend on it directly rather than needing a
 # `sys_windows`-pattern wrapper — the same reasoning `bins/karstd`'s
 # `Cargo.toml` gives for `windows-service`.
-# Held at 0.6. It was first pinned below 0.100 (which requires Rust 1.95)
-# because the workspace MSRV was 1.94.1. The MSRV is now 1.100.1, so that
-# constraint is gone; moving to the current series is a breaking upgrade
-# and is done together with the other windows-* crates, not in a routine
-# update. Its `Key` API is identical to 0.100's for everything this module
-# calls.
-windows-registry = "0.6"
+windows-registry = "0.101"
 # `windows-registry`'s own `Result<T>` alias points at this crate's `Error`,
 # but does not re-export the type itself under a public path shorter than
 # `windows_result::error::Error` — named directly here only so
 # `NrptError::Registry`'s `#[source]` has a concrete type to hold.
-windows-result = "0.4"
+windows-result = "0.101"
 
 [dev-dependencies]
 # Self-signed test certificates for the DoT loopback fixture, matching
