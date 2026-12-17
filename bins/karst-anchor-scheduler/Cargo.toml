@@ -19,7 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-toml = "0.9"
+toml = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }
 # The same control-API HTTP stack `karst-scaler advise`/`drive` use
 # (bins/karst-scaler/src/advise_loop.rs::build_agent/fetch) -- one more HTTP
