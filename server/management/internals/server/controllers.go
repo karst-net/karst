@@ -5,8 +5,6 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
-	"github.com/netbirdio/management-integrations/integrations"
-
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/proxy"
 	proxymanager "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/proxy/manager"
 
@@ -54,7 +52,7 @@ func (s *BaseServer) IntegratedValidator() integrated_validator.IntegratedValida
 
 func (s *BaseServer) ProxyController() port_forwarding.Controller {
 	return Create(s, func() port_forwarding.Controller {
-		return integrations.NewController(s.Store())
+		return port_forwarding.NewNoopController()
 	})
 }
 

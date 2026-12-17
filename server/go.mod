@@ -45,7 +45,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/libdns/route53 v1.6.3
 	github.com/miekg/dns v1.1.74
-	github.com/netbirdio/management-integrations/integrations v0.0.0-20260416123949-2355d972be42
+	github.com/netbirdio/management-integrations/integrations v0.0.0-20261021190039-6c1585eb11de
 	github.com/oapi-codegen/runtime v1.10.0
 	github.com/okta/okta-sdk-golang/v2 v2.18.0
 	github.com/onsi/ginkgo v1.16.5
