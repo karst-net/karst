@@ -223,10 +223,16 @@ impl Source {
     /// Returns an error when the current roster file cannot be read, is not
     /// UTF-8, or does not satisfy the roster format and validation rules.
     pub fn reload(&mut self) -> Result<Option<FileRoster>, Error> {
-        let (roster, fingerprint) = load_with_fingerprint(&self.path)?;
+        // Compare before parsing. Parsing is not cheap: every parse mints a
+        // fresh ML-DSA-87 decoy key (`fresh_decoy`), and this runs on every
+        // poll. An unchanged file is the common case, and its fingerprint
+        // already matched a successful parse, so parsing it again could only
+        // produce the same roster (#737).
+        let fingerprint = read_fingerprint(&self.path)?;
         if fingerprint == self.fingerprint {
             return Ok(None);
         }
+        let roster = parse_fingerprinted(&fingerprint)?;
         self.fingerprint = fingerprint;
         self.last_valid = Instant::now();
         Ok(Some(roster))
@@ -406,12 +412,21 @@ impl FileRoster {
 }
 
 fn load_with_fingerprint(path: &Path) -> Result<(FileRoster, Fingerprint), Error> {
+    let fingerprint = read_fingerprint(path)?;
+    let roster = parse_fingerprinted(&fingerprint)?;
+    Ok((roster, fingerprint))
+}
+
+fn read_fingerprint(path: &Path) -> Result<Fingerprint, Error> {
     let contents = std::fs::read(path).map_err(Error::Io)?;
-    let text = std::str::from_utf8(&contents)
-        .map_err(|e| Error::Syntax(format!("roster: file is not UTF-8: {e}")))?;
-    let roster = FileRoster::parse(text)?;
     let modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
-    Ok((roster, Fingerprint { contents, modified }))
+    Ok(Fingerprint { contents, modified })
+}
+
+fn parse_fingerprinted(fingerprint: &Fingerprint) -> Result<FileRoster, Error> {
+    let text = std::str::from_utf8(&fingerprint.contents)
+        .map_err(|e| Error::Syntax(format!("roster: file is not UTF-8: {e}")))?;
+    FileRoster::parse(text)
 }
 
 impl Roster for FileRoster {
