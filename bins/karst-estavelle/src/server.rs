@@ -601,6 +601,11 @@ async fn roster_loop_with_timing(
     poll_interval: Duration,
 ) {
     let mut poll = tokio::time::interval(poll_interval);
+    // `Burst`, the default, answers a stall with back-to-back reloads until
+    // the schedule catches up. That is no use to a lease measured from the
+    // last valid parse, and on a single-threaded runtime it starves every
+    // other task while it lasts (#737).
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     poll.tick().await; // interval's first tick is immediate; do not reload twice at start.
     let mut failed_closed = false;
     loop {
