@@ -490,7 +490,7 @@ fn a_node_whose_only_relay_is_gone_asks_for_a_netmap_and_moves_to_the_one_it_nam
             .lock()
             .unwrap()
             .retain(&[rig.one.relay.estavelle_id]);
-        assert!(rig.refresh.take() == super::RequestedRefresh::default());
+        assert_eq!(rig.refresh.take(), super::RequestedRefresh::default());
 
         // Relay 1 stops admitting it: its connection is closed and every dial
         // after is refused, with no restart announced to wait out.

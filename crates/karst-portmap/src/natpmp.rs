@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(m.external_port, 40000);
         assert_eq!(m.lifetime, Duration::from_secs(3600));
         assert_eq!(m.external_address, None, "the RFC carries no address here");
-        assert_eq!(m.renew_after(), Some(Duration::from_secs(1800)));
+        assert_eq!(m.renew_after(), Some(Duration::from_mins(30)));
     }
 
     #[test]

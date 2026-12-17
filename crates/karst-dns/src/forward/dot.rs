@@ -76,10 +76,14 @@ mod tests {
         let key = PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
         let leaf = CertificateDer::from(cert.cert.der().to_vec());
         let spki_pin = tls::spki_sha256(&leaf).expect("hash fixture cert");
-        let server_config = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![leaf], key)
-            .expect("server config");
+        let server_config = ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf], key)
+        .expect("server config");
         let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
         let address = listener.local_addr().expect("address");
         let (tx, rx) = std::sync::mpsc::channel();
@@ -121,7 +125,7 @@ mod tests {
         let resolver = start_fake_resolver("dot.test");
         let error = query_one(&query_bytes(1), 1, resolver.address, "dot.test", None)
             .expect_err("self-signed cert is not in the system trust store");
-        assert!(!error.to_string().is_empty());
+        assert_ne!(error.to_string(), "");
         // The handshake fails before any query bytes are sent.
         assert_eq!(resolver.received.recv(), Ok(false));
     }
@@ -207,6 +211,6 @@ mod tests {
             decoded.metadata.response_code,
             hickory_proto::op::ResponseCode::NoError
         );
-        assert!(!decoded.answers.is_empty());
+        assert_ne!(decoded.answers, [] as [hickory_proto::rr::Record; 0]);
     }
 }

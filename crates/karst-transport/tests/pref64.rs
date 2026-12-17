@@ -109,18 +109,26 @@ fn run_in_ns(args: &[&str]) {
 /// `--release` run finds it too. The same shape `nat_matrix.rs` uses for
 /// `natprobe`.
 fn probe_binary() -> String {
+    // Walk up from the test executable to the first directory holding it,
+    // rather than assuming a fixed depth: cargo has put test executables in
+    // target/<profile>/deps/ and, from Rust 1.100, in
+    // target/<profile>/build/<package>/<hash>/out/. `is_file` matters: the
+    // newer layout has a target/<profile>/build/<package>/ *directory* that
+    // can share a binary's name. Derived rather than hard-coded so a
+    // `--release` run works.
     let exe = std::env::current_exe().expect("test binary path");
-    let dir = exe
-        .parent()
-        .and_then(std::path::Path::parent)
-        .expect("target/<profile>");
-    let p = dir.join("examples").join("pref64probe");
-    assert!(
-        p.exists(),
-        "{} is missing — build it with \
-         `cargo build -p karst-transport --example pref64probe`",
-        p.display()
-    );
+    let Some(p) = exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join("examples").join("pref64probe"))
+        .find(|p| p.is_file())
+    else {
+        panic!(
+            "examples/pref64probe is missing from every directory above {} — build it with \
+             `cargo build -p karst-transport --example pref64probe`",
+            exe.display()
+        );
+    };
     p.to_string_lossy().into_owned()
 }
 
@@ -259,16 +267,12 @@ fn a_solicited_router_advertisement_yields_the_prefix_it_advertised() {
         .output()
         .expect("run the probe");
     let _ = router.kill();
-    let router_err = router
-        .stderr
-        .take()
-        .map(|mut e| {
-            use std::io::Read as _;
-            let mut s = String::new();
-            let _ = e.read_to_string(&mut s);
-            s
-        })
-        .unwrap_or_default();
+    let router_err = router.stderr.take().map_or_default(|mut e| {
+        use std::io::Read as _;
+        let mut s = String::new();
+        let _ = e.read_to_string(&mut s);
+        s
+    });
     let _ = router.wait();
     let _ = std::fs::remove_file(&script);
 

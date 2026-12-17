@@ -439,7 +439,10 @@ fn an_ordinary_simultaneous_open_proves_the_kept_session_and_never_falls_back() 
     b.feed(SRC_A, &a_keepalive, 3, 0);
 
     // Well past the deadline, B has not switched: its kept session was proven.
-    assert!(Both::sends(b.s.poll(2 + YIELD_PROOF_MS * 2, [0x13; 32])).is_empty());
+    assert_eq!(
+        Both::sends(b.s.poll(2 + YIELD_PROOF_MS * 2, [0x13; 32])),
+        [] as [std::vec::Vec<u8>; 0]
+    );
     assert!(
         !b.s.initiated(),
         "a proven responder session is kept, per §13.12"

@@ -269,7 +269,7 @@ mod tests {
             );
             seen.push(s.version);
             assert!(s.version > 0, "zero is not a version");
-            assert!(!s.name.is_empty());
+            assert_ne!(s.name, "");
             assert!(s.kem_public_key > 0 && s.kem_ciphertext > 0);
             assert!(s.signature_public_key > 0 && s.signature > 0);
         }

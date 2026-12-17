@@ -998,8 +998,7 @@ impl Engine {
             let actions = roster
                 .peers
                 .get(index)
-                .map(|p| Self::lock(&p.session).connect(now_ms, seed()))
-                .unwrap_or_default();
+                .map_or_default(|p| Self::lock(&p.session).connect(now_ms, seed()));
             self.apply(&roster, index, actions, now_ms, &mut out);
         }
         out
@@ -1041,26 +1040,22 @@ impl Engine {
         for index in 0..roster.peers.len() {
             // As `connect_all`: reachable by either transport is enough.
             let reconnect = self.via(&roster, index).is_some();
-            let actions = roster
-                .peers
-                .get(index)
-                .map(|p| {
-                    let mut session = Self::lock(&p.session);
-                    let mut actions = session.poll(now_ms, seed());
-                    // **Re-dial an idle peer.** A session that expires, or whose
-                    // handshake gives up, returns to `Idle` — and `connect_all`
-                    // runs only at startup, so without this it would stay there
-                    // for the life of the process. One rekey lost to packet loss
-                    // would then end the tunnel permanently rather than costing
-                    // a round trip. `connect` is a no-op unless the session is
-                    // genuinely idle, and the `Handshaking` state paces the
-                    // retries from there.
-                    if reconnect {
-                        actions.extend(session.connect(now_ms, seed()));
-                    }
-                    actions
-                })
-                .unwrap_or_default();
+            let actions = roster.peers.get(index).map_or_default(|p| {
+                let mut session = Self::lock(&p.session);
+                let mut actions = session.poll(now_ms, seed());
+                // **Re-dial an idle peer.** A session that expires, or whose
+                // handshake gives up, returns to `Idle` — and `connect_all`
+                // runs only at startup, so without this it would stay there
+                // for the life of the process. One rekey lost to packet loss
+                // would then end the tunnel permanently rather than costing
+                // a round trip. `connect` is a no-op unless the session is
+                // genuinely idle, and the `Handshaking` state paces the
+                // retries from there.
+                if reconnect {
+                    actions.extend(session.connect(now_ms, seed()));
+                }
+                actions
+            });
             self.apply(&roster, index, actions, now_ms, &mut out);
             self.claim_head_if_due(&roster, index, now_ms, &mut out);
         }
@@ -1631,8 +1626,7 @@ impl Engine {
         let actions = roster
             .peers
             .get(peer)
-            .map(|p| Self::lock(&p.session).deliver(&msg, now_ms))
-            .unwrap_or_default();
+            .map_or_default(|p| Self::lock(&p.session).deliver(&msg, now_ms));
         self.apply(&roster, peer, actions, now_ms, &mut out);
         out
     }
@@ -1749,8 +1743,7 @@ impl Engine {
         let actions = roster
             .peers
             .get(peer)
-            .map(|p| Self::lock(&p.session).deliver(&msg, now_ms))
-            .unwrap_or_default();
+            .map_or_default(|p| Self::lock(&p.session).deliver(&msg, now_ms));
         self.apply(&roster, peer, actions, now_ms, &mut out);
         out
     }
@@ -1842,19 +1835,15 @@ impl Engine {
         if peer != expected {
             return;
         }
-        let actions = roster
-            .peers
-            .get(peer)
-            .map(|p| {
-                Self::lock(&p.session).adopt_responder(
-                    msg,
-                    &pending.confirm(),
-                    &msg2,
-                    now_ms,
-                    Self::seed_from(rand),
-                )
-            })
-            .unwrap_or_default();
+        let actions = roster.peers.get(peer).map_or_default(|p| {
+            Self::lock(&p.session).adopt_responder(
+                msg,
+                &pending.confirm(),
+                &msg2,
+                now_ms,
+                Self::seed_from(rand),
+            )
+        });
         self.apply(roster, peer, actions, now_ms, out);
     }
 
@@ -1938,19 +1927,15 @@ impl Engine {
                 *endpoint = Some(from);
             }
         }
-        let actions = roster
-            .peers
-            .get(peer)
-            .map(|p| {
-                Self::lock(&p.session).adopt_responder(
-                    msg,
-                    &pending.confirm(),
-                    &msg2,
-                    now_ms,
-                    Self::seed_from(rand),
-                )
-            })
-            .unwrap_or_default();
+        let actions = roster.peers.get(peer).map_or_default(|p| {
+            Self::lock(&p.session).adopt_responder(
+                msg,
+                &pending.confirm(),
+                &msg2,
+                now_ms,
+                Self::seed_from(rand),
+            )
+        });
         self.apply(roster, peer, actions, now_ms, out);
     }
 

@@ -505,8 +505,7 @@ mod tests {
     fn scratch_dir(tag: &str) -> PathBuf {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
+            .map_or_default(|d| d.as_nanos());
         let dir =
             std::env::temp_dir().join(format!("karst-embed-{tag}-{}-{unique}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create scratch directory");
@@ -551,6 +550,6 @@ mod tests {
         let Error::Engine(message) = &error else {
             unreachable!("start only ever returns Error::Engine for a load failure")
         };
-        assert!(!message.is_empty());
+        assert_ne!(message, "");
     }
 }

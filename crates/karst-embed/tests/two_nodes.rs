@@ -352,8 +352,7 @@ impl Scratch {
     fn new(tag: &str) -> Self {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
+            .map_or_default(|d| d.as_nanos());
         let dir = std::env::temp_dir().join(format!(
             "karst-embed-two-nodes-{tag}-{}-{unique}",
             std::process::id()

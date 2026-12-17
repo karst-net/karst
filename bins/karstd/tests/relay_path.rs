@@ -340,7 +340,10 @@ fn a_peer_with_no_endpoint_and_no_relay_is_still_undeliverable() {
     let sent = a
         .engine
         .outbound(&packet([100, 64, 0, 1], [100, 64, 0, 2]), 0);
-    assert!(sent.datagrams.is_empty());
+    assert_eq!(
+        sent.datagrams,
+        [] as [(std::vec::Vec<u8>, karstd::engine::Via); 0]
+    );
     assert_eq!(a.engine.stats().tx_dropped_no_session, 1);
 }
 
@@ -433,7 +436,10 @@ fn one_peer_cannot_replay_anothers_handshake_under_its_own_identity() {
     );
 
     let init = a.engine.connect_all(0, seed(0x31));
-    assert!(!init.datagrams.is_empty());
+    assert_ne!(
+        init.datagrams,
+        [] as [(std::vec::Vec<u8>, karstd::engine::Via); 0]
+    );
 
     // Stamped as C: the AEAD resolves A, the relay says C, so it is refused.
     for (datagram, _) in &init.datagrams {

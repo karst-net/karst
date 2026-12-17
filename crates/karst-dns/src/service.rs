@@ -518,17 +518,26 @@ mod tests {
             vec![(Ipv4Addr::new(10, 0, 0, 1), 60)],
             ResponseCode::ServFail,
         );
-        assert!(answered_addresses(&wire).is_empty());
+        assert_eq!(
+            answered_addresses(&wire),
+            [] as [(std::net::IpAddr, std::time::Duration); 0]
+        );
     }
 
     #[test]
     fn an_answer_with_no_address_records_yields_nothing() {
         let wire = answer_wire(vec![], ResponseCode::NoError);
-        assert!(answered_addresses(&wire).is_empty());
+        assert_eq!(
+            answered_addresses(&wire),
+            [] as [(std::net::IpAddr, std::time::Duration); 0]
+        );
     }
 
     #[test]
     fn malformed_bytes_yield_nothing_rather_than_panicking() {
-        assert!(answered_addresses(&[0xff; 4]).is_empty());
+        assert_eq!(
+            answered_addresses(&[0xff; 4]),
+            [] as [(std::net::IpAddr, std::time::Duration); 0]
+        );
     }
 }

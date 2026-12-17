@@ -65,15 +65,18 @@ tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 # MSRV was raised to 1.94.1 -- what every current AWS SDK/smithy release
 # declares -- and these pins moved to the newest releases at that MSRV,
 # confirmed via the crates.io index's per-version `rust_version` field.
+# 2026-12-16: the workspace moved to Rust 1.100.1 and these pins moved to
+# the newest 1.x releases (aws-config 1.15.0 / aws-sdk-ec2 1.291.0), which
+# still declare 1.94.1.
 # When bumping again, check that field for the whole family first, and
 # confirm with `cargo build -p karst-scaler-aws`, not `cargo info` alone
 # (the gap the `kube` pin in karst-scaler-k8s/Cargo.toml taught this
 # workspace to expect).
-aws-sdk-ec2 = { version = "=1.287.0", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
-aws-config = { version = "=1.14.0", default-features = false, features = ["rt-tokio", "default-https-client", "behavior-version-latest"] }
-aws-smithy-http-client = { version = "=1.6.0", default-features = false, features = ["rustls-aws-lc"] }
+aws-sdk-ec2 = { version = "=1.291.0", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
+aws-config = { version = "=1.15.0", default-features = false, features = ["rt-tokio", "default-https-client", "behavior-version-latest"] }
+aws-smithy-http-client = { version = "=1.6.1", default-features = false, features = ["rustls-aws-lc"] }
 aws-types = "=1.8.0"
-aws-credential-types = "=1.3.2"
+aws-credential-types = "=1.4.0"
 # These direct pins are not the whole story: aws-config/aws-sdk-ec2 each
 # pull in roughly a dozen further `aws-smithy-*` crates transitively, which
 # `Cargo.lock` holds. At the current MSRV the latest of each fits, so a

@@ -290,7 +290,7 @@ mod tests {
         let FfiError::Engine(message) = &error else {
             unreachable!("start only ever returns FfiError::Engine")
         };
-        assert!(!message.is_empty());
+        assert_ne!(message, "");
     }
 
     fn handle_with(thread: JoinHandle<()>, shutdown: Arc<karstd::run::Shutdown>) -> EngineHandle {

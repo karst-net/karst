@@ -207,7 +207,10 @@ fn flood(b: &Engine, reasm_b: &mut Reassembler, server_kem_pk: &[u8], count: u16
         let first = frags.first().expect("at least one fragment").clone();
         let from: SocketAddr = format!("127.0.0.1:{}", 40_000 + i).parse().expect("addr");
         let out = b.inbound(reasm_b, &first, from, now, &rand());
-        assert!(out.datagrams.is_empty());
+        assert_eq!(
+            out.datagrams,
+            [] as [(std::vec::Vec<u8>, karstd::engine::Via); 0]
+        );
     }
 }
 

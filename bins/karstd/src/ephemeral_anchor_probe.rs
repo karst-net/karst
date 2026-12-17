@@ -52,8 +52,7 @@ const IDLE_RECHECK: Duration = Duration::from_secs(30);
 fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// This node's offset within a duty-cycle window: a stable, deterministic

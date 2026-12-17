@@ -542,9 +542,7 @@ fn explore(scenario: Scenario, runs: u64) {
 #[ignore = "debugging aid: EXPLORE_SEED=<n> EXPLORE_SWAP=<bool>"]
 fn replay_one() {
     let seed = std::env::var("EXPLORE_SEED").unwrap().parse().unwrap();
-    let swap = std::env::var("EXPLORE_SWAP")
-        .map(|v| v == "true")
-        .unwrap_or(false);
+    let swap = std::env::var("EXPLORE_SWAP").is_ok_and(|v| v == "true");
     let scenario = match std::env::var("EXPLORE_SCENARIO").as_deref() {
         Ok("chaos") => Scenario::Chaos,
         _ => Scenario::RestartBoth,

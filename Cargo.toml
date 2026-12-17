@@ -5,7 +5,7 @@ members = ["crates/*", "bins/*"]
 [workspace.package]
 version = "0.0.0"
 edition = "2021"
-rust-version = "1.94.1"
+rust-version = "1.100.1"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/karst-net/karst"
 authors = ["The Karst contributors"]
@@ -53,6 +53,11 @@ arithmetic_side_effects = "allow"   # revisit once the datapath lands
 # them to satisfy a similarity heuristic would make the code harder to review
 # against the specification, not easier.
 similar_names = "allow"
+# New in clippy 1.100 (pedantic). Its fix rewrites `assert!(v.is_empty())`
+# as `assert_eq!(v, [] as [T; 0])`, spelling out the element type at every
+# call site; across the tests that is noisier than the failure message it
+# buys. Add a message to an `is_empty` assert where the contents matter.
+assert_is_empty = "allow"
 
 [profile.release]
 lto = "thin"

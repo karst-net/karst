@@ -1310,7 +1310,7 @@ impl Client {
     /// node is already on a refresh cadence, and §9.2's hysteresis exists so
     /// that this changes rarely enough for that to be soon enough.
     pub fn set_home_estavelle(&mut self, estavelle_id: Option<[u8; 32]>) {
-        self.home_estavelle = estavelle_id.map(|id| id.to_vec()).unwrap_or_default();
+        self.home_estavelle = estavelle_id.map_or_default(|id| id.to_vec());
     }
 
     /// Replace the last locally measured session observations. They are sent

@@ -374,7 +374,10 @@ fn repeated_forgeries_do_not_wear_the_handshake_down() {
     for i in 0..200u8 {
         let mut forged = vec![i; karst_proto::sizes::HANDSHAKE_RESPONSE];
         forged[0] = 0x02;
-        assert!(p.a.deliver(&forged, u64::from(i)).is_empty());
+        assert_eq!(
+            p.a.deliver(&forged, u64::from(i)),
+            [] as [karst_node::Action; 0]
+        );
     }
     let (msg2, _) = p.deliver_to_b(msg1, 300);
     p.deliver_to_a(msg2, 301);

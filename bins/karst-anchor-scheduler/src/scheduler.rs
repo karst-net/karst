@@ -34,8 +34,7 @@ use crate::window::in_window;
 fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Runs forever, logging each tick's failure and continuing past it —

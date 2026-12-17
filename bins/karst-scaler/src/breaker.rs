@@ -556,7 +556,10 @@ bands = [{ unit_price = 1.0 }]
         let limits = "[pools.p]\nnodes_max_per_period = 0\nbudget_cap_per_period = 1000.0\ncost_per_node_estimate = 1.0\n";
         let mut d = bounded(dir.path(), COST_MODEL, limits);
         assert!(d.create("p", 1).is_err());
-        assert!(d.list("p").expect("lists").is_empty());
+        assert_eq!(
+            d.list("p").expect("lists"),
+            [] as [karst_scaler_driver::Instance; 0]
+        );
     }
 
     /// A minimal temp-directory helper — this crate has no `tempfile`
