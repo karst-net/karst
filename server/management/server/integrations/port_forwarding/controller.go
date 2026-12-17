@@ -14,6 +14,15 @@ type Controller interface {
 	IsPeerInIngressPorts(ctx context.Context, accountID, peerID string) (bool, error)
 }
 
+// NewNoopController returns the controller the management server runs with.
+// Karst ships no port-forwarding (ingress) integration, so it sends no
+// updates and adds no proxy network maps. It replaces
+// management-integrations' NewController, which upstream removed and which
+// was the same no-op.
+func NewNoopController() Controller {
+	return &ControllerMock{}
+}
+
 type ControllerMock struct {
 }
 
