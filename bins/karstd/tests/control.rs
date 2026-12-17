@@ -326,7 +326,7 @@ async fn a_node_registers_and_receives_a_routable_netmap() {
             "peer {} arrived without a PSK, so its session would be lattice-only",
             peer.name
         );
-        assert!(!peer.allowed_ips.is_empty());
+        assert_ne!(peer.allowed_ips, [] as [karstd::Prefix; 0]);
     }
 
     // The node's own address must carry the on-link prefix, or no peer is
@@ -747,7 +747,10 @@ async fn off_excludes_nothing() {
         Client::new(&section(&server, dir.path(), None), dir.path(), &keys(0x53)).expect("client");
     client.sync().await.expect("register and fetch");
 
-    assert!(client.bedrock_exclusions(4_000_000_000).is_empty());
+    assert_eq!(
+        client.bedrock_exclusions(4_000_000_000),
+        [] as [karstd::bedrock::Exclusion; 0]
+    );
     let config = client.to_config(local(0x53)).expect("config");
     assert_eq!(config.peers.len(), 2);
 }

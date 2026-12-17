@@ -269,7 +269,7 @@ mod tests {
             InstanceState::Draining
         );
         d.destroy("p", &id).expect("destroys");
-        assert!(d.list("p").expect("lists").is_empty());
+        assert_eq!(d.list("p").expect("lists"), [] as [Instance; 0]);
     }
 
     #[test]

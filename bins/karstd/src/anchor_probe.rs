@@ -56,7 +56,7 @@ const PROBE_BUDGET: Duration = Duration::from_secs(1);
 /// nodes hitting AWS/Azure/GCP endpoints every minute forever is exactly
 /// the "real but opt-in" third-party dependency the ADR's own risk section
 /// asks this to stay light about.
-const PROBE_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const PROBE_INTERVAL: Duration = Duration::from_mins(15);
 
 /// The largest single sleep between cooperative shutdown checks — matches
 /// `portmap.rs::run`'s own chunked-wait convention, so a shutdown request

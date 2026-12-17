@@ -330,8 +330,7 @@ fn status(node: &Node) -> String {
         .args(["status", "--socket"])
         .arg(&node.socket)
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+        .map_or_default(|o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 fn field(status: &str, key: &str) -> Option<String> {

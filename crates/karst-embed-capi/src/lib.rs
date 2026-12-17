@@ -654,7 +654,7 @@ mod tests {
         let error = karst_embed_last_error();
         assert!(!error.is_null());
         let message = unsafe { CStr::from_ptr(error) }.to_str().unwrap();
-        assert!(!message.is_empty());
+        assert_ne!(message, "");
     }
 
     #[test]

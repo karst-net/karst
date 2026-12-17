@@ -679,17 +679,9 @@ impl Peer {
             endpoint: self.endpoint.clone(),
             home_estavelle: self.home_estavelle.clone(),
             kem_public_key: self.kem_public_key.clone(),
-            psk: self.psk.as_ref().map(|p| p.0.to_vec()).unwrap_or_default(),
-            psk_previous: self
-                .psk_previous
-                .as_ref()
-                .map(|p| p.0.to_vec())
-                .unwrap_or_default(),
-            disco_key: self
-                .disco_key
-                .as_ref()
-                .map(|k| k.0.to_vec())
-                .unwrap_or_default(),
+            psk: self.psk.as_ref().map_or_default(|p| p.0.to_vec()),
+            psk_previous: self.psk_previous.as_ref().map_or_default(|p| p.0.to_vec()),
+            disco_key: self.disco_key.as_ref().map_or_default(|k| k.0.to_vec()),
             candidates: self.candidates.clone(),
         }
     }
@@ -914,7 +906,6 @@ impl Netmap {
     }
 
     /// The peers this node holds, in handle order.
-    #[must_use]
     pub fn peers(&self) -> impl ExactSizeIterator<Item = &Peer> {
         self.peers.values()
     }

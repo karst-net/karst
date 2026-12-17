@@ -1018,8 +1018,7 @@ impl Session {
     /// it by its empty payload and deliver nothing.
     fn keepalive(&mut self, now_ms: u64) -> Vec<Action> {
         self.send(&[], now_ms)
-            .map(|frags| frags.into_iter().map(Action::Send).collect())
-            .unwrap_or_default()
+            .map_or_default(|frags| frags.into_iter().map(Action::Send).collect())
     }
 
     /// §13.12's simultaneous-open tie-break: the higher static KEM public key

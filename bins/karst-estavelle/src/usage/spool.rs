@@ -36,7 +36,10 @@ impl BatchId {
             .and_then(|s| s.strip_suffix(".batch"))
             .ok_or_else(|| invalid("invalid batch filename"))?;
         let mut epoch = [0; 16];
-        for (byte, pair) in epoch.iter_mut().zip(epoch_text.as_bytes().chunks_exact(2)) {
+        for (byte, pair) in epoch
+            .iter_mut()
+            .zip(epoch_text.as_bytes().as_chunks::<2>().0)
+        {
             let text = std::str::from_utf8(pair).map_err(|_| invalid("invalid epoch"))?;
             *byte = u8::from_str_radix(text, 16).map_err(|_| invalid("invalid epoch"))?;
         }

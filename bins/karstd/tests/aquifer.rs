@@ -2052,10 +2052,7 @@ fn start_server_with_options(
         argv.push(dns_zone.to_owned());
     }
     argv.extend(extra.iter().cloned());
-    let relay_addr = estavelles
-        .first()
-        .map(|(a, _)| a.clone())
-        .unwrap_or_default();
+    let relay_addr = estavelles.first().map_or_default(|(a, _)| a.clone());
     let mut server = Command::new("ip")
         .args(&argv)
         // Into server.log, which a failing row can print.
@@ -2088,8 +2085,7 @@ fn start_server_with_options(
                 &Command::new("ip")
                     .args(["netns", "exec", NS_PUB, "ip", "-br", "addr"])
                     .output()
-                    .map(|o| o.stdout)
-                    .unwrap_or_default()
+                    .map_or_default(|o| o.stdout)
             ),
             std::fs::read_to_string(net.dir.join("relay.log")).unwrap_or_default()
         )
@@ -2222,8 +2218,7 @@ fn status(net: &Aquifer, tag: &str, ns: &str) -> String {
             &sock.to_string_lossy(),
         ])
         .output();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+    out.map_or_default(|o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 /// Poll until `f` holds, or fail with everything that might explain why not.
@@ -2861,8 +2856,7 @@ fn dns_query(net: &Aquifer, tag: &str, ns: &str, name: &str) -> String {
             &sock.to_string_lossy(),
         ])
         .output();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+    out.map_or_default(|o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 /// The first IPv4-shaped token in a `KarstDNS` `records` debug line, e.g.
@@ -5171,13 +5165,12 @@ fn a_recipients_route_follows_its_effective_gateway_to_a_standby() {
         Command::new("ip")
             .args(["netns", "exec", NS_B, "python3", "-c", &probe])
             .output()
-            .map(|o| {
+            .map_or_default(|o| {
                 (
                     String::from_utf8_lossy(&o.stdout).into_owned(),
                     String::from_utf8_lossy(&o.stderr).into_owned(),
                 )
             })
-            .unwrap_or_default()
     };
 
     listener_on(&mut net, NS_DEST, "via A");
@@ -6284,8 +6277,7 @@ fn fixture_peers() -> String {
             &format!("http://{IP_PUB}:{CONTROL_PORT}/peers"),
         ])
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+        .map_or_default(|o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 /// The fixture's handle for the peer holding `peer_ip`.

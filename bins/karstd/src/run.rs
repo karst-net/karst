@@ -1179,8 +1179,7 @@ fn run_engine(
                                 let cache = runtime.as_ref().map(crate::dns::Runtime::cache_stats);
                                 let failures = runtime
                                     .as_ref()
-                                    .map(crate::dns::Runtime::recent_failures)
-                                    .unwrap_or_default();
+                                    .map_or_default(crate::dns::Runtime::recent_failures);
                                 let host = dns_host_ctl
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1604,8 +1603,7 @@ fn run_engine(
                 // `Instant` carries no relationship to wall-clock time.
                 let process_start_unix_secs = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
+                    .map_or(0, |d| d.as_secs());
                 scope.spawn(move || {
                     crate::ephemeral_anchor_probe::run(
                         ephemeral_anchors_probe,
@@ -6647,8 +6645,7 @@ fn refresh_netmap(
                 .to_owned(),
                 endpoint: status
                     .endpoint
-                    .map(|endpoint| endpoint.to_string())
-                    .unwrap_or_default(),
+                    .map_or_default(|endpoint| endpoint.to_string()),
                 lattice_only: status.psk_is_fallback,
                 psk_epoch: epoch,
                 suite: status.suite,
@@ -6727,8 +6724,7 @@ fn refresh_netmap(
                             .is_some()
                             .then(|| crate::aven::observed_egress_ip(&offer.prefix))
                             .flatten()
-                            .map(|ip| ip.to_string())
-                            .unwrap_or_default();
+                            .map_or_default(|ip| ip.to_string());
                         match live.get(&offer.route_id) {
                             Some(route) => pb::KarstRouteObservation {
                                 route_id: offer.route_id.clone(),

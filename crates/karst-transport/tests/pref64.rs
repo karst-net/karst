@@ -259,16 +259,12 @@ fn a_solicited_router_advertisement_yields_the_prefix_it_advertised() {
         .output()
         .expect("run the probe");
     let _ = router.kill();
-    let router_err = router
-        .stderr
-        .take()
-        .map(|mut e| {
-            use std::io::Read as _;
-            let mut s = String::new();
-            let _ = e.read_to_string(&mut s);
-            s
-        })
-        .unwrap_or_default();
+    let router_err = router.stderr.take().map_or_default(|mut e| {
+        use std::io::Read as _;
+        let mut s = String::new();
+        let _ = e.read_to_string(&mut s);
+        s
+    });
     let _ = router.wait();
     let _ = std::fs::remove_file(&script);
 

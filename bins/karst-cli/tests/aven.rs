@@ -79,7 +79,7 @@ fn an_older_daemon_rejecting_aven_status_is_a_cli_failure() {
     let (output, line) = request(&["aven", "status"], "error = \"unknown command\"\n");
     assert_eq!(line, "aven-status\n");
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("unknown command"),
         "stderr: {}",

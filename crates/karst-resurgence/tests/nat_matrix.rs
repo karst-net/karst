@@ -1032,7 +1032,7 @@ fn port_of(addr: &str) -> u16 {
 /// works for it too, but the brackets have to come off or the result compares
 /// unequal to the constant it came from.
 fn ip_of(addr: &str) -> String {
-    let host = addr.rsplit_once(':').map(|(i, _)| i).unwrap_or_default();
+    let host = addr.rsplit_once(':').map_or_default(|(i, _)| i);
     host.trim_start_matches('[')
         .trim_end_matches(']')
         .to_owned()

@@ -1106,12 +1106,13 @@ bands = [{ unit_price = 0.02 }]
         // with no residency config must keep validating unchanged.
         let d = Document::parse(MINIMAL).expect("parses");
         assert!(d.validate().is_ok());
-        assert!(d
-            .pools
-            .get("onprem-mia")
-            .expect("pool onprem-mia")
-            .residency_tags
-            .is_empty());
+        assert_eq!(
+            d.pools
+                .get("onprem-mia")
+                .expect("pool onprem-mia")
+                .residency_tags,
+            [] as [std::string::String; 0]
+        );
         assert!(d.account_residency.is_empty());
     }
 

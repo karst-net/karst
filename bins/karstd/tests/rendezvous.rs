@@ -289,5 +289,5 @@ fn a_node_that_advertises_nothing_produces_no_probes() {
         pair.b.poll(10, minter(0x20)).datagrams.is_empty(),
         "B probed an address it was never given"
     );
-    assert!(pair.b.path_changes().is_empty());
+    assert_eq!(pair.b.path_changes(), [] as [karstd::disco::PathChange; 0]);
 }

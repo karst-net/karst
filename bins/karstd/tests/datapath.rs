@@ -355,7 +355,10 @@ fn an_unroutable_packet_is_dropped_and_counted() {
 
     let p = packet([10, 77, 0, 1], [192, 168, 1, 1], b"nowhere");
     let out = a.outbound(&p, 0);
-    assert!(out.datagrams.is_empty());
+    assert_eq!(
+        out.datagrams,
+        [] as [(std::vec::Vec<u8>, karstd::engine::Via); 0]
+    );
     assert_eq!(a.stats().unroutable, 1);
 
     let out = a.outbound(&[0xFF; 40], 0);
@@ -874,7 +877,10 @@ fn the_senders_acl_drops_a_packet_before_it_is_encrypted() {
     );
 
     let allowed = a.outbound(&tcp_packet([10, 77, 0, 1], [10, 77, 0, 2], 443), 11);
-    assert!(!allowed.datagrams.is_empty());
+    assert_ne!(
+        allowed.datagrams,
+        [] as [(std::vec::Vec<u8>, karstd::engine::Via); 0]
+    );
     assert_eq!(a.stats().tx_packets, 1);
     let _ = b; // established above so the send path is realiztic
 }
@@ -911,7 +917,10 @@ fn peer_status_reports_bytes_sent_and_received() {
 
     let packet = tcp_packet([10, 77, 0, 1], [10, 77, 0, 2], 443);
     let sent = a.outbound(&packet, 11);
-    assert!(!sent.datagrams.is_empty());
+    assert_ne!(
+        sent.datagrams,
+        [] as [(std::vec::Vec<u8>, karstd::engine::Via); 0]
+    );
     assert_eq!(
         a.status()[0].tx_bytes,
         packet.len() as u64,
@@ -941,7 +950,10 @@ fn a_fragment_cannot_slip_past_the_filter() {
     fragment[7] = 0x02; // a non-first fragment, claiming a permitted port
 
     let refused = a.outbound(&fragment, 10);
-    assert!(refused.datagrams.is_empty());
+    assert_eq!(
+        refused.datagrams,
+        [] as [(std::vec::Vec<u8>, karstd::engine::Via); 0]
+    );
     assert_eq!(a.stats().acl_unclassifiable, 1);
     assert_eq!(
         a.stats().acl_denied_out,
@@ -1000,7 +1012,7 @@ fn an_empty_policy_denies_the_traffic_no_policy_permits() {
         a.outbound(&tcp_packet([10, 77, 0, 1], [10, 77, 0, 2], 8080), 10),
         11,
     );
-    assert!(out.packets.is_empty());
+    assert_eq!(out.packets, [] as [std::vec::Vec<u8>; 0]);
     assert_eq!(b.stats().acl_denied_in, 1);
 }
 
