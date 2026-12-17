@@ -21,8 +21,6 @@ karst-crypto = { path = "crates/karst-crypto", version = "0.0.0" }
 karst-resurgence = { path = "crates/karst-resurgence", version = "0.0.0" }
 karst-dns = { path = "crates/karst-dns", version = "0.0.0" }
 karst-embed = { path = "crates/karst-embed", version = "0.0.0" }
-karst-embed-capi = { path = "crates/karst-embed-capi", version = "0.0.0" }
-karst-ffi = { path = "crates/karst-ffi", version = "0.0.0" }
 karst-ipc = { path = "crates/karst-ipc", version = "0.0.0" }
 karst-node = { path = "crates/karst-node", version = "0.0.0" }
 karst-noise = { path = "crates/karst-noise", version = "0.0.0" }

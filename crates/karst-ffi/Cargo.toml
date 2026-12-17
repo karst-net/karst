@@ -46,7 +46,7 @@ karstd.workspace = true
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
-uniffi = "0.29"
+uniffi = "0.33"
 
 [dev-dependencies]
 base64ct = { version = "1", features = ["alloc"] }

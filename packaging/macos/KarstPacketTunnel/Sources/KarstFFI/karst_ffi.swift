@@ -39,6 +39,74 @@ fileprivate extension ForeignBytes {
     init(bufferPointer: UnsafeBufferPointer<UInt8>) {
         self.init(len: Int32(bufferPointer.count), data: bufferPointer.baseAddress)
     }
+
+    init(rawBufferPointer: UnsafeRawBufferPointer) {
+        self.init(
+            len: Int32(rawBufferPointer.count),
+            data: rawBufferPointer.baseAddress?.assumingMemoryBound(to: UInt8.self)
+        )
+    }
+
+    init(mutableRawBufferPointer: UnsafeMutableRawBufferPointer) {
+        self.init(
+            len: Int32(mutableRawBufferPointer.count),
+            data: mutableRawBufferPointer.baseAddress?.assumingMemoryBound(to: UInt8.self)
+        )
+    }
+}
+
+// Converter for `&[u8]` / `[ByRef] bytes` arguments.
+//
+// Conforms to `FfiConverter` so the compiler enforces the full converter
+// method set. Only the scope-bound `lower(_:_body:)` overload is sound —
+// zero-copy byte buffers only flow foreign -> Rust, and only in argument
+// position. The four protocol-witness methods (`lift`, `lower`, `read`,
+// `write`) `fatalError` at runtime if anyone reaches them.
+//
+// The scope-bound `lower` takes a closure because the `ForeignBytes`
+// pointer is only guaranteed valid for the duration of
+// `Data.withUnsafeBytes`. Callers must run the full FFI call inside
+// the closure body.
+fileprivate enum FfiConverterByRefBytes: FfiConverter {
+    typealias SwiftType = Data
+    typealias FfiType = ForeignBytes
+
+    static func lower<R>(_ value: Data, _ body: (ForeignBytes) throws -> R) rethrows -> R {
+        return try value.withUnsafeBytes { rawBuf in
+            try body(ForeignBytes(rawBufferPointer: rawBuf))
+        }
+    }
+
+    static func lower(_ value: Data) -> ForeignBytes {
+        fatalError("ByRef bytes cannot use the plain lower: returning ForeignBytes escapes the Data.withUnsafeBytes scope. Use the scope-bound lower(_:_body:) overload instead.")
+    }
+
+    static func lift(_ value: ForeignBytes) throws -> Data {
+        fatalError("ByRef bytes cannot be lifted: zero-copy &[u8] only flows foreign->Rust")
+    }
+
+    static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Data {
+        fatalError("ByRef bytes cannot be read from a buffer: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.")
+    }
+
+    static func write(_ value: Data, into buf: inout [UInt8]) {
+        fatalError("ByRef bytes cannot be written to a buffer: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.")
+    }
+}
+
+// Converter for `&mut [u8]` / `[ByMutRef] bytes` arguments.
+//
+// Zero-copy and foreign -> Rust only, like `FfiConverterByRefBytes`, but the
+// buffer is writable: Rust's writes through the pointer land directly in the
+// caller's `Data`. The scope-bound `lower(_:_body:)` takes the `Data` `inout`
+// and runs the full FFI call inside `withUnsafeMutableBytes`, whose pointer is
+// only valid for the closure's duration.
+fileprivate enum FfiConverterByMutRefBytes {
+    static func lower<R>(_ value: inout Data, _ body: (ForeignBytes) throws -> R) rethrows -> R {
+        return try value.withUnsafeMutableBytes { rawBuf in
+            try body(ForeignBytes(mutableRawBufferPointer: rawBuf))
+        }
+    }
 }
 
 // For every type used in the interface, we provide helper methods for conveniently
@@ -352,19 +420,29 @@ private func uniffiTraitInterfaceCallWithError<T, E>(
         callStatus.pointee.errorBuf = FfiConverterString.lower(String(describing: error))
     }
 }
+// Initial value and increment amount for handles. 
+// These ensure that SWIFT handles always have the lowest bit set
+fileprivate let UNIFFI_HANDLEMAP_INITIAL: UInt64 = 1
+fileprivate let UNIFFI_HANDLEMAP_DELTA: UInt64 = 2
+
 fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
     // All mutation happens with this lock held, which is why we implement @unchecked Sendable.
     private let lock = NSLock()
     private var map: [UInt64: T] = [:]
-    private var currentHandle: UInt64 = 1
+    private var currentHandle: UInt64 = UNIFFI_HANDLEMAP_INITIAL
 
     func insert(obj: T) -> UInt64 {
         lock.withLock {
-            let handle = currentHandle
-            currentHandle += 1
-            map[handle] = obj
-            return handle
+            return doInsert(obj)
         }
+    }
+
+    // Low-level insert function, this assumes `lock` is held.
+    private func doInsert(_ obj: T) -> UInt64 {
+        let handle = currentHandle
+        currentHandle += UNIFFI_HANDLEMAP_DELTA
+        map[handle] = obj
+        return handle
     }
 
      func get(handle: UInt64) throws -> T {
@@ -373,6 +451,15 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
                 throw UniffiInternalError.unexpectedStaleHandle
             }
             return obj
+        }
+    }
+
+     func clone(handle: UInt64) throws -> UInt64 {
+        try lock.withLock {
+            guard let obj = map[handle] else {
+                throw UniffiInternalError.unexpectedStaleHandle
+            }
+            return doInsert(obj)
         }
     }
 
@@ -452,7 +539,11 @@ fileprivate struct FfiConverterString: FfiConverter {
             return String()
         }
         let bytes = UnsafeBufferPointer<UInt8>(start: value.data!, count: Int(value.len))
-        return String(bytes: bytes, encoding: String.Encoding.utf8)!
+        // Use Swift's native UTF-8 decoder; `String(bytes:encoding:.utf8)` goes
+        // through Foundation's NSString and silently strips a leading U+FEFF BOM.
+        // Invalid UTF-8 substitutes U+FFFD instead of trapping (unreachable
+        // given Rust's `String` invariant).
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     public static func lower(_ value: String) -> RustBuffer {
@@ -468,7 +559,8 @@ fileprivate struct FfiConverterString: FfiConverter {
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> String {
         let len: Int32 = try readInt(&buf)
-        return String(bytes: try readBytes(&buf, count: Int(len)), encoding: String.Encoding.utf8)!
+        // See `lift` above for why we avoid Foundation's NSString-backed decoder here.
+        return String(decoding: try readBytes(&buf, count: Int(len)), as: UTF8.self)
     }
 
     public static func write(_ value: String, into buf: inout [UInt8]) {
@@ -531,13 +623,13 @@ public protocol EngineHandleProtocol: AnyObject, Sendable {
  * join here.
  */
 open class EngineHandle: EngineHandleProtocol, @unchecked Sendable {
-    fileprivate let pointer: UnsafeMutableRawPointer!
+    fileprivate let handle: UInt64
 
-    /// Used to instantiate a [FFIObject] without an actual pointer, for fakes in tests, mostly.
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
 #if swift(>=5.8)
     @_documentation(visibility: private)
 #endif
-    public struct NoPointer {
+    public struct NoHandle {
         public init() {}
     }
 
@@ -547,36 +639,37 @@ open class EngineHandle: EngineHandleProtocol, @unchecked Sendable {
 #if swift(>=5.8)
     @_documentation(visibility: private)
 #endif
-    required public init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
-        self.pointer = pointer
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
     }
 
     // This constructor can be used to instantiate a fake object.
-    // - Parameter noPointer: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
     //
     // - Warning:
-    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing [Pointer] the FFI lower functions will crash.
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
 #if swift(>=5.8)
     @_documentation(visibility: private)
 #endif
-    public init(noPointer: NoPointer) {
-        self.pointer = nil
+    public init(noHandle: NoHandle) {
+        self.handle = 0
     }
 
 #if swift(>=5.8)
     @_documentation(visibility: private)
 #endif
-    public func uniffiClonePointer() -> UnsafeMutableRawPointer {
-        return try! rustCall { uniffi_karst_ffi_fn_clone_enginehandle(self.pointer, $0) }
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_karst_ffi_fn_clone_enginehandle(self.handle, $0) }
     }
     // No primary constructor declared for this class.
 
     deinit {
-        guard let pointer = pointer else {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
             return
         }
 
-        try! rustCall { uniffi_karst_ffi_fn_free_enginehandle(pointer, $0) }
+        try! rustCall { uniffi_karst_ffi_fn_free_enginehandle(handle, $0) }
     }
 
     
@@ -629,10 +722,11 @@ open class EngineHandle: EngineHandleProtocol, @unchecked Sendable {
      */
 public static func start(configPath: String, socketPath: String, fd: Int32)throws  -> EngineHandle  {
     return try  FfiConverterTypeEngineHandle_lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
     uniffi_karst_ffi_fn_constructor_enginehandle_start(
         FfiConverterString.lower(configPath),
         FfiConverterString.lower(socketPath),
-        FfiConverterInt32.lower(fd),$0
+        FfiConverterInt32.lower(fd),uniffiCallStatus
     )
 })
 }
@@ -652,7 +746,9 @@ public static func start(configPath: String, socketPath: String, fd: Int32)throw
      */
 open func statusJson()throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
-    uniffi_karst_ffi_fn_method_enginehandle_status_json(self.uniffiClonePointer(),$0
+        uniffiCallStatus in
+    uniffi_karst_ffi_fn_method_enginehandle_status_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -674,12 +770,15 @@ open func statusJson()throws  -> String  {
      */
 open func stop() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
-    uniffi_karst_ffi_fn_method_enginehandle_stop(self.uniffiClonePointer(),$0
+        uniffiCallStatus in
+    uniffi_karst_ffi_fn_method_enginehandle_stop(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
     
 
+    
 }
 
 
@@ -687,33 +786,24 @@ open func stop() -> Bool  {
 @_documentation(visibility: private)
 #endif
 public struct FfiConverterTypeEngineHandle: FfiConverter {
-
-    typealias FfiType = UnsafeMutableRawPointer
+    typealias FfiType = UInt64
     typealias SwiftType = EngineHandle
 
-    public static func lift(_ pointer: UnsafeMutableRawPointer) throws -> EngineHandle {
-        return EngineHandle(unsafeFromRawPointer: pointer)
+    public static func lift(_ handle: UInt64) throws -> EngineHandle {
+        return EngineHandle(unsafeFromHandle: handle)
     }
 
-    public static func lower(_ value: EngineHandle) -> UnsafeMutableRawPointer {
-        return value.uniffiClonePointer()
+    public static func lower(_ value: EngineHandle) -> UInt64 {
+        return value.uniffiCloneHandle()
     }
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineHandle {
-        let v: UInt64 = try readInt(&buf)
-        // The Rust code won't compile if a pointer won't fit in a UInt64.
-        // We have to go via `UInt` because that's the thing that's the size of a pointer.
-        let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: v))
-        if (ptr == nil) {
-            throw UniffiInternalError.unexpectedNullPointer
-        }
-        return try lift(ptr!)
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
     }
 
     public static func write(_ value: EngineHandle, into buf: inout [UInt8]) {
-        // This fiddling is because `Int` is the thing that's the same size as a pointer.
-        // The Rust code won't compile if a pointer won't fit in a `UInt64`.
-        writeInt(&buf, UInt64(bitPattern: Int64(Int(bitPattern: lower(value)))))
+        writeInt(&buf, lower(value))
     }
 }
 
@@ -721,14 +811,14 @@ public struct FfiConverterTypeEngineHandle: FfiConverter {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeEngineHandle_lift(_ pointer: UnsafeMutableRawPointer) throws -> EngineHandle {
-    return try FfiConverterTypeEngineHandle.lift(pointer)
+public func FfiConverterTypeEngineHandle_lift(_ handle: UInt64) throws -> EngineHandle {
+    return try FfiConverterTypeEngineHandle.lift(handle)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeEngineHandle_lower(_ value: EngineHandle) -> UnsafeMutableRawPointer {
+@Sendable public func FfiConverterTypeEngineHandle_lower(_ value: EngineHandle) -> UInt64 {
     return FfiConverterTypeEngineHandle.lower(value)
 }
 
@@ -747,7 +837,8 @@ public func FfiConverterTypeEngineHandle_lower(_ value: EngineHandle) -> UnsafeM
  * time here — reformatting the text would only risk losing that guarantee,
  * not improve on it.
  */
-public enum FfiError: Swift.Error {
+public 
+enum FfiError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
     
     
@@ -770,8 +861,21 @@ public enum FfiError: Swift.Error {
      */
     case Identity(String
     )
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
 }
 
+#if compiler(>=6)
+extension FfiError: Sendable {}
+#endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -836,24 +940,9 @@ public func FfiConverterTypeFfiError_lift(_ buf: RustBuffer) throws -> FfiError 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFfiError_lower(_ value: FfiError) -> RustBuffer {
+@Sendable public func FfiConverterTypeFfiError_lower(_ value: FfiError) -> RustBuffer {
     return FfiConverterTypeFfiError.lower(value)
 }
-
-
-extension FfiError: Equatable, Hashable {}
-
-
-
-
-extension FfiError: Foundation.LocalizedError {
-    public var errorDescription: String? {
-        String(reflecting: self)
-    }
-}
-
-
-
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -899,8 +988,9 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
  */
 public func deviceName(identityKeyPath: String) -> String?  {
     return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
     uniffi_karst_ffi_fn_func_device_name(
-        FfiConverterString.lower(identityKeyPath),$0
+        FfiConverterString.lower(identityKeyPath),uniffiCallStatus
     )
 })
 }
@@ -921,10 +1011,11 @@ public func deviceName(identityKeyPath: String) -> String?  {
  * failures — see [`karstd::enrollment::enroll_invitation`].
  */
 public func enrollInvitation(invitation: String, configPath: String, stateDir: String)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
     uniffi_karst_ffi_fn_func_enroll_invitation(
         FfiConverterString.lower(invitation),
         FfiConverterString.lower(configPath),
-        FfiConverterString.lower(stateDir),$0
+        FfiConverterString.lower(stateDir),uniffiCallStatus
     )
 }
 }
@@ -946,8 +1037,9 @@ public func enrollInvitation(invitation: String, configPath: String, stateDir: S
  */
 public func identityHandle(identityKeyPath: String)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
     uniffi_karst_ffi_fn_func_identity_handle(
-        FfiConverterString.lower(identityKeyPath),$0
+        FfiConverterString.lower(identityKeyPath),uniffiCallStatus
     )
 })
 }
@@ -962,10 +1054,11 @@ public func identityHandle(identityKeyPath: String)throws  -> String?  {
  * configuration aside or restoring it.
  */
 public func reEnrollInvitation(invitation: String, configPath: String, stateDir: String)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
     uniffi_karst_ffi_fn_func_re_enroll_invitation(
         FfiConverterString.lower(invitation),
         FfiConverterString.lower(configPath),
-        FfiConverterString.lower(stateDir),$0
+        FfiConverterString.lower(stateDir),uniffiCallStatus
     )
 }
 }
@@ -979,31 +1072,31 @@ private enum InitializationResult {
 // the code inside is only computed once.
 private let initializationResult: InitializationResult = {
     // Get the bindings contract version from our ComponentInterface
-    let bindings_contract_version = 29
+    let bindings_contract_version = 33
     // Get the scaffolding contract version by calling the into the dylib
     let scaffolding_contract_version = ffi_karst_ffi_uniffi_contract_version()
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_karst_ffi_checksum_func_device_name() != 32663) {
+    if (uniffi_karst_ffi_checksum_func_device_name() != 45348) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_karst_ffi_checksum_func_enroll_invitation() != 12341) {
+    if (uniffi_karst_ffi_checksum_func_enroll_invitation() != 15113) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_karst_ffi_checksum_func_identity_handle() != 4249) {
+    if (uniffi_karst_ffi_checksum_func_identity_handle() != 11295) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_karst_ffi_checksum_func_re_enroll_invitation() != 62580) {
+    if (uniffi_karst_ffi_checksum_func_re_enroll_invitation() != 26868) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_karst_ffi_checksum_method_enginehandle_status_json() != 3528) {
+    if (uniffi_karst_ffi_checksum_method_enginehandle_status_json() != 54937) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_karst_ffi_checksum_method_enginehandle_stop() != 10762) {
+    if (uniffi_karst_ffi_checksum_method_enginehandle_stop() != 62571) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_karst_ffi_checksum_constructor_enginehandle_start() != 1871) {
+    if (uniffi_karst_ffi_checksum_constructor_enginehandle_start() != 33950) {
         return InitializationResult.apiChecksumMismatch
     }
 
