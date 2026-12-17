@@ -75,7 +75,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0
 	go.uber.org/mock v0.6.0
 	go.uber.org/zap v1.28.0
-	goauthentik.io/api/v3 v3.2023051.3
+	goauthentik.io/api/v3 v3.2026110.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/exp v0.0.0-20261216152054-b7a3c825e62f
 	golang.org/x/mod v0.44.0

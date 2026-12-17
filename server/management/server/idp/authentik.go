@@ -229,7 +229,7 @@ func (am *AuthentikManager) GetUserDataByID(ctx context.Context, userID string, 
 		return nil, err
 	}
 
-	user, resp, err := am.apiClient.CoreApi.CoreUsersRetrieve(ctx, int32(userPk)).Execute()
+	user, resp, err := am.apiClient.CoreAPI.CoreUsersRetrieve(ctx, int32(userPk)).Execute()
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +300,7 @@ func (am *AuthentikManager) getAllUsers(ctx context.Context) ([]*UserData, error
 			return nil, err
 		}
 
-		userList, resp, err := am.apiClient.CoreApi.CoreUsersList(ctx).Page(page).Execute()
+		userList, resp, err := am.apiClient.CoreAPI.CoreUsersList(ctx).Page(page).Execute()
 		if err != nil {
 			return nil, err
 		}
@@ -340,7 +340,7 @@ func (am *AuthentikManager) GetUserByEmail(ctx context.Context, email string) ([
 		return nil, err
 	}
 
-	userList, resp, err := am.apiClient.CoreApi.CoreUsersList(ctx).Email(email).Execute()
+	userList, resp, err := am.apiClient.CoreAPI.CoreUsersList(ctx).Email(email).Execute()
 	if err != nil {
 		return nil, err
 	}
@@ -383,7 +383,7 @@ func (am *AuthentikManager) DeleteUser(ctx context.Context, userID string) error
 		return err
 	}
 
-	resp, err := am.apiClient.CoreApi.CoreUsersDestroy(ctx, int32(userPk)).Execute()
+	resp, err := am.apiClient.CoreAPI.CoreUsersDestroy(ctx, int32(userPk)).Execute()
 	if err != nil {
 		return err
 	}
@@ -409,13 +409,9 @@ func (am *AuthentikManager) authenticationContext(ctx context.Context) (context.
 		return nil, err
 	}
 
-	value := map[string]api.APIKey{
-		"authentik": {
-			Key:    jwtToken.AccessToken,
-			Prefix: jwtToken.TokenType,
-		},
-	}
-	return context.WithValue(context.Background(), api.ContextAPIKeys, value), nil
+	// The client sends this as "Authorization: Bearer <token>", which is the
+	// only token type authentik's client_credentials grant issues.
+	return context.WithValue(context.Background(), api.ContextAccessToken, jwtToken.AccessToken), nil
 }
 
 func parseAuthentikUser(user api.User) *UserData {

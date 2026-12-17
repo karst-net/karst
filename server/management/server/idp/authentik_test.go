@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -317,4 +319,47 @@ func TestAuthentikAuthenticate(t *testing.T) {
 			assert.Equalf(t, testCase.expectedToken, creds.jwtToken.AccessToken, "two tokens should be the same")
 		})
 	}
+}
+
+// TestAuthentikGetUserDataByIDSendsBearerToken checks the request the
+// generated authentik client builds: the token from the token endpoint must
+// reach the API as a bearer token, and a user record shaped like current
+// authentik's must parse.
+func TestAuthentikGetUserDataByIDSendsBearerToken(t *testing.T) {
+	token := newTestJWT(t, 3600)
+	var gotAuth, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/application/o/token/" {
+			_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":3600}`, token)
+			return
+		}
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"pk": 42, "username": "alice", "name": "Alice", "email": "alice@example.com",
+			"date_joined": "2026-01-01T00:00:00Z", "is_superuser": false,
+			"groups_obj": [], "roles_obj": [], "avatar": "", "uid": "u", "uuid": "00000000-0000-0000-0000-000000000000",
+			"password_change_date": "2026-01-01T00:00:00Z", "password_locked": false,
+			"password_device": null, "last_updated": "2026-01-01T00:00:00Z"
+		}`)
+	}))
+	defer srv.Close()
+
+	manager, err := NewAuthentikManager(AuthentikClientConfig{
+		ClientID:      "client_id",
+		Username:      "username",
+		Password:      "password",
+		TokenEndpoint: srv.URL + "/application/o/token/",
+		Issuer:        srv.URL + "/application/o/netbird/",
+		GrantType:     "client_credentials",
+	}, nil)
+	require.NoError(t, err)
+
+	user, err := manager.GetUserDataByID(context.Background(), "42", AppMetadata{})
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer "+token, gotAuth)
+	assert.Equal(t, "/api/v3/core/users/42/", gotPath)
+	assert.Equal(t, "42", user.ID)
+	assert.Equal(t, "alice@example.com", user.Email)
 }
