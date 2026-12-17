@@ -139,14 +139,11 @@ impl K8sDriver {
             .get(pool_id)
             .await
             .map_err(to_driver_error)?;
-        let labels = sts
-            .spec
-            .and_then(|s| s.selector.match_labels)
-            .ok_or_else(|| {
-                DriverError::Other(format!(
-                    "StatefulSet {pool_id} has no spec.selector.matchLabels"
-                ))
-            })?;
+        let labels = sts.spec.selector.match_labels.ok_or_else(|| {
+            DriverError::Other(format!(
+                "StatefulSet {pool_id} has no spec.selector.matchLabels"
+            ))
+        })?;
         Ok(labels
             .into_iter()
             .map(|(k, v)| format!("{k}={v}"))
@@ -194,12 +191,7 @@ impl Driver for K8sDriver {
                 .get(pool_id)
                 .await
                 .map_err(to_driver_error)?;
-            let current = sts
-                .spec
-                .as_ref()
-                .and_then(|s| s.replicas)
-                .unwrap_or(0)
-                .max(0);
+            let current = sts.spec.replicas.unwrap_or(0).max(0);
             #[allow(clippy::cast_sign_loss)]
             let current = current as u32;
 
@@ -286,12 +278,7 @@ impl Driver for K8sDriver {
                 .get(pool_id)
                 .await
                 .map_err(to_driver_error)?;
-            let current = sts
-                .spec
-                .as_ref()
-                .and_then(|s| s.replicas)
-                .unwrap_or(0)
-                .max(0);
+            let current = sts.spec.replicas.unwrap_or(0).max(0);
             #[allow(clippy::cast_sign_loss)]
             let current = current as u32;
             if current == 0 {
