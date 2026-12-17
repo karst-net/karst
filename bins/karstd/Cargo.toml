@@ -81,14 +81,14 @@ quinn = { version = "0.11.11", default-features = false, features = ["runtime-to
 # hand-rolled `opentelemetry_http::HttpClient` in `trace_export.rs` reuses the
 # same blocking rustls stack `dot.rs`/`relay_tls.rs` already use instead of a
 # second TLS backend and async HTTP client stack.
-opentelemetry = { version = "0.32", default-features = false, features = ["trace"] }
-opentelemetry_sdk = { version = "0.32", default-features = false, features = ["trace"] }
-opentelemetry-otlp = { version = "0.32", default-features = false, features = ["http-proto", "trace"] }
-opentelemetry-http = { version = "0.32", default-features = false }
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "trace"] }
+opentelemetry-http = { version = "0.33", default-features = false }
 # 0.33 is not a typo: `tracing-opentelemetry`'s own version numbering has
 # drifted from the `opentelemetry` crates' — 0.33.0 is the release that pairs
 # with `opentelemetry` 0.32, confirmed against its published `Cargo.toml`.
-tracing-opentelemetry = "0.33"
+tracing-opentelemetry = "0.34"
 async-trait = "0.1"
 http = "1"
 # SPKI pin hashing for `[tracing] collector_pin_hex` — the same construction

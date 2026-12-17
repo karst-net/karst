@@ -47,7 +47,9 @@ use std::time::Duration;
 
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_http::{Bytes, HttpClient, HttpError, Request, Response};
-use opentelemetry_otlp::{Protocol, SpanExporter, WithExportConfig as _, WithHttpConfig as _};
+use opentelemetry_otlp::{
+    Protocol, RetryPolicy, SpanExporter, WithExportConfig as _, WithHttpConfig as _,
+};
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
@@ -118,6 +120,13 @@ pub fn install(collector: &TracingCollector, reload: &ReloadHandle) -> Result<Ha
         .with_http_client(client)
         .with_endpoint(endpoint)
         .with_protocol(Protocol::HttpBinary)
+        // opentelemetry-otlp 0.33 retries 429/502/503/504 and transport
+        // errors by default, up to four attempts with backoff. Keep one
+        // attempt per batch: each attempt may take up to `TIMEOUT`, and
+        // `Handle::shutdown`'s final flush must not stretch to several of
+        // them while the daemon is stopping. A failed batch is dropped, as
+        // before.
+        .with_retry_policy(RetryPolicy::disabled())
         .build()
         .map_err(|error| format!("trace export: {error}"))?;
 
