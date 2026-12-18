@@ -421,6 +421,16 @@ impl Aquifer {
         panic!("{device} outlived the daemon that created it");
     }
 
+    /// The OS pid of the daemon currently running under `tag`, straight from
+    /// the `Child` this fixture itself spawned — no IPC round trip, so it
+    /// cannot land on a different process than the one `self.nodes` holds.
+    fn pid(&self, tag: &str) -> Option<u32> {
+        self.nodes
+            .iter()
+            .find(|(t, _)| t == tag)
+            .map(|(_, c)| c.id())
+    }
+
     fn log(&self, name: &str) -> String {
         std::fs::read_to_string(self.dir.join(name)).unwrap_or_default()
     }
@@ -2767,8 +2777,7 @@ fn a_node_resolves_its_peer_by_mesh_name_before_connecting() {
     );
     net.stop_node("a", NS_A);
     start_node(&mut net, "a", NS_A);
-    converge(&net, Shape::SameLan, Transition::Ignore);
-    assert_endpoints(&net, Shape::SameLan);
+    converge_and_assert_endpoints(&net, Shape::SameLan, Transition::Ignore);
 
     resolve_peer_and_exchange_tcp(&mut net);
 }
@@ -2936,8 +2945,7 @@ fn run(shape: Shape) {
     // Both begin on the relay: neither has an address for the other, because
     // the server never learned one. This is finding 12's whole point — a peer
     // with no endpoint is reachable, not dropped.
-    converge(&net, shape, Transition::Observe);
-    assert_endpoints(&net, shape);
+    converge_and_assert_endpoints(&net, shape, Transition::Observe);
     exchange_tcp_under_the_acl(&mut net);
 }
 
@@ -3163,6 +3171,37 @@ fn assert_endpoints(net: &Aquifer, shape: Shape) {
     }
 }
 
+/// [`converge`] then [`assert_endpoints`], with a pid and `uptime_seconds`
+/// reading for node A bracketing the gap between them.
+///
+/// **Issue #727.** `assert_endpoints` has caught A back at
+/// `state = "connecting"`, `uptime_seconds = 0`, right after `converge()`
+/// reported both nodes on a direct path — a session cannot do that without
+/// its daemon having restarted, and nothing in this fixture restarts A a
+/// second time. `net.pid("a")` costs no IPC round trip and cannot itself
+/// land on the wrong process, so comparing it across the gap turns the next
+/// occurrence into a same-process/different-process answer: a changed pid
+/// points at a harness race (a read landing on a process this fixture
+/// itself replaced); an unchanged one means the running daemon reset its
+/// own session, which is a daemon bug.
+fn converge_and_assert_endpoints(net: &Aquifer, shape: Shape, transition: Transition) {
+    converge(net, shape, transition);
+    let witness_pid = net.pid("a");
+    let witness_uptime = field(&status(net, "a", NS_A), "uptime_seconds");
+    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_endpoints(net, shape);
+    })) {
+        eprintln!(
+            "── issue #727 diagnostic ──\n\
+             node A's pid when converge() succeeded: {witness_pid:?} (uptime_seconds {witness_uptime:?})\n\
+             node A's pid at the failing read:        {:?} (uptime_seconds {:?})",
+            net.pid("a"),
+            field(&status(net, "a", NS_A), "uptime_seconds"),
+        );
+        std::panic::resume_unwind(payload);
+    }
+}
+
 /// The three assertions [`Shape::DoubleNat`] exists for.
 ///
 /// Split out because they are the row's whole content and because
@@ -3339,8 +3378,7 @@ fn an_ssh_policy_denies_what_the_acl_alone_would_permit() {
     net.stop_node("a", NS_A);
     start_node(&mut net, "a", NS_A);
 
-    converge(&net, Shape::Flat, Transition::Ignore);
-    assert_endpoints(&net, Shape::Flat);
+    converge_and_assert_endpoints(&net, Shape::Flat, Transition::Ignore);
 
     let ranges = field(&status(&net, "a", NS_A), "allowed_ips").expect("the peer's ranges");
     let peer_ip = ranges
