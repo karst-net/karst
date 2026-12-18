@@ -210,12 +210,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
+        id: setup
       - run: cargo clippy --locked -p karst-proto -p karst-tun -p karst-ipc -p karst-secure-storage -p karst-winlog -p karst-dns --all-targets -- -D warnings
       - run: cargo clippy --locked -p karstd --lib --bin karstd -- -D warnings
       - run: cargo test --locked -p karst-proto -p karst-tun -p karst-ipc -p karst-secure-storage -p karst-winlog -p karst-dns --lib --tests --no-fail-fast
+      # The steps below don't depend on the tests above passing, so run them
+      # even after a failure: otherwise a failure in the tests above hides
+      # whether karstd's tests, its build and the Wintun adapter test pass.
+      # Each still fails the job on its own. They do need the toolchain, so
+      # they wait for `setup`, which succeeds only if every step before it did.
       - run: cargo test --locked -p karstd --lib
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
       - run: cargo build --locked -p karstd --bin karstd
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
       - name: Real Wintun adapter creation
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: cargo test --locked -p karst-tun --test windows_adapter -- --ignored
 
   # TUN needs CAP_NET_ADMIN, so these tests are #[ignore]d and never run in the
