@@ -113,23 +113,22 @@ export GOTOOLCHAIN=auto
 built with cgo off it links into a working-*looking* binary that dies at first
 use with `Binary was compiled with 'CGO_ENABLED=0' … This is a stub`.
 
-**To build the console and portal:** Node 22+ and `corepack` (pnpm 9 is pinned
-by `web/package.json`). The Ubuntu archive's `nodejs` is too old (18.x on
-24.04) to satisfy that; use NodeSource instead:
+**To build the console and portal:** Node 26.13+ and `corepack` (pnpm 12 is
+pinned by `web/package.json`). The Ubuntu archive's `nodejs` is too old (18.x
+on 24.04) to satisfy that; use NodeSource instead:
 
 ```sh walkthrough=none reason="prerequisites for the web builds, which no deployment path uses"
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+curl -fsSL https://deb.nodesource.com/setup_26.x | sudo -E bash -
 sudo apt-get install -y nodejs
+sudo npm install -g corepack
 sudo corepack enable
 ```
 
-Node bundles `corepack` but does not put it on `PATH` until `corepack enable`
-runs once — that's the source of a bare `corepack: command not found`. `sudo`
-is required for that step here: NodeSource installs into `/usr/bin`, owned by
-root, and `corepack enable` writes shims there. On a Node install where
-corepack isn't bundled at all (it stopped shipping by default from Node 25
-on), install it as a package instead: `sudo npm install -g corepack && sudo
-corepack enable`.
+Node stopped bundling `corepack` from Node 25 on, so it is installed as a
+package here; without it you get a bare `corepack: command not found`.
+`corepack enable` then puts the `pnpm` shim on `PATH`. `sudo` is required for
+both steps: NodeSource installs into `/usr/bin`, owned by root, and both write
+there.
 
 **To run `karstd` in its default TUN mode:** a kernel with `/dev/net/tun`, and
 `CAP_NET_ADMIN` — in practice, root. `karstd` also runs with **no capabilities
