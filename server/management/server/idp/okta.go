@@ -4,18 +4,16 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
-	"github.com/okta/okta-sdk-golang/v2/okta"
-	"github.com/okta/okta-sdk-golang/v2/okta/query"
+	"github.com/okta/okta-sdk-golang/v9/okta"
 
 	"github.com/netbirdio/netbird/management/server/telemetry"
 )
 
 // OktaManager okta manager client instance.
 type OktaManager struct {
-	client      *okta.Client
+	client      *okta.APIClient
 	httpClient  ManagerHTTPClient
 	credentials ManagerCredentials
 	helper      ManagerHelper
@@ -48,6 +46,12 @@ func NewOktaManager(config OktaClientConfig, appMetrics telemetry.AppMetrics) (*
 		Transport: httpTransport,
 	}
 
+	return newOktaManager(config, appMetrics, httpClient)
+}
+
+// newOktaManager is NewOktaManager with the HTTP client supplied, so tests
+// can point the SDK at a local server.
+func newOktaManager(config OktaClientConfig, appMetrics telemetry.AppMetrics, httpClient *http.Client) (*OktaManager, error) {
 	helper := JsonParser{}
 	config.Issuer = baseURL(config.Issuer)
 
@@ -67,14 +71,23 @@ func NewOktaManager(config OktaClientConfig, appMetrics telemetry.AppMetrics) (*
 		return nil, fmt.Errorf("okta IdP configuration is incomplete, GrantType is missing")
 	}
 
-	_, client, err := okta.NewClient(context.Background(),
+	oktaConfig, err := okta.NewConfiguration(
 		okta.WithOrgUrl(config.Issuer),
 		okta.WithToken(config.APIToken),
 		okta.WithHttpClientPtr(httpClient),
+		// The v2 SDK's defaults, which v9 no longer applies: GET responses
+		// cached for five minutes, and up to two retries on a 429 with at
+		// most 30s of backoff.
+		okta.WithCache(true),
+		okta.WithCacheTtl(300),
+		okta.WithCacheTti(300),
+		okta.WithRateLimitMaxRetries(2),
+		okta.WithRateLimitMaxBackOff(30),
 	)
 	if err != nil {
 		return nil, err
 	}
+	client := okta.NewAPIClient(oktaConfig)
 
 	credentials := &OktaCredentials{
 		clientConfig: config,
@@ -104,7 +117,7 @@ func (om *OktaManager) CreateUser(_ context.Context, _, _, _, _ string) (*UserDa
 
 // GetUserDataByID requests user data from keycloak via ID.
 func (om *OktaManager) GetUserDataByID(_ context.Context, userID string, appMetadata AppMetadata) (*UserData, error) {
-	user, resp, err := om.client.User.GetUser(context.Background(), userID)
+	user, resp, err := om.client.UserAPI.GetUser(context.Background(), userID).Execute()
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +145,9 @@ func (om *OktaManager) GetUserDataByID(_ context.Context, userID string, appMeta
 // GetUserByEmail searches users with a given email.
 // If no users have been found, this function returns an empty list.
 func (om *OktaManager) GetUserByEmail(_ context.Context, email string) ([]*UserData, error) {
-	user, resp, err := om.client.User.GetUser(context.Background(), url.QueryEscape(email))
+	// The SDK path-escapes the ID itself; v2 did not, so this used to pass
+	// url.QueryEscape(email). Doing both would send "%2540" for "@".
+	user, resp, err := om.client.UserAPI.GetUser(context.Background(), email).Execute()
 	if err != nil {
 		return nil, err
 	}
@@ -197,8 +212,7 @@ func (om *OktaManager) GetAllAccounts(_ context.Context) (map[string][]*UserData
 
 // getAllUsers returns all users in an Okta account.
 func (om *OktaManager) getAllUsers() ([]*UserData, error) {
-	qp := query.NewQueryParams(query.WithLimit(200))
-	userList, resp, err := om.client.User.ListUsers(context.Background(), qp)
+	userList, resp, err := om.client.UserAPI.ListUsers(context.Background()).Limit(200).Execute()
 	if err != nil {
 		return nil, err
 	}
@@ -211,8 +225,8 @@ func (om *OktaManager) getAllUsers() ([]*UserData, error) {
 	}
 
 	for resp.HasNextPage() {
-		paginatedUsers := make([]*okta.User, 0)
-		resp, err = resp.Next(context.Background(), &paginatedUsers)
+		paginatedUsers := make([]okta.User, 0)
+		resp, err = resp.Next(&paginatedUsers)
 		if err != nil {
 			return nil, err
 		}
@@ -228,8 +242,8 @@ func (om *OktaManager) getAllUsers() ([]*UserData, error) {
 	}
 
 	users := make([]*UserData, 0, len(userList))
-	for _, user := range userList {
-		userData, err := parseOktaUser(user)
+	for i := range userList {
+		userData, err := parseOktaUser(&userList[i])
 		if err != nil {
 			return nil, err
 		}
@@ -253,7 +267,9 @@ func (om *OktaManager) InviteUserByID(_ context.Context, _ string) error {
 
 // DeleteUser from Okta
 func (om *OktaManager) DeleteUser(_ context.Context, userID string) error {
-	resp, err := om.client.User.DeactivateOrDeleteUser(context.Background(), userID, nil)
+	// One DELETE, as v2's DeactivateOrDeleteUser sent: Okta deactivates an
+	// active user, and deletes one that is already deactivated.
+	resp, err := om.client.UserAPI.DeleteUser(context.Background(), userID).Execute()
 	if err != nil {
 		return err
 	}
@@ -262,7 +278,9 @@ func (om *OktaManager) DeleteUser(_ context.Context, userID string) error {
 		om.appMetrics.IDPMetrics().CountDeleteUser()
 	}
 
-	if resp.StatusCode != http.StatusOK {
+	// Okta answers a successful delete with 204 No Content; requiring 200
+	// turned every successful delete into an error.
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if om.appMetrics != nil {
 			om.appMetrics.IDPMetrics().CountRequestStatusError()
 		}
@@ -274,32 +292,15 @@ func (om *OktaManager) DeleteUser(_ context.Context, userID string) error {
 
 // parseOktaUser parse okta user to UserData.
 func parseOktaUser(user *okta.User) (*UserData, error) {
-	var oktaUser struct {
-		Email     string `json:"email"`
-		FirstName string `json:"firstName"`
-		LastName  string `json:"lastName"`
-	}
-
 	if user == nil {
 		return nil, fmt.Errorf("invalid okta user")
 	}
 
-	if user.Profile != nil {
-		helper := JsonParser{}
-		buf, err := helper.Marshal(*user.Profile)
-		if err != nil {
-			return nil, err
-		}
-
-		err = helper.Unmarshal(buf, &oktaUser)
-		if err != nil {
-			return nil, err
-		}
-	}
-
+	// The getters return "" for a nil profile or an unset field.
+	profile := user.Profile
 	return &UserData{
-		Email: oktaUser.Email,
-		Name:  strings.Join([]string{oktaUser.FirstName, oktaUser.LastName}, " "),
-		ID:    user.Id,
+		Email: profile.GetEmail(),
+		Name:  strings.Join([]string{profile.GetFirstName(), profile.GetLastName()}, " "),
+		ID:    user.GetId(),
 	}, nil
 }
