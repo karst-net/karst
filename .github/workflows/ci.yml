@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - name: Every commit carries Signed-off-by
         run: |
@@ -64,7 +64,7 @@ jobs:
     name: Secret scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       # The gitleaks *action* requires a paid license for organization-owned
       # repositories; the gitleaks *tool* is MIT and has no such condition.
@@ -93,11 +93,10 @@ jobs:
     name: Rust
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # karst-control-client generates its gRPC client from the same .proto the
       # Go server compiles, so the build needs protoc.
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "rustfmt, clippy" }
       - uses: Swatinem/rust-cache@v2
@@ -121,7 +120,7 @@ jobs:
     name: karst-proto no_std
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # No `targets:` input on purpose — see the `macos` job below for the
       # full explanation. `rust-toolchain.toml` pins 1.100.1 for the workspace
       # and cargo reads that file, so `targets:` here would add the target to
@@ -148,7 +147,7 @@ jobs:
     name: karst-tun mobile targets (compile-only)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
       - run: rustup target add aarch64-linux-android aarch64-apple-ios
@@ -200,13 +199,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # karstd now builds on Windows, and pulls in karst-control-client,
       # whose build script compiles the .proto files — the same requirement
       # the `tun` job above documents. This job never needed it before
       # karstd itself was buildable here.
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
@@ -239,12 +237,11 @@ jobs:
     name: Kernel datapath (privileged)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # `cargo build --workspace` below includes karst-control-client, whose
       # build script compiles the .proto. Without protoc the whole job fails
       # before a single TUN device is created.
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # The NAT64 instrument row needs a translator, and it had never had one:
@@ -370,7 +367,7 @@ jobs:
     outputs:
       macos: ${{ steps.diff.outputs.macos }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
@@ -404,9 +401,8 @@ jobs:
     # counted, and is never a failure.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
       # **Not the action's `targets:` input**, which is the trap the `fuzz` job
       # below documents from the other direction: `rust-toolchain.toml` pins
@@ -560,9 +556,8 @@ jobs:
       gateway_bin: ${{ steps.build.outputs.gateway_bin }}
       matrix: ${{ steps.shard.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build the privileged test binaries
@@ -594,7 +589,7 @@ jobs:
       # they would in the single-job form, with no test code aware anything
       # moved.
       - name: Upload the built fixtures for the shard and fast-check jobs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aquifer-fixtures-${{ github.sha }}
           path: |
@@ -667,10 +662,10 @@ jobs:
     env:
       AQUIFER_BIN: ${{ needs.aquifer-build.outputs.aquifer_bin }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Build the coordination fixture as the runner user so setup-go's
       # restored module/build caches are used instead of root's empty caches.
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -691,7 +686,7 @@ jobs:
           CGO_ENABLED=1 go build -o "$GITHUB_WORKSPACE/target/karst-testserver" \
             ./management/internals/karst/testserver/
       - name: Download the fixtures aquifer-build produced
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: aquifer-fixtures-${{ github.sha }}
           path: target/debug
@@ -768,9 +763,9 @@ jobs:
       USERSPACE_BIN: ${{ needs.aquifer-build.outputs.userspace_bin }}
       GATEWAY_BIN: ${{ needs.aquifer-build.outputs.gateway_bin }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Download the fixtures aquifer-build produced
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: aquifer-fixtures-${{ github.sha }}
           path: target/debug
@@ -817,7 +812,7 @@ jobs:
     name: Dependency policy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
         with: { command: check }
 
@@ -847,8 +842,8 @@ jobs:
       run:
         working-directory: server
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -903,12 +898,12 @@ jobs:
     name: Control API contract
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version-file: .nvmrc }
       - name: Regenerate Go OpenAPI types
         run: cd server/shared/management/http/api && ./generate-karst.sh
@@ -929,12 +924,12 @@ jobs:
     name: Go/Rust wire agreement
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The permit e2e compares the daemon's real version as SemVer. A shallow
       # checkout's git-describe fallback is only a hash, not a valid version.
       - name: Compute the version reported as compliance evidence
         run: ./scripts/release-version.sh >> "$GITHUB_ENV"
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -942,8 +937,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Before the first cargo step, not after: every karst-control-client
       # target needs the generated gRPC client, including `--test vectors`.
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: ./.github/actions/setup-protoc
       - name: Vectors match the Go implementation that generated them
         run: cd server && go test -count=1 -run TestVectors ./management/internals/karst/control/
       - name: The Rust node reproduces them
@@ -986,8 +980,8 @@ jobs:
     name: PSK leak scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -995,8 +989,7 @@ jobs:
         run: cd server && go test -count=1 -run "TestNoPSKBytesReachTheLogs|TestLeakScannerDetectsAPlantedLeak|TestKeyNeverRenders" ./management/internals/karst/...
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: ./.github/actions/setup-protoc
       # The node half: a real netmap carrying real PSKs, a datapath built from
       # it, traffic through it, and then every diagnostic a person can reach —
       # `karst status`, `karst bugreport`, and every `Debug`. Including the
@@ -1031,7 +1024,7 @@ jobs:
     name: Walkthrough tags
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Seconds, on every PR, and it is the mechanism the other two rest on: a
       # fenced block added to the walkthrough without a `walkthrough=` tag
       # fails here rather than quietly falling outside every test below.
@@ -1041,7 +1034,7 @@ jobs:
     name: macOS NE lab handoff contract
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: ./scripts/test-macos-network-extension-lab-handoff.sh
 
 
@@ -1050,9 +1043,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Two namespaces on a veth pair stand in for §4's two hosts. Cheap enough
@@ -1080,18 +1072,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
       - name: Aven in a kind cluster
         run: ./scripts/kind-aven-verify.sh /tmp/karst-kind-aven
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: kind-aven-${{ github.sha }}
@@ -1111,9 +1102,8 @@ jobs:
     timeout-minutes: 60
     if: github.event_name != 'pull_request'
     steps:
-      - uses: actions/checkout@v4
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # The compose deployment PLAN.md §5 makes the default, brought up for
@@ -1136,12 +1126,11 @@ jobs:
     timeout-minutes: 45
     if: github.event_name != 'pull_request'
     steps:
-      - uses: actions/checkout@v4
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -1169,10 +1158,10 @@ jobs:
     name: Deployment artifact
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The compose file parses
         run: docker compose -f deploy/compose/docker-compose.yml config -q
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Observed Compose image identities
@@ -1243,7 +1232,7 @@ jobs:
     name: SPDX headers
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Every source file declares its license
         run: |
           fail=0
@@ -1281,7 +1270,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: No anchor address is shared across two different regions
         run: ./scripts/check-anchor-addresses.sh
 
@@ -1301,7 +1290,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-10-31
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with: { toolchain: nightly-2026-10-31 }
       - uses: Swatinem/rust-cache@v2
@@ -1330,7 +1319,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: nightly
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
       - run: cargo install --locked cargo-fuzz
@@ -1348,7 +1337,7 @@ jobs:
     name: Formal models
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       # Verifpal is Rust as of v0.80 and declares rust-version 1.96. The
       # workspace pin (rust-toolchain.toml) applies here because cargo
@@ -1439,8 +1428,8 @@ jobs:
     name: Admin console
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       - name: Install web dependencies

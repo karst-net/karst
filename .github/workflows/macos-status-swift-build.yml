@@ -61,7 +61,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Verify full release identity in app bundle metadata
         run: ./scripts/test-macos-app-version.sh
       - run: swift --version

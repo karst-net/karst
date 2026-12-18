@@ -23,16 +23,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # karst-embed-capi pulls in karstd -> karst-control-client, whose
       # build.rs compiles karst_control.proto/management.proto — the same
       # reason every other Rust-building job in this repo installs this
       # before its first cargo step.
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: bindings/go/karst/go.mod
       - name: Build karst-embed-capi (release cdylib)
