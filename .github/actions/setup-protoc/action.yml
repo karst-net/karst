@@ -40,10 +40,13 @@ runs:
         curl -fsSL --retry 3 -o "$zip" \
           "https://github.com/protocolbuffers/protobuf/releases/download/v$VERSION/protoc-$VERSION-$platform.zip"
 
+        # Hash stdin, not the path: given a Windows path ($RUNNER_TEMP has
+        # backslashes), GNU sha256sum escapes its output line and prefixes
+        # the hash with "\".
         if command -v sha256sum >/dev/null; then
-          actual=$(sha256sum "$zip" | cut -d' ' -f1)
+          actual=$(sha256sum < "$zip" | cut -d' ' -f1)
         else
-          actual=$(shasum -a 256 "$zip" | cut -d' ' -f1)
+          actual=$(shasum -a 256 < "$zip" | cut -d' ' -f1)
         fi
         if [ "$actual" != "$sha" ]; then
           echo "::error::protoc-$VERSION-$platform.zip: SHA-256 $actual, expected $sha"
