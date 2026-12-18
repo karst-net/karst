@@ -26,7 +26,7 @@ workspace = true
 # this is not a dependency on the whole karst-scaler crate.
 karst-scaler-driver = { path = "../../crates/karst-scaler-driver" }
 serde = { version = "1", features = ["derive"] }
-toml = "0.9"
+toml = "1"
 # Driver's trait methods are deliberately not async (same reasoning as
 # karst-scaler-k8s) -- AwsDriver owns a `Runtime` and `block_on`s inside
 # each method rather than making every karst-scaler binary async for the

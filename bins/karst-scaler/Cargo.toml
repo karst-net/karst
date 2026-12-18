@@ -49,7 +49,7 @@ aws = ["karst-scaler-aws"]
 # this section exists to avoid paying.
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-toml = "0.9"
+toml = "1"
 # ureq's own default `rustls` feature bundles its own crypto provider
 # (`ring`) and its own bundled Mozilla root-certificate list
 # (`webpki-roots`, and `platform-verifier`'s own fallback pulls in the same
