@@ -195,6 +195,18 @@ func main() {
 		fail("listen: %v", err)
 	}
 
+	// Bind the control surface before printing the pins. The Rust side
+	// takes the pins line as "ready" and may POST to --control at once;
+	// binding inside serveControl's goroutine left a window where that POST
+	// got "connection refused".
+	var controlLis net.Listener
+	if addr := controlAddr(); addr != "" && netmapRouter != nil {
+		controlLis, err = net.Listen("tcp", addr)
+		if err != nil {
+			fail("control surface: %v", err)
+		}
+	}
+
 	out, err := json.Marshal(pins{
 		Address:   lis.Addr().String(),
 		StaticKEM: hex.EncodeToString(svc.Pins().StaticKEM),
@@ -214,8 +226,8 @@ func main() {
 	// is no other way in: the control channel only carries node-initiated
 	// requests, and this fixture stands in for the account manager a console
 	// would otherwise drive.
-	if addr := controlAddr(); addr != "" && netmapRouter != nil {
-		go serveControl(addr, netmapRouter)
+	if controlLis != nil {
+		go serveControl(controlLis, netmapRouter)
 	}
 
 	srv := grpc.NewServer()
@@ -267,7 +279,7 @@ func controlAddr() string {
 // The last three act out an Aven version replacement (#687) the way
 // avenalloc's drive loop does: enroll the new Aven into the route, hold it
 // back until it is admitted, mark the old one retiring, then remove it.
-func serveControl(addr string, r *router) {
+func serveControl(lis net.Listener, r *router) {
 	mux := http.NewServeMux()
 	if r.compliance != nil {
 		mux.HandleFunc("/compliance", func(w http.ResponseWriter, req *http.Request) { r.compliance.serve(r, w, req) })
@@ -418,8 +430,8 @@ func serveControl(addr string, r *router) {
 		r.account.notify(r.account.allPeerIDs())
 		fmt.Fprintln(w, "ok")
 	})
-	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	if err := server.ListenAndServe(); err != nil {
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	if err := server.Serve(lis); err != nil {
 		fail("control surface: %v", err)
 	}
 }
