@@ -113,7 +113,7 @@ karst-winlog.workspace = true
 # existing safe crate.
 windows-service = "0.8"
 # Safe Microsoft wrapper around RtlGetVersion, independent of app manifests.
-windows-version = "0.1"
+windows-version = "0.101"
 
 [dev-dependencies]
 # The relay, as a library, so `tests/relay_live.rs` can run a real one in
