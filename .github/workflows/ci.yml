@@ -103,7 +103,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace --all-features
+      # Without --no-fail-fast, the first failing test binary stops the run
+      # and every crate after it goes untested, as happened while #737 was
+      # failing. The step still fails if any test does.
+      - run: cargo test --workspace --all-features --no-fail-fast
 
   # karst-proto's `no_std` claim (issue #129), kept honest by actually
   # building it that way instead of trusting that nothing std-only creeps
@@ -207,12 +210,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
+        id: setup
       - run: cargo clippy --locked -p karst-proto -p karst-tun -p karst-ipc -p karst-secure-storage -p karst-winlog -p karst-dns --all-targets -- -D warnings
       - run: cargo clippy --locked -p karstd --lib --bin karstd -- -D warnings
-      - run: cargo test --locked -p karst-proto -p karst-tun -p karst-ipc -p karst-secure-storage -p karst-winlog -p karst-dns --lib --tests
+      - run: cargo test --locked -p karst-proto -p karst-tun -p karst-ipc -p karst-secure-storage -p karst-winlog -p karst-dns --lib --tests --no-fail-fast
+      # The steps below don't depend on the tests above passing, so run them
+      # even after a failure: otherwise a failure in the tests above hides
+      # whether karstd's tests, its build and the Wintun adapter test pass.
+      # Each still fails the job on its own. They do need the toolchain, so
+      # they wait for `setup`, which succeeds only if every step before it did.
       - run: cargo test --locked -p karstd --lib
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
       - run: cargo build --locked -p karstd --bin karstd
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
       - name: Real Wintun adapter creation
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: cargo test --locked -p karst-tun --test windows_adapter -- --ignored
 
   # TUN needs CAP_NET_ADMIN, so these tests are #[ignore]d and never run in the
@@ -439,7 +451,8 @@ jobs:
           cargo check --workspace --all-targets \
             --target x86_64-apple-darwin
       - name: Unit and integration tests
-        run: cargo test --workspace
+        # --no-fail-fast: see the Rust job's test step.
+        run: cargo test --workspace --no-fail-fast
       # The one feature this job's default-features build above cannot see —
       # for the exact reason the step above stopped using `--all-features`.
       # `karst-tun` is where the feature is defined; `karstd` is where
