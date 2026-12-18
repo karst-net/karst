@@ -212,7 +212,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked -p karst-proto -p karst-tun -p karst-ipc -p karst-secure-storage -p karst-winlog -p karst-dns --all-targets -- -D warnings
       - run: cargo clippy --locked -p karstd --lib --bin karstd -- -D warnings
-      - run: cargo test --locked -p karst-proto -p karst-tun -p karst-ipc -p karst-secure-storage -p karst-winlog -p karst-dns --lib --tests
+      - run: cargo test --locked -p karst-proto -p karst-tun -p karst-ipc -p karst-secure-storage -p karst-winlog -p karst-dns --lib --tests --no-fail-fast
       - run: cargo test --locked -p karstd --lib
       - run: cargo build --locked -p karstd --bin karstd
       - name: Real Wintun adapter creation
@@ -442,7 +442,8 @@ jobs:
           cargo check --workspace --all-targets \
             --target x86_64-apple-darwin
       - name: Unit and integration tests
-        run: cargo test --workspace
+        # --no-fail-fast: see the Rust job's test step.
+        run: cargo test --workspace --no-fail-fast
       # The one feature this job's default-features build above cannot see —
       # for the exact reason the step above stopped using `--all-features`.
       # `karst-tun` is where the feature is defined; `karstd` is where
