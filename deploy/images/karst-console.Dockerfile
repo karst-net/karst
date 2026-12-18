@@ -16,12 +16,14 @@
 # /api-client, /auth); portal is a sibling workspace member but is not part
 # of this image, and pnpm install is fine with its directory simply absent.
 
-FROM node:24.12.0-bookworm AS build
+FROM node:26.15.1-bookworm AS build
 WORKDIR /src
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs ./
 COPY packages ./packages
 COPY console ./console
-RUN corepack enable \
+# Node 25+ images no longer bundle corepack; it pins pnpm from package.json.
+RUN npm install -g corepack@0.37.0 \
+    && corepack enable \
     && corepack pnpm install --frozen-lockfile
 ARG KARST_VERSION=development
 ARG KARST_REVISION=unknown
