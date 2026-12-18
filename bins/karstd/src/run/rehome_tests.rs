@@ -395,17 +395,23 @@ fn a_busy_home_on_a_retiring_relay_moves_without_a_gap() {
 
         let (mut joined, mut left) = (None, None);
         while joined.is_none() || left.is_none() {
+            // One timestamp per sample. Stamping each read separately made a
+            // move that finished between two samples look like a gap: relay
+            // 1's stamp was taken first, so it came out a few hundred
+            // nanoseconds earlier than relay 2's, from the same sample.
+            let now = start.elapsed();
             assert!(
-                start.elapsed() < MOVE_BOUND,
+                now < MOVE_BOUND,
                 "no move within {MOVE_BOUND:?}: on relay 2 at {joined:?}, off relay 1 at {left:?}"
             );
-            // Relay 1 first: a sample that sees it empty before relay 2 has
-            // the node is exactly the gap this test exists to catch.
+            // Relay 1 first: a sample that sees it empty and only then finds
+            // relay 2 without the node is exactly the gap this test exists to
+            // catch, since relay 2 was read after relay 1 had already let go.
             if left.is_none() && rig.one.ctx.local_clients() == 0 {
-                left = Some(start.elapsed());
+                left = Some(now);
             }
             if joined.is_none() && rig.two.ctx.local_clients() == 1 {
-                joined = Some(start.elapsed());
+                joined = Some(now);
             }
             std::thread::sleep(Duration::from_millis(1));
         }
