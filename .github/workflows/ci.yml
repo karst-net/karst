@@ -103,7 +103,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace --all-features
+      # Without --no-fail-fast, the first failing test binary stops the run
+      # and every crate after it goes untested, as happened while #737 was
+      # failing. The step still fails if any test does.
+      - run: cargo test --workspace --all-features --no-fail-fast
 
   # karst-proto's `no_std` claim (issue #129), kept honest by actually
   # building it that way instead of trusting that nothing std-only creeps
