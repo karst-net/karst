@@ -52,8 +52,7 @@ jobs:
     environment: macos-network-extension-lab
     steps:
       - uses: actions/checkout@v7
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: '${{ secrets.GITHUB_TOKEN }}' }
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Import signing certificate

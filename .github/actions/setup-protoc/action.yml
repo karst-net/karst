@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright the Karst contributors.
+
+# Installs one pinned protoc from the official protocolbuffers/protobuf
+# release, checks its SHA-256, and puts it on PATH.
+#
+# This replaces arduino/setup-protoc. Its latest release (v3) still declares
+# the deprecated Node 20 runtime, so every job using it warned. Its "latest"
+# lookup also left CI on protoc 23.4, while the release Linux packages job
+# unpacked 29.3 by hand. Now every job gets the same version.
+#
+# To bump: change VERSION, then replace each checksum with the `digest` of
+# the matching asset:
+#   gh api repos/protocolbuffers/protobuf/releases/tags/v<VERSION> \
+#     --jq '.assets[] | select(.name | test("^protoc-.*\\.zip$")) | "\(.name) \(.digest)"'
+name: Set up protoc
+description: Install a pinned, checksum-verified protoc and add it to PATH.
+runs:
+  using: composite
+  steps:
+    - name: Install protoc
+      shell: bash
+      env:
+        RUNNER_OS_NAME: ${{ runner.os }}
+        RUNNER_ARCH_NAME: ${{ runner.arch }}
+      run: |
+        set -euo pipefail
+        VERSION=37.1
+        case "$RUNNER_OS_NAME/$RUNNER_ARCH_NAME" in
+          Linux/X64)     platform=linux-x86_64;  sha=46f17ec11a31c78aee697c1e588924b8a3c85d72ffbd10690f6b617a331e4bd8 ;;
+          Linux/ARM64)   platform=linux-aarch_64; sha=9a7af4dd2e1fbfd72d84cf8c98733198d0aae28966871e57dca5e90236cc7462 ;;
+          macOS/ARM64)   platform=osx-aarch_64;  sha=54960dc0dd71d714d653ec2050bd3f3b0e8393f4c3f174dffc89445e5cee601f ;;
+          macOS/X64)     platform=osx-x86_64;    sha=47eb86a5ea0eed207916b81534774ab046036a66c2678cc3c2310c41cda9c2ed ;;
+          Windows/X64)   platform=win64;         sha=45c8ba4bd45cee831504da9a1bd410e5c50e3a48bf658553de5586071e7640c0 ;;
+          *) echo "::error::no pinned protoc for $RUNNER_OS_NAME/$RUNNER_ARCH_NAME"; exit 1 ;;
+        esac
+
+        dir="$RUNNER_TEMP/protoc-$VERSION"
+        zip="$RUNNER_TEMP/protoc-$VERSION-$platform.zip"
+        curl -fsSL --retry 3 -o "$zip" \
+          "https://github.com/protocolbuffers/protobuf/releases/download/v$VERSION/protoc-$VERSION-$platform.zip"
+
+        if command -v sha256sum >/dev/null; then
+          actual=$(sha256sum "$zip" | cut -d' ' -f1)
+        else
+          actual=$(shasum -a 256 "$zip" | cut -d' ' -f1)
+        fi
+        if [ "$actual" != "$sha" ]; then
+          echo "::error::protoc-$VERSION-$platform.zip: SHA-256 $actual, expected $sha"
+          exit 1
+        fi
+
+        rm -rf "$dir"
+        if [ "$RUNNER_OS_NAME" = Windows ]; then
+          7z x -y -bd -o"$dir" "$zip" >/dev/null
+        else
+          unzip -q -o "$zip" -d "$dir"
+        fi
+        echo "$dir/bin" >> "$GITHUB_PATH"
+        "$dir/bin/protoc" --version

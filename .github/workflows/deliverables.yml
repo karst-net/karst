@@ -82,19 +82,7 @@ jobs:
       # and the upgrade fixture below both have to agree with.
       - name: Compute release version
         run: ./scripts/release-version.sh >> "$GITHUB_ENV"
-      # `arduino/setup-protoc` unpacks a musl binary that will not run here, so
-      # protoc comes from its own release archive.
-      - name: protoc
-        run: |
-          case "$(uname -m)" in
-            aarch64) platform=aarch_64 ;;
-            x86_64)  platform=x86_64 ;;
-            *) echo "::error::unsupported architecture $(uname -m)"; exit 1 ;;
-          esac
-          curl -sSLo /tmp/protoc.zip \
-            "https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-linux-${platform}.zip"
-          unzip -q -o /tmp/protoc.zip -d /usr/local
-          protoc --version
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-go@v7
         with:
@@ -721,8 +709,7 @@ jobs:
       # release's macOS build and its .deb/.rpm always agree on VERSION.
       - name: Compute release version
         run: ./scripts/release-version.sh >> "$GITHUB_ENV"
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: ./.github/actions/setup-protoc
       # No `targets:` input on purpose. It would add them to `stable`, which is
       # not the toolchain that builds: `rust-toolchain.toml` pins 1.100.1 and
       # cargo reads the file. `scripts/build-macos-pkg.sh` runs its own
@@ -931,8 +918,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Compute release version
         run: ./scripts/release-version.sh >> "$GITHUB_ENV"
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -1014,8 +1000,7 @@ jobs:
           base="${version%%[-+]*}"
           IFS='.' read -r major minor patch <<<"$base"
           echo "FIXTURE_VERSION=$major.$minor.$((patch + 1))" >> "$GITHUB_ENV"
-      - uses: arduino/setup-protoc@v3
-        with: { repo-token: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
