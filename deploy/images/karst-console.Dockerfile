@@ -18,7 +18,7 @@
 
 FROM node:24.12.0-bookworm AS build
 WORKDIR /src
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs ./
 COPY packages ./packages
 COPY console ./console
 RUN corepack enable \
