@@ -7,5 +7,5 @@
   "exports": { ".": "./src/index.tsx" },
   "scripts": { "lint": "eslint src --max-warnings 0" },
   "peerDependencies": { "react": "^19.0.0" },
-  "devDependencies": { "@types/react": "^19.0.0", "typescript": "6.0.3" }
+  "devDependencies": { "@types/react": "^19.0.0", "typescript": "7.1.2" }
 }
