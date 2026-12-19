@@ -389,8 +389,8 @@ type Response struct {
 	// that type-list itself (ADR-0067).
 	SupportsAllocation bool `json:"supports_allocation"`
 	// AvenCapable reports whether control can launch an aven here: an AWS
-	// connection needs an EC2 placement (Fargate cannot run an aven), a
-	// Nomad connection an aven job ID, a Kubernetes connection a namespace,
+	// connection needs a placement (any compute type: an aven is an EC2
+	// instance of its own, #768), a Nomad connection an aven job ID, a Kubernetes connection a namespace,
 	// an Azure or GCP connection complete launch defaults.
 	AvenCapable bool `json:"aven_capable"`
 	// Placements are the locations an AWS connection launches in (ADR-0072).

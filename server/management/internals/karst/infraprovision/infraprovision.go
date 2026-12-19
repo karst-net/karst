@@ -107,9 +107,21 @@ type CreateRequest struct {
 // need to branch on.
 type DriverError struct {
 	Msg string
+	// Err, when set, is a sentinel such as ErrRefused that callers may test
+	// for with errors.Is; Msg already says everything there is to say.
+	Err error
 }
 
 func (e *DriverError) Error() string { return e.Msg }
+
+func (e *DriverError) Unwrap() error { return e.Err }
+
+// ErrRefused marks a failure that will not go away by trying again: the
+// provider refused the request itself (a permission the account does not
+// grant, a quota, a resource it cannot use), not a throttle, an outage or a
+// resource that is not ready yet. A caller that would otherwise retry until
+// a timeout fails at once, with the provider's reason (#768).
+var ErrRefused = errors.New("the provider refused the request")
 
 // ErrStillDeleting is what Destroy wraps when it started an instance's
 // deletion but its own bounded wait ran out before the deletion finished

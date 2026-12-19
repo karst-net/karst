@@ -25,53 +25,60 @@ locations**.
 
 ### AWS
 
-An aven needs `NET_ADMIN`, `/dev/net/tun` and IP forwarding, and Fargate grants
-none of them. So the connection's launch-defaults stack must be deployed with
-`ComputeType=ec2`, and its launch defaults must set `compute_type=ec2` and
-`ec2_capacity_provider`:
+Each aven runs on an EC2 instance of its own, launched from
+`deploy/aws/scaler/aven-instance.yaml` (#768). The instance goes in the
+placement's subnet, behind its security group, which opens WireGuard's UDP
+51820. It runs Amazon Linux 2023, resolved from AWS's public SSM parameter
+at launch, so there's no AMI to maintain. User data installs Docker and runs
+`karstd` with host networking, `NET_ADMIN` and `/dev/net/tun`, with its state
+in `/var/lib/karst-aven` on the root volume.
 
-```sh
-aws cloudformation deploy \
-  --stack-name karst-estavelle-launch-defaults \
-  --template-file deploy/aws/scaler/estavelle-launch-defaults.yaml \
-  --capabilities CAPABILITY_NAMED_IAM \
-  --parameter-overrides AvailabilityZone=us-west-2a ComputeType=ec2
-```
+Any placement can take an aven, whatever its `ComputeType`: the instance uses
+neither the placement's ECS cluster nor its EC2 capacity. Control picks the
+cheapest of `t3.micro`, `t3.small` and `t3.medium` that the subnet's zone
+offers. A Local Zone usually offers nothing below `t3.medium`. Instances are
+x86 only for now.
 
-Redeploy a stack that predates avens, even one already set to `ec2`. The
-redeploy adds the `karst-aven-*` stack permission to the allocator policy and
-opens UDP 51820 in the security group. Each aven runs as one ECS service from
-`deploy/aws/scaler/aven-instance.yaml`, on the cluster's EC2 capacity.
+The instance runs with the placement stack's `karst-aven-instance-<stack>`
+instance profile. Control finds it from the placement's execution role,
+`karst-estavelle-execution-<stack>`, so no new setting is needed. The profile
+may read the `karst-aven-*` invitation secrets and the placement's
+pull-credentials secret, and write `karstd`'s logs to the placement's log
+group, in the stream `aven/<allocation id>`.
 
-**Egress address.** An aven's task runs in `awsvpc` mode, on a network
-interface of its own, and egresses from an Elastic IP that belongs to the
-allocation, not to the task (#688). Control allocates it when the first
-task starts and moves it to the new task when the aven's version is
-changed, so the exit's egress IP stays the same across an upgrade and
-anything allowlisting it keeps working. It's released when the allocation
-is deprovisioned. Things to plan for:
+Exit traffic is masqueraded out of the instance's interface, so a client's
+packet to the instance metadata service would reach it as the instance's
+own request. The instance drops forwarded packets to `169.254.169.254` and
+`fd00:ec2::254` before `karstd` starts.
 
-- **Elastic IP quota.** Each aven holds one Elastic IP, and a version change
-  holds a second, interim one until cutover. The default quota is 5 per
-  region.
-- **Network interfaces per host.** Each aven task uses one of its EC2 host's
-  interfaces, and the host keeps one for itself. The template's `t3.medium`
-  hosts have three, so two avens per host, and a version change briefly
-  runs two avens.
-- **IAM.** The allocator needs the Elastic IP and ECS task permissions
-  added for this. Redeploy `karst-allocator.yaml` or the launch-defaults
-  stack before provisioning an aven, or changing an aven's version, on a
-  connection set up before them. Until then, those fail with an EC2
-  `UnauthorizedOperation`.
-- **Avens provisioned before this change** run in bridge mode and egress from
-  their EC2 host's public IP, which they can't keep. Their first version
-  change moves them to `awsvpc` and an Elastic IP, which changes the exit's
-  egress IP that one time; the console warns before it. Later changes keep
-  it.
+**Upgrading from an earlier release.** Redeploy each placement stack from
+`estavelle-launch-defaults.yaml`, which adds the aven instance profile, and the
+allocator (`karst-allocator.yaml`, or the placement stack's own), which adds
+the instance permissions. Until then, an aven allocation fails at once with
+its stack's reason, such as an invalid instance profile or `AccessDenied`
+on `RunInstances`.
 
-The server refuses an aven request against an AWS connection whose launch
-defaults use Fargate, and the console marks such connections "Fargate: no
-avens".
+**Egress address.** An aven egresses from an Elastic IP that belongs to the
+allocation, not to the instance (#688). Control associates it with the
+first instance's interface as soon as the instance runs, and moves it to
+the new instance when the aven's version is changed. The exit's egress IP
+stays the same across an upgrade, so anything allowlisting it keeps working.
+It's released when the allocation is deprovisioned. In a Local Zone the
+address comes from the zone's network border group (`us-west-2-den-1`), not
+the region's. Until its Elastic IP arrives, an instance uses the public IP
+it was launched with. A replacement keeps that one until cutover, so it
+needs no second Elastic IP. Things to plan for:
+
+- **Elastic IP quota.** Each aven holds one Elastic IP. The default quota is 5
+  per region, and a Local Zone's border group has its own.
+- **Refusals fail fast.** If EC2 refuses the association or the allocation
+  itself (a missing permission, the quota), the allocation fails at once
+  with EC2's reason, rather than after the 20-minute enroll timeout.
+- **Avens provisioned before this change** run as ECS services. Their
+  interfaces can't take an Elastic IP (#763), so control leaves them as they
+  are. Changing an aven's version moves it to an instance of its own with an
+  Elastic IP, which changes the exit's egress IP that one time. A re-key
+  still restarts such an aven with a forced ECS deployment.
 
 #### AWS GovCloud (US)
 
@@ -90,8 +97,7 @@ zone, or the zone group (`us-west-2-den-1`) for a Local Zone. It looks the
 subnet up with the connection's credentials when you add the placement.
 
 An aven or estavelle request for a location without a placement is refused.
-So is an aven aimed at a Fargate placement. The console offers only the
-locations that can take the request.
+The console offers only the locations that can take the request.
 
 To run one connection in Oregon, the Denver Local Zone and Virginia:
 
@@ -106,7 +112,8 @@ To run one connection in Oregon, the Denver Local Zone and Virginia:
 
 2. Deploy one launch-defaults stack per location with
    `AllocatorUserMode=none`, in that location's region. A Local Zone needs
-   `ComputeType=ec2`, and so does anywhere that should run avens:
+   `ComputeType=ec2` for its estavelles, because Fargate doesn't run there.
+   Avens run on any placement:
 
    ```sh
    aws cloudformation deploy --region us-west-2 \
@@ -148,8 +155,16 @@ to ECS tasks.
 
 Both allocators may allocate an Elastic IP only with the `karst:pool` tag,
 and associate, move or release only one that carries it. The other side of
-an association, the task's network interface, is created and tagged by ECS,
-so that statement can't be scoped by tag.
+an association, the instance's network interface, is created untagged by
+`RunInstances`, so that statement can't be scoped by tag.
+
+For avens, both allocators may launch an EC2 instance only with the
+`karst:pool` tag, which `RunInstances` applies itself, and terminate, reboot
+or modify only an instance that carries it. They may pass only the
+placement stacks' aven instance roles (`karst-aven-instance-*`), and only to
+EC2. They may read why a stack failed (`DescribeStackEvents`) and resolve
+AWS's public Amazon Linux parameter. These permissions are a second managed
+policy, `AllocatorAvenInstancePolicy`.
 
 ### Nomad
 
@@ -354,8 +369,8 @@ firewall rule must admit UDP 51820 to instances tagged `karst-aven`.
   them.
 - **A degraded aven is re-keyed** after 10 more minutes (ADR-0073). Control
   deletes its old peer, mints a fresh single-use key, and restarts the
-  instance with it: on AWS by updating the invitation secret and forcing a
-  new ECS deployment, on Kubernetes by updating the StatefulSet and replacing
+  instance with it: on AWS by updating the invitation secret and rebooting
+  the instance, which reads the secret on every start, on Kubernetes by updating the StatefulSet and replacing
   its pod, on Nomad by
   dispatching a replacement job, on Azure by using Run Command to install
   the new invitation and restart the container, on GCP by writing the new

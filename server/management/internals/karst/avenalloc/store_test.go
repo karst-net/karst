@@ -189,13 +189,14 @@ func TestCreateExpandsABareReleaseTagToTheKarstdImage(t *testing.T) {
 // ADR-0072: a request its connection has no placement for is refused at
 // Create, before anything is persisted.
 func TestCreateRefusesAnAvenItsConnectionCannotPlace(t *testing.T) {
-	t.Run("a Fargate placement", func(t *testing.T) {
+	t.Run("a Fargate placement takes an aven", func(t *testing.T) {
+		// #768: an aven is an EC2 instance of its own, whatever compute
+		// type the placement's estavelles use.
 		e := fixture(t)
 		require.NoError(t, e.db.Model(&infraconnections.Placement{}).Where("id = ?", "pl-1").
 			Updates(map[string]any{"compute_type": "fargate", "ec2_capacity_provider": ""}).Error)
 		_, err := e.store.Create(scoped(), e.draft())
-		require.ErrorIs(t, err, ErrInvalid)
-		require.ErrorContains(t, err, "needs EC2 capacity")
+		require.NoError(t, err)
 	})
 	t.Run("no placement at the location", func(t *testing.T) {
 		e := fixture(t)

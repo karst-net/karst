@@ -12,7 +12,7 @@ const placement = (location: string, aven: boolean): InfrastructureConnectionPla
 const aws = (...placements: InfrastructureConnectionPlacement[]): InfrastructureConnection =>
   ({ id: "c1", type: "aws", mode: "read_write", created_at: "2026-12-06T00:00:00Z", supports_allocation: true, placements });
 
-test("an AWS connection offers only its placements' locations, and avens only on EC2", () => {
+test("an AWS connection offers only its placements' locations, and avens only where the server says it can place one", () => {
   const connection = aws(placement("us-west-2-den-1", true), placement("us-east-1", false));
   expect(placementAllows(connection, "us-west-2-den-1", true)).toBe(true);
   expect(placementAllows(connection, "us-west-2", false)).toBe(false);
@@ -25,7 +25,13 @@ test("an AWS connection offers only its placements' locations, and avens only on
 test("an unresolved placement serves any location; no placement serves none", () => {
   expect(placementAllows(aws(placement("", true)), "eu-west-1", true)).toBe(true);
   expect(placementAllows(aws(), "us-west-2", false)).toBe(false);
-  expect(placementSummary(aws(), true)).toBe(", no EC2 placement: no avens");
+  expect(placementSummary(aws(), true)).toBe(", no placement for avens");
+});
+
+test("a Fargate placement takes an aven when the server says so (#768)", () => {
+  const fargate: InfrastructureConnectionPlacement = { ...placement("us-east-1", true), compute_type: "fargate" };
+  expect(placementAllows(aws(fargate), "us-east-1", true)).toBe(true);
+  expect(placementSummary(aws(fargate), true)).toBe(", us-east-1");
 });
 
 test("other connection types are not filtered", () => {

@@ -1290,7 +1290,7 @@ export type InfrastructureConnection = {
      */
     supports_allocation: boolean;
     /**
-     * Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set. GCP: false until the zone and machine type are set.
+     * Whether control can launch an aven on this connection. AWS (ADR-0072): false until the connection has a placement; any placement takes an aven, Fargate or EC2, as each aven is an EC2 instance of its own (#768). Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set. GCP: false until the zone and machine type are set.
      */
     aven_capable?: boolean;
     /**
@@ -1319,7 +1319,7 @@ export type InfrastructureConnectionPlacement = {
     compute_type: 'fargate' | 'ec2';
     ec2_capacity_provider?: string;
     /**
-     * True for ec2 with a capacity provider. Fargate cannot run an aven.
+     * Always true since #768: an aven is an EC2 instance of its own in the placement's subnet, whatever its compute type.
      */
     aven_capable: boolean;
     created_at: string;
@@ -1891,7 +1891,7 @@ export type InfrastructureConnectionWritable = {
      */
     supports_allocation: boolean;
     /**
-     * Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set. GCP: false until the zone and machine type are set.
+     * Whether control can launch an aven on this connection. AWS (ADR-0072): false until the connection has a placement; any placement takes an aven, Fargate or EC2, as each aven is an EC2 instance of its own (#768). Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set. GCP: false until the zone and machine type are set.
      */
     aven_capable?: boolean;
     /**
