@@ -16,6 +16,24 @@ use crate::routing::Prefix;
 
 pub const TABLE: &str = "karst_routes";
 
+/// Issue #761: a counter-only witness chain on the same `forward` hook as
+/// `karst_routes`'s own `forward` chain, registered late enough to run after
+/// any operator table at `priority filter` (Docker, ufw) or `filter + 10`
+/// (firewalld). nftables evaluates every base chain on a hook in priority
+/// order and a `drop` in any of them is final, while an `accept` only ends
+/// the chain it is in. So a packet our `forward` chain accepted that never
+/// reaches this chain was dropped by somebody else's table in between --
+/// the black hole #345 and #761 hit, which no readiness probe can see.
+const DELIVERED_CHAIN: &str = "delivered";
+const DELIVERED_PRIORITY: i32 = 200;
+
+/// Packets one leg of a route must have accepted, with none delivered,
+/// before [`Manager`] reports it as dropped downstream. Small enough that
+/// a single failed TCP connect (SYN plus retransmits) or a few pings trip
+/// it; large enough that a packet in flight between the two chains when
+/// the counters are listed never does.
+const DROP_EVIDENCE_PACKETS: u64 = 8;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
     pub route_id: String,
@@ -201,6 +219,39 @@ impl Ruleset {
                     grant.destination,
                     nft_string(&grant.route_id),
                 );
+            }
+        }
+        // Issue #761: the same grant rules again, counter-only, in a chain
+        // that runs after every ordinary operator forward chain. Same order
+        // and same comments as above, so per-route attribution matches the
+        // `forward` chain's exactly; no catch-all drop, since this chain
+        // must never change a verdict, only witness one.
+        if !self.grants.is_empty() {
+            let _ = writeln!(
+                out,
+                "add chain inet {TABLE} {DELIVERED_CHAIN} {{ type filter hook forward priority {DELIVERED_PRIORITY}; policy accept; }}"
+            );
+            for grant in &self.grants {
+                let family = family(grant.destination.base());
+                for source in &grant.sources {
+                    let _ = writeln!(
+                        out,
+                        "add rule inet {TABLE} {DELIVERED_CHAIN} iifname {interface} {family} saddr {source} {family} daddr {} counter accept comment {}",
+                        grant.destination,
+                        nft_string(&grant.route_id),
+                    );
+                }
+            }
+            for grant in &self.grants {
+                let family = family(grant.destination.base());
+                for source in &grant.sources {
+                    let _ = writeln!(
+                        out,
+                        "add rule inet {TABLE} {DELIVERED_CHAIN} oifname {interface} ct state established,related {family} saddr {} {family} daddr {source} counter accept comment {}",
+                        grant.destination,
+                        nft_string(&grant.route_id),
+                    );
+                }
             }
         }
         // Anything else arriving from the TUN that didn't match a grant
@@ -544,6 +595,7 @@ pub struct Manager {
     state: State<Host>,
     input_guard_required: bool,
     ready: bool,
+    delivery: Delivery,
 }
 
 impl Default for Manager {
@@ -559,6 +611,7 @@ impl Default for Manager {
             },
             input_guard_required: false,
             ready: false,
+            delivery: Delivery::default(),
         }
     }
 }
@@ -570,6 +623,10 @@ impl Manager {
     /// If nftables or a required forwarding sysctl cannot be applied.
     pub fn reconcile(&mut self, config: &Config) -> std::io::Result<Ruleset> {
         let mut rules = Ruleset::from_config(config);
+        if rules.grants.is_empty() {
+            // No route left to drop traffic for, so no evidence to keep.
+            self.delivery = Delivery::default();
+        }
         // Keep INPUT protection until shutdown once used. Packets already
         // queued to the TUN must not lose their guard during withdrawal.
         self.input_guard_required |= rules.input_guard;
@@ -603,10 +660,17 @@ impl Manager {
     }
 
     /// A problem that leaves forwarding running but incomplete: IPv6
-    /// forwarding that could not be enabled. `None` when there is none.
+    /// forwarding that could not be enabled, or (issue #761) traffic this
+    /// node's grants accept that another forward chain then drops. `None`
+    /// when there is none.
     #[must_use]
-    pub fn warning(&self) -> Option<&str> {
-        self.state.warning.as_deref()
+    pub fn warning(&self) -> Option<String> {
+        match (self.state.warning.as_deref(), self.delivery.warning()) {
+            (None, None) => None,
+            (Some(one), None) => Some(one.to_owned()),
+            (None, Some(other)) => Some(other),
+            (Some(one), Some(other)) => Some(format!("{one}; {other}")),
+        }
     }
 
     #[must_use]
@@ -629,13 +693,33 @@ impl Manager {
     /// If `nft` is unavailable or its JSON output cannot be parsed. Treat
     /// this the same as a failed anchor-RTT probe: advisory telemetry, log
     /// and skip rather than fail whatever triggered the read.
+    ///
+    /// The same read also compares each route's `forward` counters with its
+    /// `delivered` witness chain's (issue #761); [`Manager::warning`] reports
+    /// any leg whose accepted packets never arrived there.
     pub fn route_bytes(&mut self) -> std::io::Result<Vec<RouteBytes>> {
         let output = self
             .state
             .backend
             .nft_output(&["-j", "list", "table", "inet", TABLE])?;
-        parse_route_bytes(&output)
-            .map_err(|error| std::io::Error::other(format!("parse nft -j output: {error}")))
+        let parse_error = |error: serde_json::Error| {
+            std::io::Error::other(format!("parse nft -j output: {error}"))
+        };
+        let accepted = parse_chain_bytes(&output, "forward").map_err(parse_error)?;
+        let delivered = parse_chain_bytes(&output, DELIVERED_CHAIN).map_err(parse_error)?;
+        if self.delivery.observe(&accepted, &delivered) {
+            // Name the likely culprit once, when the black hole first shows,
+            // rather than listing every chain on the host each tick.
+            self.delivery.culprits = match self.state.backend.nft_output(&["-j", "list", "chains"])
+            {
+                Ok(chains) => forward_drop_chains(&chains).unwrap_or_default(),
+                Err(_) => Vec::new(),
+            };
+            if let Some(warning) = self.delivery.warning() {
+                tracing::warn!("karstd: {warning}");
+            }
+        }
+        Ok(accepted)
     }
 }
 
@@ -728,7 +812,15 @@ fn is_egress_rule(rule: &serde_json::Value) -> bool {
 /// object key (`"match"`, `"counter"`, `"accept"`, ...), which a `Value`
 /// walk tolerates far better than a struct would if a future nft version
 /// adds a field this code does not know about.
+#[cfg(test)]
 fn parse_route_bytes(output: &str) -> Result<Vec<RouteBytes>, serde_json::Error> {
+    parse_chain_bytes(output, "forward")
+}
+
+/// [`parse_route_bytes`] for any chain of Karst's table: `forward` for what
+/// the grants accepted, [`DELIVERED_CHAIN`] for what survived every other
+/// table's forward chains (issue #761).
+fn parse_chain_bytes(output: &str, chain: &str) -> Result<Vec<RouteBytes>, serde_json::Error> {
     use std::collections::HashMap;
 
     let root: serde_json::Value = serde_json::from_str(output)?;
@@ -742,7 +834,7 @@ fn parse_route_bytes(output: &str) -> Result<Vec<RouteBytes>, serde_json::Error>
         let Some(rule) = item.get("rule") else {
             continue;
         };
-        if rule.get("chain").and_then(serde_json::Value::as_str) != Some("forward") {
+        if rule.get("chain").and_then(serde_json::Value::as_str) != Some(chain) {
             continue;
         }
         let Some(route_id) = rule.get("comment").and_then(serde_json::Value::as_str) else {
@@ -784,6 +876,152 @@ fn parse_route_bytes(output: &str) -> Result<Vec<RouteBytes>, serde_json::Error>
     let mut totals: Vec<RouteBytes> = totals.into_values().collect();
     totals.sort_by(|a, b| a.route_id.cmp(&b.route_id));
     Ok(totals)
+}
+
+/// Which half of a route's traffic a counter covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Leg {
+    /// Recipient -> destination, matched on `iifname`.
+    Outbound,
+    /// Destination -> recipient, matched on `oifname`.
+    Return,
+}
+
+impl Leg {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Outbound => "outbound",
+            Self::Return => "return",
+        }
+    }
+}
+
+/// Issue #761: per route and leg, whether traffic the `forward` chain
+/// accepted is reaching the [`DELIVERED_CHAIN`] witness.
+///
+/// Sticky by design. `karst_routes` is flushed on every reconcile, which
+/// resets both chains' counters, so a quiet period after that says nothing
+/// either way: a leg stays reported until a packet is actually delivered
+/// on it (or its route goes away), never merely because the evidence was
+/// reset.
+#[derive(Debug, Default)]
+struct Delivery {
+    /// `(route_id, leg)` -> packets accepted with none delivered, as last
+    /// observed.
+    blocked: std::collections::BTreeMap<(String, Leg), u64>,
+    /// [`forward_drop_chains`]'s answer when the first leg was blocked.
+    culprits: Vec<String>,
+}
+
+impl Delivery {
+    /// Fold in one reading of both chains. True if a leg that was not
+    /// already reported is now: the caller then looks up culprits.
+    fn observe(&mut self, accepted: &[RouteBytes], delivered: &[RouteBytes]) -> bool {
+        self.blocked
+            .retain(|(route_id, _), _| accepted.iter().any(|route| &route.route_id == route_id));
+        let mut newly = false;
+        for route in accepted {
+            let seen = delivered
+                .iter()
+                .find(|witness| witness.route_id == route.route_id);
+            for (leg, accepted, delivered) in [
+                (
+                    Leg::Outbound,
+                    route.egress_packets,
+                    seen.map_or(0, |witness| witness.egress_packets),
+                ),
+                (
+                    Leg::Return,
+                    route.ingress_packets,
+                    seen.map_or(0, |witness| witness.ingress_packets),
+                ),
+            ] {
+                let key = (route.route_id.clone(), leg);
+                if delivered > 0 {
+                    // Some traffic gets through. Anything else an operator's
+                    // policy drops on purpose is not ours to report.
+                    self.blocked.remove(&key);
+                } else if accepted >= DROP_EVIDENCE_PACKETS {
+                    newly |= self.blocked.insert(key, accepted).is_none();
+                }
+            }
+        }
+        if self.blocked.is_empty() {
+            self.culprits.clear();
+        }
+        newly
+    }
+
+    fn warning(&self) -> Option<String> {
+        if self.blocked.is_empty() {
+            return None;
+        }
+        let legs: Vec<String> = self
+            .blocked
+            .iter()
+            .map(|((route_id, leg), packets)| {
+                format!(
+                    "route {route_id} {} ({packets} accepted, 0 delivered)",
+                    leg.label()
+                )
+            })
+            .collect();
+        let culprits = if self.culprits.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Forward chains with policy drop: {}.",
+                self.culprits.join(", ")
+            )
+        };
+        Some(format!(
+            "another forward chain drops traffic {TABLE} accepted: {}.{culprits} \
+             Allow the Karst interface there persistently (e.g. `ufw route allow in on karst0`, \
+             or a DOCKER-USER accept re-added whenever Docker starts); \
+             see docs/subnet-routers-and-exit-nodes.md section 1",
+            legs.join(", ")
+        ))
+    }
+}
+
+/// Issue #761: from `nft -j list chains`, every other table's `forward`
+/// base chain with `policy drop` that runs between Karst's own `forward`
+/// chain and its [`DELIVERED_CHAIN`] -- the only chains that can drop a
+/// packet Karst accepted before the witness sees it. Each as `family table
+/// chain (priority N)`.
+fn forward_drop_chains(output: &str) -> Result<Vec<String>, serde_json::Error> {
+    let root: serde_json::Value = serde_json::from_str(output)?;
+    let mut chains = Vec::new();
+    let items = root
+        .get("nftables")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten();
+    for item in items {
+        let Some(chain) = item.get("chain") else {
+            continue;
+        };
+        let text = |key: &str| chain.get(key).and_then(serde_json::Value::as_str);
+        if text("hook") != Some("forward") || text("policy") != Some("drop") {
+            continue;
+        }
+        let (Some(family), Some(table), Some(name)) = (text("family"), text("table"), text("name"))
+        else {
+            continue;
+        };
+        if family == "inet" && table == TABLE {
+            continue;
+        }
+        let priority = chain
+            .get("prio")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
+        if !(-10..i64::from(DELIVERED_PRIORITY)).contains(&priority) {
+            continue;
+        }
+        chains.push(format!("{family} {table} {name} (priority {priority})"));
+    }
+    Ok(chains)
 }
 
 impl Drop for Manager {
@@ -1552,6 +1790,207 @@ print('IPv4/IPv6 local aliases denied; explicit machine ports preserved')
             vec![
                 (IPV4_FORWARD.to_owned(), "1\n".to_owned()),
                 (IPV4_FORWARD.to_owned(), "0\n".to_owned()),
+            ]
+        );
+    }
+
+    fn bytes(route_id: &str, egress_packets: u64, ingress_packets: u64) -> RouteBytes {
+        RouteBytes {
+            route_id: route_id.to_owned(),
+            egress_bytes: egress_packets * 100,
+            egress_packets,
+            ingress_bytes: ingress_packets * 100,
+            ingress_packets,
+        }
+    }
+
+    #[test]
+    fn the_delivered_witness_mirrors_every_grant_after_operator_chains() {
+        let mut config = config();
+        config.route_offers = vec![
+            offer("exit", "0.0.0.0/0", pb::KarstRouteRole::Aven, true),
+            offer("lan", "192.168.50.0/24", pb::KarstRouteRole::Aven, false),
+        ];
+        let batch = Ruleset::from_config(&config).nft_batch("karst0");
+        assert!(batch.contains(
+            "add chain inet karst_routes delivered { type filter hook forward priority 200; policy accept; }"
+        ));
+        for id in ["exit", "lan"] {
+            let forward = batch
+                .lines()
+                .filter(|line| {
+                    line.starts_with("add rule inet karst_routes forward ")
+                        && line.ends_with(&format!("comment \"{id}\""))
+                })
+                .map(|line| line.replacen(" forward ", " delivered ", 1))
+                .collect::<Vec<_>>();
+            let delivered = batch
+                .lines()
+                .filter(|line| {
+                    line.starts_with("add rule inet karst_routes delivered ")
+                        && line.ends_with(&format!("comment \"{id}\""))
+                })
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                forward.len(),
+                2,
+                "one outbound and one return rule for {id}"
+            );
+            assert_eq!(
+                forward, delivered,
+                "the witness must match exactly what the grant accepts, in the same order"
+            );
+        }
+        assert!(
+            !batch.contains("karst_routes delivered iifname \"karst0\" counter drop"),
+            "the witness must never change a verdict"
+        );
+        // The forward chain's catch-all drop still ends the batch.
+        assert!(
+            batch.ends_with("add rule inet karst_routes forward iifname \"karst0\" counter drop\n")
+        );
+    }
+
+    #[test]
+    fn an_input_guard_without_grants_installs_no_witness() {
+        let mut ruleset = Ruleset::from_config(&config());
+        ruleset.grants.clear();
+        ruleset.input_guard = true;
+        assert!(!ruleset.nft_batch("karst0").contains("delivered"));
+    }
+
+    #[test]
+    fn chain_bytes_reads_the_witness_separately_from_the_grants() {
+        let output = r#"{"nftables": [
+            {"rule": {"family": "inet", "table": "karst_routes", "chain": "forward",
+                "handle": 2, "comment": "exit", "expr": [
+                {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "karst0"}},
+                {"counter": {"packets": 23, "bytes": 1440}}, {"accept": null}]}},
+            {"rule": {"family": "inet", "table": "karst_routes", "chain": "delivered",
+                "handle": 9, "comment": "exit", "expr": [
+                {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "karst0"}},
+                {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]}},
+            {"rule": {"family": "inet", "table": "karst_routes", "chain": "delivered",
+                "handle": 10, "comment": "exit", "expr": [
+                {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "karst0"}},
+                {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]}}
+        ]}"#;
+        assert_eq!(
+            parse_route_bytes(output).expect("parse"),
+            vec![RouteBytes {
+                route_id: "exit".to_owned(),
+                egress_bytes: 1440,
+                egress_packets: 23,
+                ..RouteBytes::default()
+            }],
+            "the witness must not inflate the reported throughput"
+        );
+        assert_eq!(
+            parse_chain_bytes(output, DELIVERED_CHAIN).expect("parse"),
+            vec![RouteBytes {
+                route_id: "exit".to_owned(),
+                ..RouteBytes::default()
+            }]
+        );
+    }
+
+    #[test]
+    fn accepted_traffic_that_never_reaches_the_witness_is_reported() {
+        // Issue #761, as seen live: a 0.0.0.0/0 exit whose outbound packets
+        // a ufw/Docker `ip filter FORWARD` (policy drop) discarded.
+        let mut delivery = Delivery::default();
+        assert!(delivery.observe(&[bytes("exit", 23, 0)], &[bytes("exit", 0, 0)]));
+        let warning = delivery.warning().expect("a black hole is reported");
+        assert!(
+            warning.contains("route exit outbound (23 accepted, 0 delivered)"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("ufw route allow in on karst0"),
+            "{warning}"
+        );
+
+        // Still blocked: reported, but not "newly" (no second chain lookup).
+        assert!(!delivery.observe(&[bytes("exit", 40, 0)], &[bytes("exit", 0, 0)]));
+        assert!(delivery.warning().expect("still").contains("40 accepted"));
+    }
+
+    #[test]
+    fn a_return_leg_black_hole_is_reported_on_its_own() {
+        // Issue #345's shape: outbound gets through, replies are dropped.
+        let mut delivery = Delivery::default();
+        assert!(delivery.observe(&[bytes("exit", 30, 12)], &[bytes("exit", 30, 0)]));
+        let warning = delivery.warning().expect("reported");
+        assert!(
+            warning.contains("route exit return (12 accepted, 0 delivered)"),
+            "{warning}"
+        );
+        assert!(!warning.contains("outbound"), "{warning}");
+    }
+
+    #[test]
+    fn too_little_traffic_or_any_delivery_is_not_a_black_hole() {
+        let mut delivery = Delivery::default();
+        assert!(!delivery.observe(
+            &[bytes("exit", DROP_EVIDENCE_PACKETS - 1, 0)],
+            &[bytes("exit", 0, 0)]
+        ));
+        assert_eq!(delivery.warning(), None);
+        // Partial delivery: whatever else an operator drops is policy.
+        assert!(!delivery.observe(&[bytes("exit", 500, 400)], &[bytes("exit", 1, 1)]));
+        assert_eq!(delivery.warning(), None);
+    }
+
+    #[test]
+    fn a_reported_black_hole_clears_on_delivery_or_route_removal_not_on_reset() {
+        let mut delivery = Delivery::default();
+        delivery.observe(&[bytes("a", 20, 0), bytes("b", 20, 0)], &[]);
+        delivery.culprits = vec!["ip filter FORWARD (priority 0)".to_owned()];
+        // A reconcile flushed the table: counters are back at zero. No
+        // evidence either way, so both stay reported.
+        delivery.observe(&[bytes("a", 0, 0), bytes("b", 0, 0)], &[]);
+        let warning = delivery.warning().expect("sticky");
+        assert!(warning.contains("route a outbound") && warning.contains("route b outbound"));
+        // The operator fixed the firewall: route a delivers again.
+        delivery.observe(&[bytes("a", 5, 0), bytes("b", 0, 0)], &[bytes("a", 5, 0)]);
+        let warning = delivery.warning().expect("b still");
+        assert!(!warning.contains("route a "), "{warning}");
+        assert!(
+            warning.contains("ip filter FORWARD (priority 0)"),
+            "{warning}"
+        );
+        // Route b was withdrawn from the netmap.
+        delivery.observe(&[bytes("a", 6, 0)], &[bytes("a", 6, 0)]);
+        assert_eq!(delivery.warning(), None);
+        assert!(delivery.culprits.is_empty());
+    }
+
+    #[test]
+    fn culprits_are_other_tables_drop_policy_forward_chains_between_ours() {
+        let output = r#"{"nftables": [
+            {"metainfo": {"version": "1.0.9"}},
+            {"chain": {"family": "ip", "table": "filter", "name": "FORWARD", "handle": 1,
+                "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}},
+            {"chain": {"family": "ip", "table": "filter", "name": "DOCKER-USER", "handle": 2}},
+            {"chain": {"family": "ip", "table": "filter", "name": "INPUT", "handle": 3,
+                "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}},
+            {"chain": {"family": "inet", "table": "firewalld", "name": "filter_FORWARD", "handle": 4,
+                "type": "filter", "hook": "forward", "prio": 10, "policy": "drop"}},
+            {"chain": {"family": "ip6", "table": "filter", "name": "FORWARD", "handle": 5,
+                "type": "filter", "hook": "forward", "prio": 0, "policy": "accept"}},
+            {"chain": {"family": "inet", "table": "karst_routes", "name": "forward", "handle": 6,
+                "type": "filter", "hook": "forward", "prio": -10, "policy": "drop"}},
+            {"chain": {"family": "inet", "table": "early", "name": "f", "handle": 7,
+                "type": "filter", "hook": "forward", "prio": -100, "policy": "drop"}},
+            {"chain": {"family": "inet", "table": "late", "name": "f", "handle": 8,
+                "type": "filter", "hook": "forward", "prio": 300, "policy": "drop"}}
+        ]}"#;
+        assert_eq!(
+            forward_drop_chains(output).expect("parse"),
+            vec![
+                "ip filter FORWARD (priority 0)".to_owned(),
+                "inet firewalld filter_FORWARD (priority 10)".to_owned(),
             ]
         );
     }

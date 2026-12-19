@@ -3729,7 +3729,7 @@ fn apply_gateway(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let result = manager.reconcile(config);
-    let warning = manager.warning().map(str::to_owned);
+    let warning = manager.warning();
     config
         .filter
         .require_kernel_guard(manager.input_guard_required());
@@ -6752,6 +6752,23 @@ fn refresh_netmap(
             }
         };
         client.set_route_observations(route_observations);
+        // Issue #761: the counter read above also checks that traffic the
+        // grants accepted survives every other forward chain on the host.
+        // Refresh the reported gateway problem from it each tick, not only
+        // on the next netmap change. Only while forwarding is active: an
+        // apply error owns this slot until a later successful reconcile.
+        {
+            let manager = gateway
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if manager.active() {
+                let warning = manager.warning();
+                drop(manager);
+                *gateway_error
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = warning;
+            }
+        }
         // ADR-0078: this node's own process CPU/memory, reported the same
         // tick as route_observations above. `KarstResourceObservation`
         // carries both fields or neither, so a tick with only one
