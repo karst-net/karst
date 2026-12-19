@@ -10,6 +10,7 @@ import { Failure, formatBytes, Notice, Rows, statusFor, useMutation, useResource
 
 import { Setup } from "./setup";
 import { ClientVersion } from "./client-version";
+import { KARST_RELEASES_URL, karstDownloadUrl, recentKarstReleases } from "../karst-releases";
 
 type Paths = Awaited<ReturnType<typeof api.nodePaths>>;
 
@@ -34,6 +35,13 @@ export function Machines({ defaultTab = "manage" }: { defaultTab?: "manage" | "s
   const [version, setVersion] = useState<{ node: Node; error?: string; loading?: boolean }>();
   const [compliance, setCompliance] = useState<{ node: Node; value?: NodeCompliance; error?: string }>();
   const [domains, setDomains] = useState<MeshDomain[]>([]);
+  // Every release until the newest is known, and if GitHub can't be reached.
+  const [downloadUrl, setDownloadUrl] = useState(KARST_RELEASES_URL);
+  useEffect(() => {
+    let live = true;
+    recentKarstReleases().then((tags) => { if (live) setDownloadUrl(karstDownloadUrl(tags)); }, () => undefined);
+    return () => { live = false; };
+  }, []);
   useEffect(() => {
     let active = true;
     // Best-effort, same posture as setup.tsx's picker: an account-wide
@@ -98,7 +106,7 @@ export function Machines({ defaultTab = "manage" }: { defaultTab?: "manage" | "s
         <button aria-pressed={tab === "status"} onClick={() => { location.hash = "/machines/status"; }}>Status</button>
       </nav>
       <button className="primary" onClick={() => { location.hash = "/machines/add"; }}>Add Device</button>
-      <a className="link" href="https://github.com/karst-net/karst/releases/latest" target="_blank" rel="noopener noreferrer">Download Karst</a>
+      <a className="link" href={downloadUrl} target="_blank" rel="noopener noreferrer">Download Karst</a>
     </div>
     {tab === "add" ? <Setup go={(route) => { location.hash = `/${route}`; }} /> : tab === "manage" ? <>
       <p className="lede">Add a device by creating an enrollment invitation.</p>

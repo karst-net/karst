@@ -2,7 +2,7 @@
 // Copyright the Karst contributors.
 
 import { afterEach, expect, test, vi } from "vitest";
-import { recentKarstReleases } from "./karst-releases";
+import { KARST_RELEASES_URL, karstDownloadUrl, recentKarstReleases } from "./karst-releases";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -27,4 +27,13 @@ test("drafts are excluded", () => {
 test("a non-OK response raises rather than silently returning an empty list", () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 403, statusText: "rate limited" }));
   return expect(recentKarstReleases()).rejects.toThrow(/403/);
+});
+
+test("the download link names the newest release, pre-releases included", () => {
+  expect(karstDownloadUrl(["v0.1.0-rc.85", "v0.1.0-rc.84"])).toBe("https://github.com/karst-net/karst/releases/tag/v0.1.0-rc.85");
+});
+
+test("the download link falls back to every release, never releases/latest", () => {
+  expect(karstDownloadUrl([])).toBe(KARST_RELEASES_URL);
+  expect(karstDownloadUrl([])).not.toContain("latest");
 });
