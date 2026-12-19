@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -201,12 +202,18 @@ func (h *handler) pull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	body := roster.Render(entries, "")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	// Explicit, never left to net/http: past its small write buffer it
+	// switches to chunked encoding, and an Estavelle that read only a
+	// Content-Length then took any roster with a few nodes in it as empty
+	// and admitted nobody.
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	if verified.Retiring {
 		w.Header().Set(RetiringHeader, "1")
 	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(roster.Render(entries, ""))
+	_, _ = w.Write(body)
 }
 
 // signingInput builds the fixed 40-byte signed message: estavelle_id

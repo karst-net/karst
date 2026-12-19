@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -309,5 +310,51 @@ func TestALeaseRefreshFailureIsPropagated(t *testing.T) {
 
 	if w.Code == http.StatusOK {
 		t.Fatalf("status = %d, want a failure status when the lease refresh itself fails; body = %s", w.Code, w.Body.String())
+	}
+}
+
+// A roster with a few real-sized nodes in it outgrows net/http's write
+// buffer, which then switches to chunked encoding unless the handler names
+// a Content-Length. An Estavelle that read only Content-Length took such a
+// roster as empty and admitted nobody, so it must always be explicit.
+func TestALargeRosterIsSentWithAContentLengthNotChunked(t *testing.T) {
+	estavelle := newTestEstavelle(t)
+	relays := &fakeRelays{byID: map[string][]estavellereg.StoredEstavelle{estavelle.id: {estavelle.storedEstavelle()}}}
+	allow := map[string]bool{}
+	var rows []roster.Entry
+	for _, handle := range []string{"node-a", "node-b", "node-c"} {
+		// An ML-DSA-87 public key is 2,592 bytes.
+		rows = append(rows, roster.Entry{Identity: node.Identity{Handle: handle, PublicKey: bytes.Repeat([]byte{7}, 2592)}, AccountID: "acct-a"})
+		allow[handle] = true
+	}
+	want := roster.Render(rows, "")
+	server := httptest.NewServer(newHandler(fakeSource{rows: rows}, &fakeAdmission{allow: allow}, relays))
+	defer server.Close()
+
+	body, err := json.Marshal(estavelle.sign(t, time.Now()))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	resp, err := server.Client().Post(server.URL+"/karst/v1/estavelles/"+estavelle.id+"/roster", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", resp.StatusCode, got)
+	}
+	if len(resp.TransferEncoding) != 0 {
+		t.Fatalf("transfer encoding = %v, want none", resp.TransferEncoding)
+	}
+	if resp.ContentLength != int64(len(want)) {
+		t.Fatalf("content length = %d, want %d", resp.ContentLength, len(want))
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("body differs from the rendered roster (%d vs %d bytes)", len(got), len(want))
 	}
 }
