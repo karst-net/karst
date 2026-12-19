@@ -149,7 +149,7 @@ func replaceEnrollStep(ctx scopedContexts, store *Store, deps Deps, allocation A
 	// An address of its own until the allocation's moves to it at cutover
 	// (#688): the Aven of record keeps the allocation's, and keeps serving.
 	if _, err := attachEgress(ctx, store, driver, allocation, allocation.ReplacementInstanceID, infraprovision.InstanceAddress); err != nil {
-		if time.Since(allocation.ReplacementUpdatedAt) > enrollTimeout {
+		if errors.Is(err, infraprovision.ErrRefused) || time.Since(allocation.ReplacementUpdatedAt) > enrollTimeout {
 			return failReplacement(ctx.alloc, store, allocation, from, fmt.Errorf("give the new instance an address: %w", err))
 		}
 		return err

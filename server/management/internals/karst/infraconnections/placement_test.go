@@ -227,7 +227,9 @@ func TestCheckPlacement(t *testing.T) {
 		{"aven in the Local Zone", "us-west-2-den-1", true, true},
 		{"aven in the Local Zone's parent region", "us-west-2", true, false},
 		{"estavelle on Fargate", "us-east-1", false, true},
-		{"aven on Fargate", "us-east-1", true, false},
+		// An aven is an EC2 instance of its own (#768): the placement's
+		// compute type is its estavelles' business, not the aven's.
+		{"aven on a Fargate placement", "us-east-1", true, true},
 	} {
 		err := CheckPlacement(s.db, connection, tc.location, tc.aven)
 		if tc.ok != (err == nil) || (!tc.ok && !errors.Is(err, ErrInvalid)) {

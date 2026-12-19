@@ -393,14 +393,13 @@ export function InfrastructureConnections() {
     </Dialog>
 
     <Dialog open={Boolean(launchDefaultsFor)} title="Placements" onClose={() => setLaunchDefaultsFor(undefined)}>
-      <p>The locations {launchDefaultsFor?.label || launchDefaultsFor?.type} launches estavelles and avens in: one per launch-defaults stack (<code>estavelle-launch-defaults.yaml</code>), keyed by the location of its subnet. Allocations can only be requested where there is a placement, and avens only on EC2.</p>
+      <p>The locations {launchDefaultsFor?.label || launchDefaultsFor?.type} launches estavelles and avens in: one per launch-defaults stack (<code>estavelle-launch-defaults.yaml</code>), keyed by the location of its subnet. Allocations can only be requested where there is a placement. Any placement takes an aven: each runs on an EC2 instance of its own.</p>
       {(placementsConnection?.placements ?? []).length > 0 && <table>
-        <thead><tr><th>Location</th><th>Compute</th><th>Subnet</th><th>Avens</th><th /></tr></thead>
+        <thead><tr><th>Location</th><th>Compute</th><th>Subnet</th><th /></tr></thead>
         <tbody>{(placementsConnection?.placements ?? []).map((placement) => <tr key={placement.location || "unresolved"}>
           <td>{placement.location ? <code>{placement.location}</code> : <span className="lede">Not resolved yet (serves any location)</span>}</td>
           <td>{placement.compute_type === "ec2" ? "EC2" : "Fargate"}</td>
           <td><code>{placement.subnet_id}</code></td>
-          <td>{placement.aven_capable ? "Yes" : "No (Fargate)"}</td>
           <td><button onClick={() => setLaunchDefaultsDraft(blankLaunchDefaultsDraft(placement))}>Edit</button>{" "}<button className="danger" onClick={() => removePlacement(placement)}>Remove</button></td>
         </tr>)}</tbody>
       </table>}

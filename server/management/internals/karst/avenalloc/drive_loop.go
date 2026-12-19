@@ -322,7 +322,9 @@ func enrollStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 	// other way out to control. Until the window runs out a failure is
 	// retried; after it, it is the reason the instance never enrolled.
 	if _, err := attachEgress(ctx, store, driver, allocation, allocation.InstanceID, infraprovision.AllocationAddress); err != nil {
-		if time.Since(allocation.UpdatedAt) > enrollTimeout {
+		// One the provider refused outright (#768) fails now, with its
+		// reason, rather than as an enroll timeout 20 minutes later.
+		if errors.Is(err, infraprovision.ErrRefused) || time.Since(allocation.UpdatedAt) > enrollTimeout {
 			return failAllocation(ctx.alloc, store, allocation, fmt.Errorf("give the instance its egress address: %w", err))
 		}
 		return err

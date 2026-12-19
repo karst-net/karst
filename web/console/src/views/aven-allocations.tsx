@@ -153,7 +153,7 @@ function ProvisionAven({ onClose, onProvisioned }: { onClose: () => void; onProv
   const connection = connections.find(c => c.id === connectionId);
   const authorized = new Set((authorizedLocations.value ?? []).map(l => `${l.lat},${l.lon}`));
   const locations = (resources.value ?? []).filter(r => {
-    // Only where the connection has an EC2 placement (ADR-0072).
+    // Only where the connection has a placement (ADR-0072).
     if (!placementAllows(connection, r.code, true)) return false;
     const lat = r.lat ?? connection?.lat; const lon = r.lon ?? connection?.lon;
     return lat !== undefined && lon !== undefined && authorized.has(`${lat},${lon}`);
@@ -183,7 +183,7 @@ function ProvisionAven({ onClose, onProvisioned }: { onClose: () => void; onProv
         <option value="">Choose one…</option>
         {connections.map(c => <option key={c.id} value={c.id}>{c.label || c.type} ({c.type.toUpperCase()}{placementSummary(c, true)})</option>)}
       </select></label>
-      {connection?.type === "aws" && connection.aven_capable === false && <p role="status">This AWS connection has no EC2 placement, and Fargate cannot run an aven (no NET_ADMIN or TUN device). Deploy a launch-defaults stack with ComputeType=ec2 and add it under Placements in Settings first.</p>}
+      {connection?.type === "aws" && connection.aven_capable === false && <p role="status">This AWS connection has no placement yet. Deploy a launch-defaults stack and add it under Placements in Settings first.</p>}
       {connection?.type === "nomad" && !connection.launch_nomad_aven_job_id && <p role="status">This Nomad connection has no aven job. Register a parameterized karstd job and set it as the aven job ID in Settings first.</p>}
       {connection?.type === "kubernetes" && !connection.launch_kubernetes_namespace && <p role="status">This Kubernetes connection has no namespace. Set one in its launch defaults in Settings first.</p>}
       {connection?.type === "azure" && connection.aven_capable === false && <p role="status">This Azure connection's launch defaults are incomplete. Set its resource group, location, VM size and subnet in Settings first.</p>}
@@ -195,7 +195,7 @@ function ProvisionAven({ onClose, onProvisioned }: { onClose: () => void; onProv
             <option value="">Choose one…</option>
             {locations.map(r => <option key={r.code} value={r.code}>{r.name ? `${r.name} (${r.code})` : r.code}</option>)}
           </select></label>
-          {locations.length === 0 && <p className="lede">None of this connection's EC2 placement locations are authorized yet — add one on the Authorized locations page, or add a placement under Settings.</p>}</>)}
+          {locations.length === 0 && <p className="lede">None of this connection's placement locations are authorized yet — add one on the Authorized locations page, or add a placement under Settings.</p>}</>)}
       <fieldset><legend>Offers</legend>
         <label><input type="checkbox" checked={exitV4} onChange={event => setExitV4(event.target.checked)} />IPv4 internet exit (0.0.0.0/0)</label>
         <label><input type="checkbox" checked={exitV6} onChange={event => setExitV6(event.target.checked)} />IPv6 internet exit (::/0)</label>

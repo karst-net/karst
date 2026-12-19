@@ -54,6 +54,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
@@ -243,28 +244,18 @@ Outputs:
 // estavelle-launch-defaults.yaml's AllocatorPolicy.
 const avenStackNamePrefix = "karst-aven-"
 
-// avenTemplate is deploy/aws/scaler/aven-instance.yaml without its comments
-// -- see that file for why an aven runs on EC2 capacity in awsvpc mode with
-// NET_ADMIN, /dev/net/tun and the forwarding sysctls, and egresses from an
-// Elastic IP this driver associates (egress.go).
+// avenTemplate is deploy/aws/scaler/aven-instance.yaml without its comment
+// lines (a shebang is not one) -- see that file for why an aven runs on an EC2
+// instance of its own (#768), and egresses from an Elastic IP this driver
+// associates with that instance's interface (egress.go).
 const avenTemplate = `AWSTemplateFormatVersion: "2010-09-09"
 
 Description: >
-  One aven (karstd exit/subnet node) ECS service on EC2 capacity for one
+  One aven (karstd exit/subnet node) on an EC2 instance of its own for one
   aven allocation -- driven only by cloudformationdriver, never deployed by
   hand.
 
 Parameters:
-  ClusterArn:
-    Type: String
-  ExecutionRoleArn:
-    Type: String
-  Cpu:
-    Type: String
-  Memory:
-    Type: String
-  LogGroup:
-    Type: String
   Image:
     Type: String
     Description: ghcr.io/karst-net/karstd:<release tag>, the allocation's own image.
@@ -276,109 +267,131 @@ Parameters:
     Description: >
       Secrets Manager secret (karst-aven-<allocation id>-invitation) holding
       the karst-invite-v1 invitation around a single-use, minutes-scoped
-      aven-enroll key. The invitation carries the control server's full
-      post-quantum public keys, so it is far over CloudFormation's
-      4096-byte parameter limit; the driver writes it to this secret and the
-      ECS agent injects it at task start, so it never appears in the stack
-      or the task definition.
+      aven-enroll key. Read by the instance on every start of karstd.
   PullCredentialsSecretArn:
     Type: String
     Default: ""
-  Ec2CapacityProviderName:
-    Type: String
+    Description: >
+      The placement's GHCR pull-credentials secret, {"username":..,
+      "password":..}; empty for an anonymous pull.
   SubnetId:
     Type: AWS::EC2::Subnet::Id
   SecurityGroupIds:
     Type: List<AWS::EC2::SecurityGroup::Id>
-
-Conditions:
-  HasPullCredentials: !Not [!Equals [!Ref PullCredentialsSecretArn, ""]]
+  InstanceType:
+    Type: String
+  InstanceProfileName:
+    Type: String
+    Description: karst-aven-instance-<placement stack>, from estavelle-launch-defaults.yaml.
+  LogGroup:
+    Type: String
+  ImageId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
 
 Resources:
-  AvenTaskDefinition:
-    Type: AWS::ECS::TaskDefinition
+  AvenInstance:
+    Type: AWS::EC2::Instance
     Properties:
-      Family: !Sub "karst-aven-${PoolId}"
-      RequiresCompatibilities: [EC2]
-      NetworkMode: awsvpc
-      Cpu: !Ref Cpu
-      Memory: !Ref Memory
-      ExecutionRoleArn: !Ref ExecutionRoleArn
-      Volumes:
-        - Name: !Sub "karst-aven-${PoolId}"
-          DockerVolumeConfiguration:
-            Scope: shared
-            Autoprovision: true
-            Driver: local
-      ContainerDefinitions:
-        - Name: karstd
-          Image: !Ref Image
-          Essential: true
-          Command: ["--config", "/data/karst/karstd.toml"]
-          RepositoryCredentials: !If
-            - HasPullCredentials
-            - CredentialsParameter: !Ref PullCredentialsSecretArn
-            - !Ref "AWS::NoValue"
-          PortMappings:
-            - ContainerPort: 51820
-              HostPort: 51820
-              Protocol: udp
-          LinuxParameters:
-            Capabilities:
-              Add: [NET_ADMIN]
-            Devices:
-              - HostPath: /dev/net/tun
-                ContainerPath: /dev/net/tun
-                Permissions: [read, write]
-          SystemControls:
-            - Namespace: net.ipv4.ip_forward
-              Value: "1"
-            - Namespace: net.ipv6.conf.all.forwarding
-              Value: "1"
-            - Namespace: net.ipv6.conf.all.disable_ipv6
-              Value: "0"
-            - Namespace: net.ipv6.conf.default.disable_ipv6
-              Value: "0"
-          MountPoints:
-            - SourceVolume: !Sub "karst-aven-${PoolId}"
-              ContainerPath: /data
-          Secrets:
-            - Name: KARST_INVITATION
-              ValueFrom: !Ref InvitationSecretArn
-          Environment:
-            - Name: KARST_STATE_DIR
-              Value: /data/karst
-          LogConfiguration:
-            LogDriver: awslogs
-            Options:
-              awslogs-group: !Ref LogGroup
-              awslogs-region: !Ref AWS::Region
-              awslogs-stream-prefix: aven
-
-  AvenService:
-    Type: AWS::ECS::Service
-    Properties:
-      ServiceName: !Ref "AWS::StackName"
-      Cluster: !Ref ClusterArn
-      TaskDefinition: !Ref AvenTaskDefinition
-      DesiredCount: 1
-      CapacityProviderStrategy:
-        - CapacityProvider: !Ref Ec2CapacityProviderName
-          Weight: 1
-      NetworkConfiguration:
-        AwsvpcConfiguration:
-          AssignPublicIp: DISABLED
-          Subnets: [!Ref SubnetId]
-          SecurityGroups: !Ref SecurityGroupIds
-      EnableECSManagedTags: true
-      PropagateTags: SERVICE
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfileName
+      SourceDestCheck: false
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref SubnetId
+          GroupSet: !Ref SecurityGroupIds
+          AssociatePublicIpAddress: true
+          DeleteOnTermination: true
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp2
+            VolumeSize: 10
+            DeleteOnTermination: true
+      PropagateTagsToVolumeOnCreation: true
       Tags:
         - Key: "karst:pool"
           Value: !Ref PoolId
+        - Key: Name
+          Value: !Ref "AWS::StackName"
+      UserData: !Base64
+        Fn::Sub: |
+          #!/bin/bash
+          set -euo pipefail
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            dnf install -y docker nftables && break
+            sleep 15
+          done
+          rpm -q docker nftables
+          cat > /etc/sysctl.d/90-karst-aven.conf <<'EOF'
+          net.ipv4.ip_forward = 1
+          net.ipv6.conf.all.forwarding = 1
+          net.ipv6.conf.all.disable_ipv6 = 0
+          net.ipv6.conf.default.disable_ipv6 = 0
+          EOF
+          sysctl --system
+          mkdir -p /etc/docker /etc/karst-aven
+          echo '{"iptables": false, "ip6tables": false}' > /etc/docker/daemon.json
+          cat > /etc/karst-aven/metadata.nft <<'EOF'
+          add table inet karst_aven_metadata
+          flush table inet karst_aven_metadata
+          add chain inet karst_aven_metadata forward { type filter hook forward priority -20; policy accept; }
+          add rule inet karst_aven_metadata forward ip daddr 169.254.169.254 drop
+          add rule inet karst_aven_metadata forward ip6 daddr fd00:ec2::254 drop
+          EOF
+          cat > /usr/local/sbin/karst-aven-start <<'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          region='${AWS::Region}'
+          image='${Image}'
+          pull_secret='${PullCredentialsSecretArn}'
+          nft -f /etc/karst-aven/metadata.nft
+          if [ -n "$pull_secret" ]; then
+            creds=$(aws secretsmanager get-secret-value --region "$region" --secret-id "$pull_secret" --query SecretString --output text)
+            user=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["username"])' <<<"$creds")
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["password"])' <<<"$creds" \
+              | docker login ghcr.io --username "$user" --password-stdin \
+              || echo "karst-aven: GHCR login failed; pulling anonymously" >&2
+          fi
+          docker pull "$image"
+          install -d -m 0700 /var/lib/karst-aven
+          umask 077
+          invitation=$(aws secretsmanager get-secret-value --region "$region" --secret-id '${InvitationSecretArn}' --query SecretString --output text)
+          printf 'KARST_INVITATION=%s\n' "$invitation" > /run/karst-aven.env
+          docker rm --force karstd >/dev/null 2>&1 || true
+          exec docker run --rm --name karstd --network host \
+            --cap-add NET_ADMIN --device /dev/net/tun \
+            --volume /var/lib/karst-aven:/data \
+            --env KARST_STATE_DIR=/data/karst --env-file /run/karst-aven.env \
+            --log-driver awslogs --log-opt awslogs-region="$region" \
+            --log-opt awslogs-group='${LogGroup}' --log-opt awslogs-stream='aven/${PoolId}' \
+            "$image" --config /data/karst/karstd.toml
+          EOF
+          chmod 0755 /usr/local/sbin/karst-aven-start
+          cat > /etc/systemd/system/karst-aven.service <<'EOF'
+          [Unit]
+          Description=Karst aven (karstd)
+          Wants=network-online.target
+          After=network-online.target docker.service
+          Requires=docker.service
+
+          [Service]
+          ExecStart=/usr/local/sbin/karst-aven-start
+          ExecStop=/usr/bin/docker stop karstd
+          Restart=always
+          RestartSec=15
+          TimeoutStartSec=0
+
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+          systemctl daemon-reload
+          systemctl enable --now docker.service karst-aven.service
 
 Outputs:
-  ServiceArn:
-    Value: !Ref AvenService
+  InstanceId:
+    Value: !Ref AvenInstance
 `
 
 // LaunchDefaults is the AWS launch shape this driver actuates every Create
@@ -435,13 +448,12 @@ type cfnAPI interface {
 	CreateStack(ctx context.Context, in *cloudformation.CreateStackInput, optFns ...func(*cloudformation.Options)) (*cloudformation.CreateStackOutput, error)
 	DescribeStacks(ctx context.Context, in *cloudformation.DescribeStacksInput, optFns ...func(*cloudformation.Options)) (*cloudformation.DescribeStacksOutput, error)
 	DeleteStack(ctx context.Context, in *cloudformation.DeleteStackInput, optFns ...func(*cloudformation.Options)) (*cloudformation.DeleteStackOutput, error)
+	DescribeStackEvents(ctx context.Context, in *cloudformation.DescribeStackEventsInput, optFns ...func(*cloudformation.Options)) (*cloudformation.DescribeStackEventsOutput, error)
 }
 
 type ecsAPI interface {
 	DescribeServices(ctx context.Context, in *ecs.DescribeServicesInput, optFns ...func(*ecs.Options)) (*ecs.DescribeServicesOutput, error)
 	UpdateService(ctx context.Context, in *ecs.UpdateServiceInput, optFns ...func(*ecs.Options)) (*ecs.UpdateServiceOutput, error)
-	ListTasks(ctx context.Context, in *ecs.ListTasksInput, optFns ...func(*ecs.Options)) (*ecs.ListTasksOutput, error)
-	DescribeTasks(ctx context.Context, in *ecs.DescribeTasksInput, optFns ...func(*ecs.Options)) (*ecs.DescribeTasksOutput, error)
 }
 
 // secretsAPI holds an aven's invitation for the lifetime of its stack. Only
@@ -609,12 +621,46 @@ func (d *Driver) resolveInstance(ctx context.Context, stackName string) (service
 		return "", "", err
 	}
 	if isFailedStatus(stack.StackStatus) {
-		return "", "", fmt.Errorf("stack %s is %s", stackName, stack.StackStatus)
+		return "", "", d.stackFailure(ctx, stack)
 	}
 	if stack.StackStatus != cftypes.StackStatusCreateComplete && stack.StackStatus != cftypes.StackStatusUpdateComplete {
 		return "", "", nil
 	}
+	if strings.HasPrefix(stackName, avenStackNamePrefix) {
+		// An aven is an EC2 instance, not an ECS service (#768), and has no
+		// tls-server-name: the stack's own status is all there is to report.
+		return "", "", nil
+	}
 	return d.describeService(ctx, stackName)
+}
+
+// stackFailure says why stack failed: the first resource that failed, with
+// CloudFormation's reason, which is what an operator needs to fix it (an
+// instance profile the placement stack predates, a quota). The stack's own
+// status is the fallback when its events cannot be read.
+func (d *Driver) stackFailure(ctx context.Context, stack cftypes.Stack) error {
+	name := aws.ToString(stack.StackName)
+	failure := fmt.Errorf("stack %s is %s", name, stack.StackStatus)
+	out, err := d.cfn.DescribeStackEvents(ctx, &cloudformation.DescribeStackEventsInput{StackName: aws.String(name)})
+	if err != nil {
+		return failure
+	}
+	// Events come newest first; the earliest failure is the cause, and the
+	// ones after it are usually "Resource creation cancelled".
+	var cause *cftypes.StackEvent
+	for i := range out.StackEvents {
+		event := &out.StackEvents[i]
+		switch event.ResourceStatus {
+		case cftypes.ResourceStatusCreateFailed, cftypes.ResourceStatusUpdateFailed, cftypes.ResourceStatusDeleteFailed:
+			if aws.ToString(event.LogicalResourceId) != name {
+				cause = event
+			}
+		}
+	}
+	if cause == nil {
+		return failure
+	}
+	return fmt.Errorf("%w: %s %s: %s", failure, aws.ToString(cause.LogicalResourceId), cause.ResourceStatus, aws.ToString(cause.ResourceStatusReason))
 }
 
 // Create is this driver's CreateStack, called only after confirming no
@@ -634,7 +680,7 @@ func (d *Driver) Create(ctx context.Context, allocationID string, req infraprovi
 	}
 	if err == nil {
 		if isFailedStatus(stack.StackStatus) {
-			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s is %s", stackName, stack.StackStatus)}
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: d.stackFailure(ctx, stack).Error()}
 		}
 		// Already launched, or launching, on a previous tick -- TLSServerName
 		// picks up its completion; don't call CreateStack a second time.
@@ -679,14 +725,11 @@ func (d *Driver) Create(ctx context.Context, allocationID string, req infraprovi
 }
 
 // createAven launches avenTemplate for an aven allocation (ADR-0071), with
-// Create's own look-before-create crash safety. Refused on a connection with
-// no EC2 capacity provider: Fargate cannot give a task NET_ADMIN or
-// /dev/net/tun, so a stack there would create cleanly and its task would
-// never run an aven.
+// Create's own look-before-create crash safety: one EC2 instance of its own
+// (#768), in the placement's subnet, behind its security groups, with the
+// placement stack's aven instance profile. Any placement can take one: the
+// instance needs neither the placement's ECS cluster nor its EC2 capacity.
 func (d *Driver) createAven(ctx context.Context, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
-	if d.defaults.computeType() != "ec2" || d.defaults.Ec2CapacityProviderName == "" {
-		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs EC2 capacity (NET_ADMIN, /dev/net/tun), which Fargate cannot provide -- deploy estavelle-launch-defaults.yaml with ComputeType=ec2 and set compute_type=ec2 and ec2_capacity_provider in this connection's launch defaults"}
-	}
 	if req.Image == "" {
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs an image (ghcr.io/karst-net/karstd:<tag>)"}
 	}
@@ -694,7 +737,11 @@ func (d *Driver) createAven(ctx context.Context, allocationID string, req infrap
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs an invitation"}
 	}
 	if d.defaults.SubnetID == "" || len(d.defaults.SecurityGroupIDs) == 0 {
-		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs the placement's subnet and security groups for its own network interface -- set subnet_id and security_group_ids in this connection's launch defaults"}
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs the placement's subnet and security groups for its instance -- set subnet_id and security_group_ids in this placement"}
+	}
+	profile, err := avenInstanceProfile(d.defaults.ExecutionRoleARN)
+	if err != nil {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error(), Err: infraprovision.ErrRefused}
 	}
 	stackName := avenStackNamePrefix + allocationID
 	stack, err := describeStack(ctx, d.cfn, stackName)
@@ -703,9 +750,13 @@ func (d *Driver) createAven(ctx context.Context, allocationID string, req infrap
 	}
 	if err == nil {
 		if isFailedStatus(stack.StackStatus) {
-			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s is %s", stackName, stack.StackStatus)}
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: d.stackFailure(ctx, stack).Error()}
 		}
 		return infraprovision.Instance{ID: stackName}, nil
+	}
+	instanceType, err := d.avenInstanceType(ctx)
+	if err != nil {
+		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}
 	}
 	// The invitation cannot be a stack parameter: it carries the control
 	// server's ML-KEM-1024 and ML-DSA-87 public keys and is roughly 11 KB
@@ -718,18 +769,15 @@ func (d *Driver) createAven(ctx context.Context, allocationID string, req infrap
 		StackName:    aws.String(stackName),
 		TemplateBody: aws.String(avenTemplate),
 		Parameters: []cftypes.Parameter{
-			{ParameterKey: aws.String("ClusterArn"), ParameterValue: aws.String(d.defaults.ClusterARN)},
-			{ParameterKey: aws.String("ExecutionRoleArn"), ParameterValue: aws.String(d.defaults.ExecutionRoleARN)},
-			{ParameterKey: aws.String("Cpu"), ParameterValue: aws.String(d.defaults.CPU)},
-			{ParameterKey: aws.String("Memory"), ParameterValue: aws.String(d.defaults.Memory)},
-			{ParameterKey: aws.String("LogGroup"), ParameterValue: aws.String(d.defaults.LogGroup)},
 			{ParameterKey: aws.String("Image"), ParameterValue: aws.String(req.Image)},
 			{ParameterKey: aws.String("PoolId"), ParameterValue: aws.String(allocationID)},
 			{ParameterKey: aws.String("InvitationSecretArn"), ParameterValue: aws.String(secretARN)},
 			{ParameterKey: aws.String("PullCredentialsSecretArn"), ParameterValue: aws.String(d.defaults.PullCredentialsSecretARN)},
-			{ParameterKey: aws.String("Ec2CapacityProviderName"), ParameterValue: aws.String(d.defaults.Ec2CapacityProviderName)},
 			{ParameterKey: aws.String("SubnetId"), ParameterValue: aws.String(d.defaults.SubnetID)},
 			{ParameterKey: aws.String("SecurityGroupIds"), ParameterValue: aws.String(strings.Join(d.defaults.SecurityGroupIDs, ","))},
+			{ParameterKey: aws.String("InstanceType"), ParameterValue: aws.String(instanceType)},
+			{ParameterKey: aws.String("InstanceProfileName"), ParameterValue: aws.String(profile)},
+			{ParameterKey: aws.String("LogGroup"), ParameterValue: aws.String(d.defaults.LogGroup)},
 		},
 		Tags: []cftypes.Tag{{Key: aws.String(poolTagKey), Value: aws.String(allocationID)}},
 	})
@@ -745,13 +793,76 @@ func (d *Driver) createAven(ctx context.Context, allocationID string, req infrap
 	return infraprovision.Instance{ID: stackName}, nil
 }
 
-// Rekey restarts an aven's service with a new invitation (ADR-0073): the
-// invitation goes into the allocation's existing secret, whose ARN the
-// stack already passes to the task, and a forced new deployment replaces
-// the task. ECS reads secrets when a task starts, so the new task enrolls
-// from the new invitation; karstd replaces the old identity even if the
-// task lands on the old instance's volume. Both calls are already in the
-// allocator's policy. The stack itself is unchanged.
+// executionRolePrefix and avenInstancePrefix name a placement stack's ECS
+// execution role and aven instance role and profile, both suffixed with the
+// placement stack's name (estavelle-launch-defaults.yaml). A placement
+// records only the former, so the latter is found from it.
+const (
+	executionRolePrefix = "karst-estavelle-execution-"
+	avenInstancePrefix  = "karst-aven-instance-"
+)
+
+// avenInstanceProfile is the aven instance profile of the placement stack
+// whose execution role is executionRoleARN.
+func avenInstanceProfile(executionRoleARN string) (string, error) {
+	_, role, _ := strings.Cut(executionRoleARN, ":role/")
+	role = role[strings.LastIndex(role, "/")+1:]
+	placement, ok := strings.CutPrefix(role, executionRolePrefix)
+	if !ok || placement == "" {
+		return "", fmt.Errorf("an aven runs with its placement stack's %s<stack> instance profile, found from its %s<stack> execution role, and this placement's execution role is %q -- use a placement stack deployed from estavelle-launch-defaults.yaml", avenInstancePrefix, executionRolePrefix, executionRoleARN)
+	}
+	return avenInstancePrefix + placement, nil
+}
+
+// avenInstanceTypes are the instance types an aven runs on, cheapest first.
+// A Local Zone offers a far smaller catalog than its region, often nothing
+// below t3.medium.
+var avenInstanceTypes = []string{"t3.micro", "t3.small", "t3.medium"}
+
+// avenInstanceType is the cheapest of avenInstanceTypes that the placement
+// subnet's zone offers.
+func (d *Driver) avenInstanceType(ctx context.Context) (string, error) {
+	if d.ec2 == nil {
+		return "", errors.New("this driver has no EC2 client")
+	}
+	subnets, err := d.ec2.DescribeSubnets(ctx, &ec2.DescribeSubnetsInput{SubnetIds: []string{d.defaults.SubnetID}})
+	if err != nil {
+		return "", fmt.Errorf("describe subnet %s: %w", d.defaults.SubnetID, err)
+	}
+	if len(subnets.Subnets) == 0 {
+		return "", fmt.Errorf("subnet %s does not exist", d.defaults.SubnetID)
+	}
+	zone := aws.ToString(subnets.Subnets[0].AvailabilityZone)
+	offered, err := d.ec2.DescribeInstanceTypeOfferings(ctx, &ec2.DescribeInstanceTypeOfferingsInput{
+		LocationType: ec2types.LocationTypeAvailabilityZone,
+		Filters: []ec2types.Filter{
+			{Name: aws.String("location"), Values: []string{zone}},
+			{Name: aws.String("instance-type"), Values: avenInstanceTypes},
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("describe instance types offered in %s: %w", zone, err)
+	}
+	for _, want := range avenInstanceTypes {
+		for _, offering := range offered.InstanceTypeOfferings {
+			if string(offering.InstanceType) == want {
+				return want, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("%s offers none of %s for an aven", zone, strings.Join(avenInstanceTypes, ", "))
+}
+
+// Rekey restarts an aven with a new invitation (ADR-0073): the invitation
+// goes into the allocation's existing secret, whose ARN the stack already
+// passes to the aven, and the aven restarts and reads it. karstd then sees an
+// invitation that differs from the one it enrolled from and replaces its
+// identity. The stack itself is unchanged.
+//
+// An aven on its own instance (#768) restarts with a reboot: karst-aven.service
+// reads the secret on every start. One from before that, an ECS service,
+// restarts with a forced new deployment, as ECS reads secrets when a task
+// starts.
 func (d *Driver) Rekey(ctx context.Context, stackName, allocationID string, req infraprovision.CreateRequest) (infraprovision.Instance, error) {
 	if allocationID == "" || stackName != avenStackNamePrefix+allocationID {
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("%s is not allocation %s's aven stack", stackName, allocationID)}
@@ -760,18 +871,34 @@ func (d *Driver) Rekey(ctx context.Context, stackName, allocationID string, req 
 	if invitation == "" {
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "an aven needs an invitation"}
 	}
-	serviceArn, _, err := d.resolveInstance(ctx, stackName)
+	stack, err := d.completeAvenStack(ctx, stackName)
 	if err != nil {
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}
 	}
-	if serviceArn == "" {
-		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s has no service to restart yet", stackName)}
+	instanceID := stackOutput(stack, avenInstanceOutput)
+	serviceArn := ""
+	if instanceID == "" {
+		if serviceArn, _, err = d.describeService(ctx, stackName); err != nil {
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: err.Error()}
+		}
+		if serviceArn == "" {
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s has no instance or service to restart", stackName)}
+		}
 	}
 	if _, err := d.secrets.PutSecretValue(ctx, &secretsmanager.PutSecretValueInput{
 		SecretId:     aws.String(avenInvitationSecretName(allocationID)),
 		SecretString: aws.String(invitation),
 	}); err != nil {
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("update invitation secret: %s", err)}
+	}
+	if instanceID != "" {
+		if d.ec2 == nil {
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: "this driver has no EC2 client"}
+		}
+		if _, err := d.ec2.RebootInstances(ctx, &ec2.RebootInstancesInput{InstanceIds: []string{instanceID}}); err != nil {
+			return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("reboot instance %s: %s", instanceID, err), Err: refusal(err)}
+		}
+		return infraprovision.Instance{ID: stackName}, nil
 	}
 	if _, err := d.ecs.UpdateService(ctx, &ecs.UpdateServiceInput{
 		Cluster:            aws.String(d.defaults.ClusterARN),
@@ -781,6 +908,36 @@ func (d *Driver) Rekey(ctx context.Context, stackName, allocationID string, req 
 		return infraprovision.Instance{}, &infraprovision.DriverError{Msg: fmt.Sprintf("restart service: %s", err)}
 	}
 	return infraprovision.Instance{ID: stackName}, nil
+}
+
+// avenInstanceOutput is avenTemplate's output naming its instance. A stack
+// without it is an aven from before #768, an ECS service.
+const avenInstanceOutput = "InstanceId"
+
+// completeAvenStack is stackName once it has been created: an error if it is
+// gone or failed, and "not yet" as an error too, for callers with nothing to
+// wait for.
+func (d *Driver) completeAvenStack(ctx context.Context, stackName string) (cftypes.Stack, error) {
+	stack, err := describeStack(ctx, d.cfn, stackName)
+	if err != nil {
+		return cftypes.Stack{}, err
+	}
+	if isFailedStatus(stack.StackStatus) {
+		return cftypes.Stack{}, d.stackFailure(ctx, stack)
+	}
+	if stack.StackStatus != cftypes.StackStatusCreateComplete && stack.StackStatus != cftypes.StackStatusUpdateComplete {
+		return cftypes.Stack{}, fmt.Errorf("stack %s is still %s", stackName, stack.StackStatus)
+	}
+	return stack, nil
+}
+
+func stackOutput(stack cftypes.Stack, key string) string {
+	for _, output := range stack.Outputs {
+		if aws.ToString(output.OutputKey) == key {
+			return aws.ToString(output.OutputValue)
+		}
+	}
+	return ""
 }
 
 var _ infraprovision.Rekeyer = (*Driver)(nil)
@@ -812,6 +969,12 @@ func (d *Driver) TLSServerName(ctx context.Context, stackName string) (string, e
 // deprovisioning: every retry re-resolves the same already-gone stack
 // and fails the same way forever.
 func (d *Driver) Drain(ctx context.Context, stackName string) error {
+	if strings.HasPrefix(stackName, avenStackNamePrefix) {
+		// An aven has no new work to stop taking: its clients move when
+		// control moves them, never on Drain. Deleting its stack shuts its
+		// instance (or, from before #768, its service) down.
+		return nil
+	}
 	serviceArn, _, err := d.resolveInstance(ctx, stackName)
 	if err != nil {
 		if errors.Is(err, errStackNotFound) {
@@ -917,7 +1080,7 @@ func (d *Driver) Destroy(ctx context.Context, stackName string) (string, error) 
 			return gone()
 		}
 		if isFailedStatus(stack.StackStatus) {
-			return "", &infraprovision.DriverError{Msg: fmt.Sprintf("stack %s is %s", stackName, stack.StackStatus)}
+			return "", &infraprovision.DriverError{Msg: d.stackFailure(ctx, stack).Error()}
 		}
 		if time.Now().After(deadline) {
 			return tlsServerName, fmt.Errorf("stack %s is %s after %s: %w", stackName, stack.StackStatus, destroyTimeout, infraprovision.ErrStillDeleting)

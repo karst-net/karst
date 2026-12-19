@@ -52,13 +52,13 @@ func (Placement) TableName() string { return "karst_connection_placements" }
 // path: an empty path segment cannot be routed.
 const UnresolvedPlacement = "unresolved"
 
-// AvenCapable reports whether an aven can run here: avens need EC2
-// capacity (deploy/aws/scaler/aven-instance.yaml) -- /dev/net/tun,
-// NET_ADMIN, forwarding sysctls and host UDP 51820, none of which Fargate
-// offers.
-func (p Placement) AvenCapable() bool {
-	return p.ComputeType == "ec2" && p.Ec2CapacityProvider != ""
-}
+// AvenCapable reports whether an aven can run here: always, since #768. An
+// aven is an EC2 instance of its own (deploy/aws/scaler/aven-instance.yaml)
+// in the placement's subnet, behind its security groups, both of which
+// validate requires; it uses neither the placement's ECS cluster nor its
+// compute type, so a Fargate placement takes one as well as an ec2 one.
+// Kept so the API's aven_capable field keeps its meaning.
+func (Placement) AvenCapable() bool { return true }
 
 // validate is the completeness check the actuation driver needs, made when
 // a placement is saved so a gap fails at Settings rather than at the first
@@ -177,7 +177,7 @@ func CheckPlacement(tx *gorm.DB, connection Account, location string, aven bool)
 		return fmt.Errorf("%w: this connection has no placement in %s (it launches in: %s) -- add one in Settings", ErrInvalid, location, placementLocations(placements))
 	}
 	if aven && !placement.AvenCapable() {
-		return fmt.Errorf("%w: an aven needs EC2 capacity, and this connection's placement in %s uses Fargate -- add an ec2 placement there", ErrInvalid, location)
+		return fmt.Errorf("%w: this connection's placement in %s cannot take an aven", ErrInvalid, location)
 	}
 	return nil
 }

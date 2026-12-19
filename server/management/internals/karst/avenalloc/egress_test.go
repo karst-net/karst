@@ -165,6 +165,26 @@ func TestEgress_AnAttachFailurePastTheEnrollWindowIsTheReasonGiven(t *testing.T)
 	require.Contains(t, a.FailureReason, "ec2:AssociateAddress")
 }
 
+// #768: an attach the provider refused outright fails the allocation at
+// once, with the provider's reason, instead of after the enroll window (#763
+// failed every aven only after 20 minutes). A failure that is not marked
+// refused is still retried within the window.
+func TestEgress_ARefusedAttachFailsTheAllocationAtOnce(t *testing.T) {
+	r, driver, _ := newAddressingRig(t)
+	created, err := r.e.store.Create(scoped(), r.e.draft())
+	require.NoError(t, err)
+	r.tick(t)
+	driver.attachErr = errors.New("RequestLimitExceeded")
+	r.tick(t)
+	require.Equal(t, StateProvisioning, current(t, r.e, created.ID).State, "a retryable failure waits")
+
+	driver.attachErr = &infraprovision.DriverError{Msg: "associate 203.0.113.7 with eni-1: AuthFailure", Err: infraprovision.ErrRefused}
+	r.tick(t)
+	a := current(t, r.e, created.ID)
+	require.Equal(t, StateFailed, a.State)
+	require.Contains(t, a.FailureReason, "AuthFailure")
+}
+
 // #688's acceptance on the control side: the new Aven runs on an interim
 // address while the old one keeps the allocation's; the allocation's moves
 // to the new one after the old is marked retiring and before clients are

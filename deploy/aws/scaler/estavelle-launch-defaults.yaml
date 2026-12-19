@@ -88,15 +88,16 @@
 # operator who never pastes one in gets today's anonymous-pull behavior
 # unchanged, same as before this stack always created the secret.
 #
-# Avens (exit and subnet nodes, ADR-0071) also need ComputeType=ec2, in any
-# zone: an aven needs NET_ADMIN, /dev/net/tun and IP forwarding, none of which
-# Fargate grants (deploy/aws/scaler/aven-instance.yaml). A stack deployed
-# before avens existed needs one `aws cloudformation deploy` of this template
-# to pick up the karst-aven-* stack permission and the UDP 51820 ingress.
-# A stack deployed before aven invitations moved to Secrets Manager needs one
-# more, for the karst-aven-* secret permissions on the allocator and the
-# execution role; without it every aven allocation fails at CreateSecret
-# with AccessDenied.
+# Avens (exit and subnet nodes, ADR-0071) run on any placement, whatever its
+# ComputeType: each is an EC2 instance of its own (#768,
+# deploy/aws/scaler/aven-instance.yaml) in this stack's subnet, behind its
+# security group, with the AvenInstanceProfile below. cloudformationdriver
+# finds that profile from the execution role's name, so the two share this
+# stack's name as their suffix. A stack deployed before #768 needs one
+# `aws cloudformation deploy` of this template for the profile, and its
+# allocator (here, or karst-allocator.yaml's) for the instance permissions;
+# without them every aven allocation fails with the stack's reason (an
+# invalid instance profile, or AccessDenied on RunInstances).
 #
 # AWS Fargate is not supported in Local Zones at all (confirmed against
 # AWS's own ECS docs) -- a Fargate-targeted AllocatorPolicy and a
@@ -352,8 +353,8 @@ Resources:
           ToPort: 3478
           CidrIp: 0.0.0.0/0
           Description: Resurgence reflector (nodes learn their public address; #590)
-        # An aven's WireGuard port (aven-instance.yaml publishes it on the
-        # host), so clients reach it directly rather than only through an
+        # An aven's WireGuard port (aven-instance.yaml's instance listens on
+        # it), so clients reach it directly rather than only through an
         # estavelle (ADR-0071).
         - IpProtocol: udp
           FromPort: 51820
@@ -408,9 +409,10 @@ Resources:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref EstavellePullCredentialsSecret
-        # Aven allocations (ADR-0071): the ECS agent injects each aven's
-        # invitation from karst-aven-<allocation id>-invitation at task
-        # start. The trailing -* also covers the random suffix Secrets
+        # Aven allocations from before #768, which ran as ECS services:
+        # the ECS agent injects each aven's invitation from
+        # karst-aven-<allocation id>-invitation at task start. Avens now
+        # read it with AvenInstanceRole. The trailing -* also covers the random suffix Secrets
         # Manager appends to every secret ARN.
         - PolicyName: karst-aven-execution-invitations
           PolicyDocument:
@@ -419,6 +421,42 @@ Resources:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:karst-aven-*"
+
+  # Avens (ADR-0071, #768): the role of every aven instance this placement
+  # launches. It reads the aven's invitation, on every start of karstd (a
+  # re-key is a new invitation and a reboot), and the GHCR pull credential,
+  # and writes karstd's logs to this stack's log group. Named like the
+  # execution role, with this stack's name as the suffix, so
+  # cloudformationdriver finds it from the execution role's name alone.
+  AvenInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "karst-aven-instance-${AWS::StackName}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: karst-aven-instance
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:karst-aven-*"
+                  - !Ref EstavellePullCredentialsSecret
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt EstavelleLogGroup.Arn
+
+  AvenInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "karst-aven-instance-${AWS::StackName}"
+      Roles: [!Ref AvenInstanceRole]
 
   AllocatorUser:
     Type: AWS::IAM::User
@@ -572,9 +610,9 @@ Resources:
               "Null":
                 "aws:ResourceTag/karst:pool": "false"
           # Aven egress addresses (issue #688): cloudformationdriver
-          # associates an Elastic IP with each aven task's own network
-          # interface (aven-instance.yaml runs it in awsvpc mode), the
-          # allocation's own address or an interim one for a replacement,
+          # associates an Elastic IP with each aven instance's network
+          # interface (aven-instance.yaml, #768), the allocation's own
+          # address or an interim one for a replacement,
           # and moves the allocation's to the replacement at cutover. As with
           # the stacks, it may allocate an address only with the karst:pool
           # tag, and change or release only one that carries it.
@@ -602,23 +640,100 @@ Resources:
             Condition:
               "Null":
                 "aws:ResourceTag/karst:pool": "false"
-          # The interface side of an association. ECS creates and tags the
-          # task's interface, so it cannot be scoped by karst:pool; the
-          # statement above still limits which addresses go on it.
-          - Sid: KarstAvenAssociateWithTaskInterfaces
+          # The interface side of an association. An aven instance's
+          # interface is created by RunInstances, untagged, so it cannot be
+          # scoped by karst:pool; the statement above still limits which
+          # addresses go on it.
+          - Sid: KarstAvenAssociateWithInstanceInterfaces
             Effect: Allow
             Action:
               - ec2:AssociateAddress
               - ec2:DisassociateAddress
             Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
-          # Finding a task's interface and the addresses on it. Read-only;
-          # none of these supports a narrower resource.
-          - Sid: KarstAvenReadElasticIpsAndTasks
+
+  # Avens on instances of their own (#768): what aven-instance.yaml needs to
+  # launch, reboot (a re-key) and terminate one, as this user, and what
+  # cloudformationdriver reads to pick its instance type, find its
+  # interface and zone, and report why a stack failed. A second managed
+  # policy because IAM caps one at 6,144 characters.
+  AllocatorAvenInstancePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Condition: CreateAllocator
+    Properties:
+      Description: Karst aven instances (ADR-0071, #768)
+      Users:
+        - !Ref AllocatorUser
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: KarstReadStackEvents
+            Effect: Allow
+            Action: cloudformation:DescribeStackEvents
+            Resource:
+              - !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/karst-estavelle-*/*"
+              - !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/karst-aven-*/*"
+          # aven-instance.yaml's ImageId parameter: CloudFormation resolves
+          # AWS's public Amazon Linux 2023 parameter as the caller.
+          - Sid: KarstAvenResolveAmi
+            Effect: Allow
+            Action: ssm:GetParameters
+            Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/ami-amazon-linux-latest/*"
+          # An instance only with the karst:pool tag, which RunInstances
+          # applies itself (CreateAction), and only with this placement's
+          # aven instance role; terminate, reboot and modify only one that
+          # carries the tag.
+          - Sid: KarstAvenRunTaggedInstances
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+            Condition:
+              "Null":
+                "aws:RequestTag/karst:pool": "false"
+          - Sid: KarstAvenRunInstancesWith
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource:
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${EstavelleSubnet}"
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${EstavelleSecurityGroup.GroupId}"
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+          - Sid: KarstAvenTagOnLaunch
+            Effect: Allow
+            Action: ec2:CreateTags
+            Resource:
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+            Condition:
+              StringEquals:
+                "ec2:CreateAction": RunInstances
+          - Sid: KarstAvenManageInstances
+            Effect: Allow
+            Action:
+              - ec2:TerminateInstances
+              - ec2:RebootInstances
+              - ec2:ModifyInstanceAttribute
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+            Condition:
+              "Null":
+                "aws:ResourceTag/karst:pool": "false"
+          - Sid: KarstAvenPassInstanceRole
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !GetAtt AvenInstanceRole.Arn
+            Condition:
+              StringEquals:
+                "iam:PassedToService": ec2.amazonaws.com
+          # Read-only; none of these supports a narrower resource.
+          - Sid: KarstAvenReadInstances
             Effect: Allow
             Action:
               - ec2:DescribeAddresses
-              - ecs:ListTasks
-              - ecs:DescribeTasks
+              - ec2:DescribeInstances
+              - ec2:DescribeInstanceAttribute
+              - ec2:DescribeAvailabilityZones
+              - ec2:DescribeInstanceTypeOfferings
+              - ec2:DescribeImages
             Resource: "*"
 
 Outputs:
@@ -628,6 +743,11 @@ Outputs:
   ExecutionRoleArn:
     Description: Launch defaults -- Task execution role ARN
     Value: !GetAtt EstavelleExecutionRole.Arn
+  AvenInstanceProfile:
+    Description: >
+      The instance profile avens launched here run with. Not entered
+      anywhere: cloudformationdriver finds it from ExecutionRoleArn.
+    Value: !Ref AvenInstanceProfile
   LogGroup:
     Description: Launch defaults -- CloudWatch Logs group name
     Value: !Ref EstavelleLogGroup

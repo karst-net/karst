@@ -1,85 +1,72 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Copyright the Karst contributors.
 #
-# One aven -- karstd as an exit or subnet node -- as an ECS service on EC2
-# capacity, for exactly one aven allocation (ADR-0071, issue #592).
+# One aven -- karstd as an exit or subnet node -- on an EC2 instance of its
+# own, for exactly one aven allocation (ADR-0071, issue #592; #768).
 # Launched and torn down only by server/management/internals/karst/
 # infraprovision/cloudformationdriver, which embeds this template (minus
-# comments) as its avenTemplate constant; keep the two in step by hand, as
-# estavelle-instance.yaml already is. Never run this by hand.
+# comment lines) as its avenTemplate constant; keep the two in step by hand,
+# as estavelle-instance.yaml already is. Never run this by hand.
 #
-# Why EC2 capacity and never Fargate: an aven owns a TUN device and
-# rewrites routes and nftables rules, so it needs CAP_NET_ADMIN,
-# /dev/net/tun and IP forwarding. Fargate grants none of them. The
-# connection's launch defaults must therefore name an EC2 capacity provider
-# (estavelle-launch-defaults.yaml with ComputeType=ec2); the driver refuses an
-# aven allocation on a Fargate-only connection up front.
+# Why an instance of its own (#768), and not an ECS task: an aven owns a TUN
+# device and rewrites routes and nftables rules, so it needs CAP_NET_ADMIN,
+# /dev/net/tun and IP forwarding, which Fargate grants none of; and its
+# egress address must belong to the allocation, so a replacement can keep it
+# (#688, ADR-0080). An ECS task on EC2 capacity in awsvpc mode gets a network
+# interface ECS manages, and EC2 refuses to associate an Elastic IP with it
+# (#763); in bridge or host mode it shares its host's address with every
+# other task there. An instance's own interface takes the allocation's
+# Elastic IP like any other, and moving that address to a replacement moves
+# nothing else. This is the same shape as the Azure and GCP drivers.
 #
-# awsvpc networking (issue #688): the task gets a network interface of its
-# own in the placement's subnet, behind the launch-defaults security group,
-# which opens WireGuard's UDP 51820 so peers reach the aven directly. The
-# task's network namespace takes the forwarding sysctls (SystemControls is
-# not supported in host mode) and karstd's masquerade rule applies to its
-# eth0, so the aven's traffic leaves from that interface's own address
-# rather than the EC2 host's.
+# The interface is created with the instance, in the placement's subnet and
+# behind its security groups (which open WireGuard's UDP 51820), with an
+# auto-assigned public IP so the instance can install Docker and reach
+# control before cloudformationdriver associates the allocation's Elastic IP
+# with it; the association replaces that address. Source/destination check
+# is off because the aven forwards traffic.
 #
-# That is what lets the exit's egress IP outlive the task. ECS does not give
-# an awsvpc task on EC2 capacity a public IP, so cloudformationdriver
-# associates an Elastic IP with the task's interface once it is running:
-# the allocation's own, tagged karst:egress=allocation, which moves to a
-# replacement aven's task at cutover; or, for a replacement still being
-# health-checked, an interim one of its own (karst:egress=instance), released
-# when the allocation's moves to it. A task that restarts comes back on a
-# new interface without one, and control attaches it again. Under bridge
-# networking the aven egressed from its host's public IP, which every task
-# on the host shares and which no replacement on another host can keep.
+# The instance runs Amazon Linux 2023, resolved from AWS's public SSM
+# parameter when the stack is created, so there is no AMI to maintain.
+# InstanceType is chosen by cloudformationdriver from what the subnet's zone
+# offers: t3.micro where it can, t3.medium in a Local Zone that offers
+# nothing smaller. The root volume is gp2 because not every Local Zone offers
+# gp3, the AMI's default (us-west-2-den-1 refuses it outright).
 #
-# Each awsvpc task uses one of its host's network interfaces: a t3.medium
-# has three, the host's own and two for tasks. A replacement runs two avens
-# at once for a while, and needs two Elastic IPs, so leave room for both in
-# the region's Elastic IP quota (5 by default).
+# User data runs once, on first boot: it installs Docker and nftables, turns
+# on forwarding, and installs karst-aven.service, which runs karstd under
+# Docker with host networking, NET_ADMIN, /dev/net/tun, and its
+# configuration and keys in /var/lib/karst-aven on the root volume.
+# karst-aven.service runs on every boot, and every start reads the
+# invitation from Secrets Manager again; so re-keying an aven (ADR-0073) is a
+# new invitation in the secret and a reboot, after which karstd sees an
+# invitation that differs from the one it enrolled from and replaces its
+# identity.
 #
-# Enrollment is in-binary, as for the estavelle: karstd sees
-# KARST_INVITATION on first start, enrolls with that single-use aven-enroll
-# key (server.MintAvenEnrollKey), and writes its configuration and keys to
-# /data/karst on the task's volume. That volume is a Docker volume scoped
-# "shared", so an ECS restart of the task on the same instance comes back
-# already enrolled instead of presenting the spent invitation again. A task
-# rescheduled onto a different instance cannot, and stays down until the
-# allocation is replaced; control marks such an allocation degraded once its
-# peer has been offline for 5 minutes (issue #606), and 10 minutes later
-# re-keys it (ADR-0073): a fresh invitation in the secret below and a forced
-# new deployment. karstd replaces its identity when the invitation differs
-# from the one it enrolled from, even on this same volume. The volume left on the old instance holds only a
-# revoked peer's keys once the allocation is torn down.
+# Exit traffic is forwarded and masqueraded out of the instance's own
+# interface, so a client's packet to the instance metadata service would
+# reach it as the instance's own request. karst-aven.service drops forwarded
+# packets to the metadata addresses before karstd starts, in a table of its
+# own that karstd never flushes.
 #
-# The invitation reaches the task through Secrets Manager, not a stack
-# parameter: it carries the control server's ML-KEM-1024 and ML-DSA-87
-# public keys (about 11 KB encoded), and CloudFormation rejects any
+# The invitation reaches the instance through Secrets Manager, never a stack
+# parameter or user data: it carries the control server's ML-KEM-1024 and
+# ML-DSA-87 public keys (about 11 KB encoded), and CloudFormation rejects any
 # parameter value over 4096 bytes. cloudformationdriver writes it to
-# karst-aven-<allocation id>-invitation before CreateStack, the ECS agent
-# injects it as KARST_INVITATION at task start using the launch defaults'
-# execution role, and Destroy deletes the secret with the stack. Neither the
-# stack nor the task definition ever holds the key.
+# karst-aven-<allocation id>-invitation before CreateStack and deletes it with
+# the stack. The instance profile, karst-aven-instance-<placement stack>
+# from estavelle-launch-defaults.yaml, may read the invitation secrets and the
+# placement's pull-credentials secret, and write karstd's logs to the
+# placement's log group under aven/<allocation id>.
 
 AWSTemplateFormatVersion: "2010-09-09"
 
 Description: >
-  One aven (karstd exit/subnet node) ECS service on EC2 capacity for one
+  One aven (karstd exit/subnet node) on an EC2 instance of its own for one
   aven allocation -- driven only by cloudformationdriver, never deployed by
   hand.
 
 Parameters:
-  ClusterArn:
-    Type: String
-  ExecutionRoleArn:
-    Type: String
-  Cpu:
-    Type: String
-  Memory:
-    Type: String
-  LogGroup:
-    Type: String
   Image:
     Type: String
     Description: ghcr.io/karst-net/karstd:<release tag>, the allocation's own image.
@@ -91,126 +78,128 @@ Parameters:
     Description: >
       Secrets Manager secret (karst-aven-<allocation id>-invitation) holding
       the karst-invite-v1 invitation around a single-use, minutes-scoped
-      aven-enroll key. The invitation carries the control server's full
-      post-quantum public keys, so it is far over CloudFormation's
-      4096-byte parameter limit; the driver writes it to this secret and the
-      ECS agent injects it at task start, so it never appears in the stack
-      or the task definition.
+      aven-enroll key. Read by the instance on every start of karstd.
   PullCredentialsSecretArn:
     Type: String
     Default: ""
-  Ec2CapacityProviderName:
-    Type: String
-  # The placement's subnet and security groups, which the task's own
-  # network interface is created in.
+    Description: >
+      The placement's GHCR pull-credentials secret, {"username":..,
+      "password":..}; empty for an anonymous pull.
   SubnetId:
     Type: AWS::EC2::Subnet::Id
   SecurityGroupIds:
     Type: List<AWS::EC2::SecurityGroup::Id>
-
-Conditions:
-  HasPullCredentials: !Not [!Equals [!Ref PullCredentialsSecretArn, ""]]
+  InstanceType:
+    Type: String
+  InstanceProfileName:
+    Type: String
+    Description: karst-aven-instance-<placement stack>, from estavelle-launch-defaults.yaml.
+  LogGroup:
+    Type: String
+  ImageId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
 
 Resources:
-  AvenTaskDefinition:
-    Type: AWS::ECS::TaskDefinition
+  AvenInstance:
+    Type: AWS::EC2::Instance
     Properties:
-      # karst-aven-*, matching estavelle-launch-defaults.yaml's
-      # AllocatorPolicy and cloudformationdriver's avenStackNamePrefix.
-      Family: !Sub "karst-aven-${PoolId}"
-      RequiresCompatibilities: [EC2]
-      NetworkMode: awsvpc
-      Cpu: !Ref Cpu
-      Memory: !Ref Memory
-      ExecutionRoleArn: !Ref ExecutionRoleArn
-      # Named per allocation: a "shared" Docker volume outlives the task on
-      # its host, so a fixed name would hand a later aven landing on the
-      # same instance a torn-down aven's identity.
-      Volumes:
-        - Name: !Sub "karst-aven-${PoolId}"
-          DockerVolumeConfiguration:
-            Scope: shared
-            Autoprovision: true
-            Driver: local
-      ContainerDefinitions:
-        - Name: karstd
-          Image: !Ref Image
-          Essential: true
-          # Configuration and keys on the one persistent volume, in a
-          # directory karstd creates itself (mode 0700): enrollment refuses a
-          # directory others can write.
-          Command: ["--config", "/data/karst/karstd.toml"]
-          RepositoryCredentials: !If
-            - HasPullCredentials
-            - CredentialsParameter: !Ref PullCredentialsSecretArn
-            - !Ref "AWS::NoValue"
-          PortMappings:
-            - ContainerPort: 51820
-              HostPort: 51820
-              Protocol: udp
-          LinuxParameters:
-            Capabilities:
-              Add: [NET_ADMIN]
-            Devices:
-              - HostPath: /dev/net/tun
-                ContainerPath: /dev/net/tun
-                Permissions: [read, write]
-          SystemControls:
-            - Namespace: net.ipv4.ip_forward
-              Value: "1"
-            - Namespace: net.ipv6.conf.all.forwarding
-              Value: "1"
-            # A task's network namespace can start with IPv6 off (Docker's
-            # bridge mode, which avens used before awsvpc, does), and then
-            # karstd's IPv6 mesh address on karst0 is refused (SIOCSIFADDR:
-            # Permission denied) and karstd exits on every start. Kept
-            # explicit under awsvpc. "default" covers karst0, which karstd
-            # creates after the task starts.
-            - Namespace: net.ipv6.conf.all.disable_ipv6
-              Value: "0"
-            - Namespace: net.ipv6.conf.default.disable_ipv6
-              Value: "0"
-          MountPoints:
-            - SourceVolume: !Sub "karst-aven-${PoolId}"
-              ContainerPath: /data
-          Secrets:
-            - Name: KARST_INVITATION
-              ValueFrom: !Ref InvitationSecretArn
-          Environment:
-            - Name: KARST_STATE_DIR
-              Value: /data/karst
-          LogConfiguration:
-            LogDriver: awslogs
-            Options:
-              awslogs-group: !Ref LogGroup
-              awslogs-region: !Ref AWS::Region
-              awslogs-stream-prefix: aven
-
-  AvenService:
-    Type: AWS::ECS::Service
-    Properties:
-      # Named after the stack so cloudformationdriver's describeService
-      # finds it by name, as for the estavelle.
-      ServiceName: !Ref "AWS::StackName"
-      Cluster: !Ref ClusterArn
-      TaskDefinition: !Ref AvenTaskDefinition
-      DesiredCount: 1
-      CapacityProviderStrategy:
-        - CapacityProvider: !Ref Ec2CapacityProviderName
-          Weight: 1
-      # No public IP: ECS cannot assign one to an awsvpc task on EC2
-      # capacity. cloudformationdriver associates the Elastic IP.
-      NetworkConfiguration:
-        AwsvpcConfiguration:
-          AssignPublicIp: DISABLED
-          Subnets: [!Ref SubnetId]
-          SecurityGroups: !Ref SecurityGroupIds
-      EnableECSManagedTags: true
-      PropagateTags: SERVICE
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfileName
+      SourceDestCheck: false
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref SubnetId
+          GroupSet: !Ref SecurityGroupIds
+          AssociatePublicIpAddress: true
+          DeleteOnTermination: true
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp2
+            VolumeSize: 10
+            DeleteOnTermination: true
+      PropagateTagsToVolumeOnCreation: true
       Tags:
         - Key: "karst:pool"
           Value: !Ref PoolId
+        - Key: Name
+          Value: !Ref "AWS::StackName"
+      UserData: !Base64
+        Fn::Sub: |
+          #!/bin/bash
+          set -euo pipefail
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            dnf install -y docker nftables && break
+            sleep 15
+          done
+          rpm -q docker nftables
+          cat > /etc/sysctl.d/90-karst-aven.conf <<'EOF'
+          net.ipv4.ip_forward = 1
+          net.ipv6.conf.all.forwarding = 1
+          net.ipv6.conf.all.disable_ipv6 = 0
+          net.ipv6.conf.default.disable_ipv6 = 0
+          EOF
+          sysctl --system
+          mkdir -p /etc/docker /etc/karst-aven
+          echo '{"iptables": false, "ip6tables": false}' > /etc/docker/daemon.json
+          cat > /etc/karst-aven/metadata.nft <<'EOF'
+          add table inet karst_aven_metadata
+          flush table inet karst_aven_metadata
+          add chain inet karst_aven_metadata forward { type filter hook forward priority -20; policy accept; }
+          add rule inet karst_aven_metadata forward ip daddr 169.254.169.254 drop
+          add rule inet karst_aven_metadata forward ip6 daddr fd00:ec2::254 drop
+          EOF
+          cat > /usr/local/sbin/karst-aven-start <<'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          region='${AWS::Region}'
+          image='${Image}'
+          pull_secret='${PullCredentialsSecretArn}'
+          nft -f /etc/karst-aven/metadata.nft
+          if [ -n "$pull_secret" ]; then
+            creds=$(aws secretsmanager get-secret-value --region "$region" --secret-id "$pull_secret" --query SecretString --output text)
+            user=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["username"])' <<<"$creds")
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["password"])' <<<"$creds" \
+              | docker login ghcr.io --username "$user" --password-stdin \
+              || echo "karst-aven: GHCR login failed; pulling anonymously" >&2
+          fi
+          docker pull "$image"
+          install -d -m 0700 /var/lib/karst-aven
+          umask 077
+          invitation=$(aws secretsmanager get-secret-value --region "$region" --secret-id '${InvitationSecretArn}' --query SecretString --output text)
+          printf 'KARST_INVITATION=%s\n' "$invitation" > /run/karst-aven.env
+          docker rm --force karstd >/dev/null 2>&1 || true
+          exec docker run --rm --name karstd --network host \
+            --cap-add NET_ADMIN --device /dev/net/tun \
+            --volume /var/lib/karst-aven:/data \
+            --env KARST_STATE_DIR=/data/karst --env-file /run/karst-aven.env \
+            --log-driver awslogs --log-opt awslogs-region="$region" \
+            --log-opt awslogs-group='${LogGroup}' --log-opt awslogs-stream='aven/${PoolId}' \
+            "$image" --config /data/karst/karstd.toml
+          EOF
+          chmod 0755 /usr/local/sbin/karst-aven-start
+          cat > /etc/systemd/system/karst-aven.service <<'EOF'
+          [Unit]
+          Description=Karst aven (karstd)
+          Wants=network-online.target
+          After=network-online.target docker.service
+          Requires=docker.service
+
+          [Service]
+          ExecStart=/usr/local/sbin/karst-aven-start
+          ExecStop=/usr/bin/docker stop karstd
+          Restart=always
+          RestartSec=15
+          TimeoutStartSec=0
+
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+          systemctl daemon-reload
+          systemctl enable --now docker.service karst-aven.service
 
 Outputs:
-  ServiceArn:
-    Value: !Ref AvenService
+  InstanceId:
+    Value: !Ref AvenInstance

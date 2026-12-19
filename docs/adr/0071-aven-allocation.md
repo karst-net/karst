@@ -98,7 +98,7 @@ key again. In transit it sits in each platform's workload definition:
 
 | Driver | Shape | Where the invitation is visible |
 |---|---|---|
-| AWS (CloudFormation) | ECS service on the connection's **EC2** capacity provider, bridge mode, `NET_ADMIN`, `/dev/net/tun`, forwarding sysctls, UDP 51820 published, per-allocation `shared` Docker volume for state (`deploy/aws/scaler/aven-instance.yaml`). Fargate is refused: it grants neither `NET_ADMIN` nor a TUN device. | A per-allocation Secrets Manager secret (`karst-aven-<id>-invitation`) the ECS agent injects at task start; the stack and task definition hold only its ARN. Deleted with the stack (see the addendum below) |
+| AWS (CloudFormation) | An EC2 instance of its own in the placement's subnet, karstd under Docker with host networking, `NET_ADMIN`, `/dev/net/tun`, forwarding on, state on the root volume (`deploy/aws/scaler/aven-instance.yaml`; the 2026-12-19 addendum). Originally an ECS service on the connection's EC2 capacity. | A per-allocation Secrets Manager secret (`karst-aven-<id>-invitation`) the instance reads on every start; the stack holds only its ARN. Deleted with the stack (see the addenda below) |
 | Nomad | A second operator-registered parameterized job (`launch_nomad_aven_job_id`) | Dispatch meta (`NOMAD_META_invitation`) |
 | Kubernetes | One Pod: karstd with `NET_ADMIN` and the host's `/dev/net/tun`; a privileged init container sets forwarding in the pod's namespace; the main container is not privileged | The pod spec's environment |
 
@@ -292,3 +292,55 @@ The console fills these in as the aven's subnets and turns the exits off;
 the administrator reviews them on the confirmation step as before. Nothing
 is applied server-side: the allocation request still names its subnets.
 
+
+## Addendum (2026-12-19): AWS avens run on EC2 instances of their own
+
+The 2026-12-19 rehearsal of the January demo found that no AWS aven could
+reach the internet (#763). Since #688 an aven had run as an ECS task in
+`awsvpc` mode, with the allocation's Elastic IP associated with the task's
+network interface. EC2 refuses that association with `AuthFailure`, even to
+an administrator, because the interface is requester-managed by ECS. Bridge
+or host mode would put the address on the host, shared with every other task
+there. So each aven now runs on an EC2 instance of its own (#768, option A),
+the shape the Azure and GCP drivers already use:
+
+- **Template.** `aven-instance.yaml` launches one `AWS::EC2::Instance`:
+  Amazon Linux 2023 from AWS's public SSM parameter, in the placement's
+  subnet and behind its security group, source/destination check off, an
+  auto-assigned public IP until the Elastic IP arrives, and a gp2 root
+  volume, since not every Local Zone offers gp3. The driver picks the
+  cheapest of `t3.micro`, `t3.small` and `t3.medium` the zone offers. User
+  data installs Docker and a systemd unit that, on every boot, reads the
+  invitation from Secrets Manager and runs karstd with host networking,
+  `NET_ADMIN`, `/dev/net/tun` and its state in `/var/lib/karst-aven`. The
+  unit also drops forwarded packets to the instance metadata service, which
+  would otherwise answer an exit client as the instance.
+- **Instance profile.** Each placement stack has a
+  `karst-aven-instance-<stack>` role and profile, which the driver finds from
+  the placement's `karst-estavelle-execution-<stack>` execution role, so a
+  placement needs no new field. The profile reads the `karst-aven-*`
+  invitation secrets and the pull credential, as the execution role already
+  did. The allocator may pass that role, and only to EC2, and creates no
+  IAM roles of its own.
+- **Egress.** The ownership model of #688 is unchanged. The driver finds the
+  interface from the stack's `InstanceId` output and allocates the address in
+  the zone's network border group, which a Local Zone needs. A replacement
+  egresses from its launch address until cutover, so it needs no interim
+  Elastic IP.
+- **Re-key** writes the new invitation and reboots the instance.
+- **Fail fast.** An EC2 error that retrying can't cure is marked
+  `infraprovision.ErrRefused`, and the allocation fails with it at once,
+  not after the 20-minute enroll timeout. A failed stack reports its first
+  failed resource and CloudFormation's reason.
+- **Placements.** Any placement takes an aven, whatever its compute type.
+  The server no longer refuses Fargate placements for avens, and the
+  console no longer marks them.
+
+Avens provisioned as ECS services keep running. They can't take an Elastic
+IP, re-key with a forced deployment as before, and move to an instance on
+their next version change.
+
+Not yet verified against a live AWS account. Open: arm64 instances, and
+whether `RunInstances` through CloudFormation always applies the
+`karst:pool` tag at launch, which the allocator's tag-on-create condition
+relies on.

@@ -35,10 +35,6 @@ type fakeService struct {
 	arn          string
 	runningCount int32
 	tags         []ecstypes.Tag
-	// awsvpc is an aven service from aven-instance.yaml, whose tasks each
-	// get their own network interface; tasks are its running tasks.
-	awsvpc bool
-	tasks  []ecstypes.Task
 }
 
 func newFakeECS() *fakeECS { return &fakeECS{services: map[string]*fakeService{}} }
@@ -51,15 +47,11 @@ func (f *fakeECS) DescribeServices(_ context.Context, in *ecs.DescribeServicesIn
 	var out []ecstypes.Service
 	for _, name := range in.Services {
 		if svc, ok := f.services[name]; ok {
-			service := ecstypes.Service{
+			out = append(out, ecstypes.Service{
 				ServiceArn:   aws.String(svc.arn),
 				RunningCount: svc.runningCount,
 				Tags:         svc.tags,
-			}
-			if svc.awsvpc {
-				service.NetworkConfiguration = &ecstypes.NetworkConfiguration{AwsvpcConfiguration: &ecstypes.AwsVpcConfiguration{Subnets: []string{"subnet-test"}}}
-			}
-			out = append(out, service)
+			})
 		}
 	}
 	return &ecs.DescribeServicesOutput{Services: out}, nil
@@ -81,11 +73,15 @@ func (f *fakeECS) UpdateService(_ context.Context, in *ecs.UpdateServiceInput, _
 // fakeCFN simulates just enough of CloudFormation for this driver:
 // CreateStack records the stack and, unless instantComplete is false,
 // immediately plays out what a real stack would eventually do -- register
-// the tagged ECS service and mark itself CREATE_COMPLETE. instantComplete
-// = false lets a test observe the CREATE_IN_PROGRESS window TLSServerName
-// must treat as "not yet", not a failure.
+// the tagged ECS service (an estavelle) or launch the instance (an aven) and
+// mark itself CREATE_COMPLETE. instantComplete = false lets a test observe
+// the CREATE_IN_PROGRESS window TLSServerName must treat as "not yet", not a
+// failure.
 type fakeCFN struct {
-	ecs             *fakeECS
+	ecs *fakeECS
+	ec2 *fakeEC2
+	// events are DescribeStackEvents' answer, by stack name.
+	events          map[string][]cftypes.StackEvent
 	stacks          map[string]*fakeStack
 	instantComplete bool
 	createErr       error
@@ -105,11 +101,16 @@ type fakeCFN struct {
 }
 
 type fakeStack struct {
-	status cftypes.StackStatus
+	status  cftypes.StackStatus
+	outputs []cftypes.Output
+	// aven and subnet are what completing the stack launches: an aven's
+	// instance, in subnet.
+	aven   bool
+	subnet string
 }
 
 func newFakeCFN(ecsFake *fakeECS) *fakeCFN {
-	return &fakeCFN{ecs: ecsFake, stacks: map[string]*fakeStack{}, instantComplete: true}
+	return &fakeCFN{ecs: ecsFake, ec2: newFakeEC2(), events: map[string][]cftypes.StackEvent{}, stacks: map[string]*fakeStack{}, instantComplete: true}
 }
 
 func (f *fakeCFN) CreateStack(_ context.Context, in *cloudformation.CreateStackInput, _ ...func(*cloudformation.Options)) (*cloudformation.CreateStackOutput, error) {
@@ -122,19 +123,15 @@ func (f *fakeCFN) CreateStack(_ context.Context, in *cloudformation.CreateStackI
 	for _, p := range in.Parameters {
 		f.lastParams[aws.ToString(p.ParameterKey)] = aws.ToString(p.ParameterValue)
 	}
-	status := cftypes.StackStatusCreateInProgress
+	f.stacks[name] = &fakeStack{status: cftypes.StackStatusCreateInProgress, aven: aws.ToString(in.TemplateBody) == avenTemplate, subnet: f.lastParams["SubnetId"]}
 	if f.instantComplete {
-		status = cftypes.StackStatusCreateComplete
-		f.ecs.addService(name, []ecstypes.Tag{
-			{Key: aws.String(poolTagKey), Value: aws.String(f.lastParams["PoolId"])},
-			{Key: aws.String(tlsServerNameTagKey), Value: aws.String(f.lastParams["TlsServerName"])},
-		})
+		f.completeStack(name)
 	}
-	if svc, ok := f.ecs.services[name]; ok && aws.ToString(in.TemplateBody) == avenTemplate {
-		svc.awsvpc = true
-	}
-	f.stacks[name] = &fakeStack{status: status}
 	return &cloudformation.CreateStackOutput{}, nil
+}
+
+func (f *fakeCFN) DescribeStackEvents(_ context.Context, in *cloudformation.DescribeStackEventsInput, _ ...func(*cloudformation.Options)) (*cloudformation.DescribeStackEventsOutput, error) {
+	return &cloudformation.DescribeStackEventsOutput{StackEvents: f.events[aws.ToString(in.StackName)]}, nil
 }
 
 func (f *fakeCFN) DescribeStacks(_ context.Context, in *cloudformation.DescribeStacksInput, _ ...func(*cloudformation.Options)) (*cloudformation.DescribeStacksOutput, error) {
@@ -143,7 +140,7 @@ func (f *fakeCFN) DescribeStacks(_ context.Context, in *cloudformation.DescribeS
 	if !ok {
 		return nil, fmt.Errorf("ValidationError: Stack with id %s does not exist", name)
 	}
-	return &cloudformation.DescribeStacksOutput{Stacks: []cftypes.Stack{{StackName: aws.String(name), StackStatus: stack.status}}}, nil
+	return &cloudformation.DescribeStacksOutput{Stacks: []cftypes.Stack{{StackName: aws.String(name), StackStatus: stack.status, Outputs: stack.outputs}}}, nil
 }
 
 func (f *fakeCFN) DeleteStack(_ context.Context, in *cloudformation.DeleteStackInput, _ ...func(*cloudformation.Options)) (*cloudformation.DeleteStackOutput, error) {
@@ -164,10 +161,16 @@ func (f *fakeCFN) DeleteStack(_ context.Context, in *cloudformation.DeleteStackI
 }
 
 // completeStack flips an in-progress stack to CREATE_COMPLETE and
-// registers its service -- simulating a later tick after CloudFormation
-// finishes.
+// registers its service, or launches its aven instance -- simulating a later
+// tick after CloudFormation finishes.
 func (f *fakeCFN) completeStack(name string) {
-	f.stacks[name].status = cftypes.StackStatusCreateComplete
+	stack := f.stacks[name]
+	stack.status = cftypes.StackStatusCreateComplete
+	if stack.aven {
+		id := f.ec2.launch(name, stack.subnet)
+		stack.outputs = []cftypes.Output{{OutputKey: aws.String(avenInstanceOutput), OutputValue: aws.String(id)}}
+		return
+	}
 	f.ecs.addService(name, []ecstypes.Tag{
 		{Key: aws.String(poolTagKey), Value: aws.String(f.lastParams["PoolId"])},
 		{Key: aws.String(tlsServerNameTagKey), Value: aws.String(f.lastParams["TlsServerName"])},
@@ -228,8 +231,12 @@ func (f *fakeSecrets) DeleteSecret(_ context.Context, in *secretsmanager.DeleteS
 }
 
 func testDriver(cfn cfnAPI, ecsFake ecsAPI) *Driver {
-	return &Driver{cfn: cfn, ecs: ecsFake, secrets: newFakeSecrets(), ec2: newFakeEC2(), defaults: LaunchDefaults{
-		ClusterARN: "arn:aws:ecs:test:cluster/karst-test", ExecutionRoleARN: "arn:aws:iam::test:role/exec",
+	ec2Fake := newFakeEC2()
+	if fake, ok := cfn.(*fakeCFN); ok {
+		ec2Fake = fake.ec2
+	}
+	return &Driver{cfn: cfn, ecs: ecsFake, secrets: newFakeSecrets(), ec2: ec2Fake, defaults: LaunchDefaults{
+		ClusterARN: "arn:aws:ecs:test:cluster/karst-test", ExecutionRoleARN: "arn:aws:iam::000000000000:role/karst-estavelle-execution-placement",
 		CPU: "256", Memory: "512", LogGroup: "/karst/test", SubnetID: "subnet-test", SecurityGroupIDs: []string{"sg-test"},
 	}}
 }
@@ -443,7 +450,7 @@ func TestDestroyKeepsTheAvenSecretUntilTheStackIsGone(t *testing.T) {
 	ecsFake := newFakeECS()
 	cfn := newFakeCFN(ecsFake)
 	cfn.deleteSlow = true
-	d := ec2TestDriver(cfn, ecsFake)
+	d := testDriver(cfn, ecsFake)
 	ctx := context.Background()
 
 	created, err := d.Create(ctx, "alloc-slow-aven", avenRequest())
@@ -648,21 +655,14 @@ func TestInstanceTemplateNamesTheServiceAfterItsOwnStack(t *testing.T) {
 	}
 }
 
-func ec2TestDriver(cfn cfnAPI, ecsFake ecsAPI) *Driver {
-	d := testDriver(cfn, ecsFake)
-	d.defaults.ComputeType = "ec2"
-	d.defaults.Ec2CapacityProviderName = "karst-ec2"
-	return d
-}
-
 func avenRequest() infraprovision.CreateRequest {
 	return infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:secret", Image: "ghcr.io/karst-net/karstd:v2"}
 }
 
-func TestCreateAven_LaunchesTheAvenStackOnceOnEc2Capacity(t *testing.T) {
+func TestCreateAven_LaunchesTheAvenStackOnce(t *testing.T) {
 	ecsFake := newFakeECS()
 	cfn := newFakeCFN(ecsFake)
-	d := ec2TestDriver(cfn, ecsFake)
+	d := testDriver(cfn, ecsFake)
 	ctx := context.Background()
 
 	first, err := d.Create(ctx, "alloc-1", avenRequest())
@@ -673,7 +673,7 @@ func TestCreateAven_LaunchesTheAvenStackOnceOnEc2Capacity(t *testing.T) {
 		t.Fatalf("instance id = %q, want the aven stack name", first.ID)
 	}
 	secrets := d.secrets.(*fakeSecrets)
-	if cfn.lastParams["InvitationSecretArn"] != fakeSecretARN("karst-aven-alloc-1-invitation") || cfn.lastParams["Image"] != "ghcr.io/karst-net/karstd:v2" || cfn.lastParams["Ec2CapacityProviderName"] != "karst-ec2" {
+	if cfn.lastParams["InvitationSecretArn"] != fakeSecretARN("karst-aven-alloc-1-invitation") || cfn.lastParams["Image"] != "ghcr.io/karst-net/karstd:v2" {
 		t.Fatalf("params = %v", cfn.lastParams)
 	}
 	if got := secrets.values["karst-aven-alloc-1-invitation"]; got != "karst-invite-v1:secret" {
@@ -717,7 +717,7 @@ func TestCreateAven_LaunchesTheAvenStackOnceOnEc2Capacity(t *testing.T) {
 func TestCreateAven_KeepsAFullSizeInvitationOutOfStackParameters(t *testing.T) {
 	ecsFake := newFakeECS()
 	cfn := newFakeCFN(ecsFake)
-	d := ec2TestDriver(cfn, ecsFake)
+	d := testDriver(cfn, ecsFake)
 	req := avenRequest()
 	req.Invitation = "karst-invite-v1:" + strings.Repeat("A", 11*1024)
 
@@ -738,7 +738,7 @@ func TestCreateAven_DeletesTheSecretWhenCreateStackFails(t *testing.T) {
 	ecsFake := newFakeECS()
 	cfn := newFakeCFN(ecsFake)
 	cfn.createErr = fmt.Errorf("ValidationError: boom")
-	d := ec2TestDriver(cfn, ecsFake)
+	d := testDriver(cfn, ecsFake)
 
 	_, err := d.Create(context.Background(), "alloc-1", avenRequest())
 	if err == nil || !strings.Contains(err.Error(), "boom") {
@@ -755,7 +755,7 @@ func TestCreateAven_DeletesTheSecretWhenCreateStackFails(t *testing.T) {
 func TestCreateAven_OverwritesAStaleInvitationSecret(t *testing.T) {
 	ecsFake := newFakeECS()
 	cfn := newFakeCFN(ecsFake)
-	d := ec2TestDriver(cfn, ecsFake)
+	d := testDriver(cfn, ecsFake)
 	secrets := d.secrets.(*fakeSecrets)
 	secrets.values["karst-aven-alloc-1-invitation"] = "karst-invite-v1:stale"
 
@@ -773,7 +773,7 @@ func TestCreateAven_OverwritesAStaleInvitationSecret(t *testing.T) {
 func TestCreateAven_ReportsASecretsManagerFailureWithoutLaunching(t *testing.T) {
 	ecsFake := newFakeECS()
 	cfn := newFakeCFN(ecsFake)
-	d := ec2TestDriver(cfn, ecsFake)
+	d := testDriver(cfn, ecsFake)
 	d.secrets.(*fakeSecrets).createErr = fmt.Errorf("AccessDeniedException: not authorized")
 
 	_, err := d.Create(context.Background(), "alloc-1", avenRequest())
@@ -804,17 +804,67 @@ func TestDestroyLeavesSecretsAloneForEstavelleStacks(t *testing.T) {
 	}
 }
 
-func TestCreateAven_RefusesFargateOnlyConnections(t *testing.T) {
+// #768: any placement takes an aven, Fargate or ec2, as the instance needs
+// neither the placement's cluster nor its capacity provider; what it needs
+// is the placement stack's aven instance profile, found from its execution
+// role. A placement whose execution role does not follow the launch-defaults
+// naming is refused, marked as such, before anything is created.
+func TestCreateAven_NeedsThePlacementStacksInstanceProfile(t *testing.T) {
 	ecsFake := newFakeECS()
 	cfn := newFakeCFN(ecsFake)
 	d := testDriver(cfn, ecsFake)
-
-	_, err := d.Create(context.Background(), "alloc-1", avenRequest())
-	if err == nil || !strings.Contains(err.Error(), "Fargate") {
-		t.Fatalf("err = %v, want a refusal naming Fargate", err)
+	d.defaults.ComputeType = "fargate"
+	if _, err := d.Create(context.Background(), "alloc-1", avenRequest()); err != nil {
+		t.Fatalf("create on a Fargate placement: %v", err)
 	}
-	if cfn.createCalls != 0 {
-		t.Fatal("no stack may be created for an aven on Fargate-only capacity")
+
+	d.defaults.ExecutionRoleARN = "arn:aws:iam::000000000000:role/my-own-role"
+	_, err := d.Create(context.Background(), "alloc-2", avenRequest())
+	if !errors.Is(err, infraprovision.ErrRefused) || !strings.Contains(err.Error(), "karst-aven-instance-") {
+		t.Fatalf("err = %v, want a refusal naming the instance profile", err)
+	}
+	if cfn.createCalls != 1 {
+		t.Fatalf("CreateStack calls = %d; none may follow the refusal", cfn.createCalls)
+	}
+}
+
+func TestAvenInstanceProfile(t *testing.T) {
+	for arn, want := range map[string]string{
+		"arn:aws:iam::000000000000:role/karst-estavelle-execution-karst-den":           "karst-aven-instance-karst-den",
+		"arn:aws-us-gov:iam::000000000000:role/karst-estavelle-execution-p":            "karst-aven-instance-p",
+		"arn:aws:iam::000000000000:role/some/path/karst-estavelle-execution-karst-iad": "karst-aven-instance-karst-iad",
+		"arn:aws:iam::000000000000:role/karst-estavelle-execution-":                    "",
+		"arn:aws:iam::000000000000:role/exec":                                          "",
+		"":                                                                             "",
+	} {
+		got, err := avenInstanceProfile(arn)
+		if got != want || (want == "") != (err != nil) {
+			t.Errorf("avenInstanceProfile(%q) = %q, %v; want %q", arn, got, err, want)
+		}
+	}
+}
+
+// A stack that failed reports the resource that failed and CloudFormation's
+// reason, not only its own status: that is what an operator has to fix.
+func TestAStackFailureCarriesTheFailedResourcesReason(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	d := testDriver(cfn, ecsFake)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, "alloc-1", avenRequest())
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	cfn.stacks[inst.ID].status = cftypes.StackStatusRollbackComplete
+	cfn.events[inst.ID] = []cftypes.StackEvent{
+		{LogicalResourceId: aws.String(inst.ID), ResourceStatus: cftypes.ResourceStatusDeleteComplete},
+		{LogicalResourceId: aws.String("AvenInstance"), ResourceStatus: cftypes.ResourceStatusDeleteComplete},
+		{LogicalResourceId: aws.String(inst.ID), ResourceStatus: cftypes.ResourceStatusCreateFailed, ResourceStatusReason: aws.String("The following resource(s) failed to create: [AvenInstance].")},
+		{LogicalResourceId: aws.String("AvenInstance"), ResourceStatus: cftypes.ResourceStatusCreateFailed, ResourceStatusReason: aws.String("Value (karst-aven-instance-placement) for parameter iamInstanceProfile.name is invalid. Invalid IAM Instance Profile name")},
+	}
+	_, err = d.TLSServerName(ctx, inst.ID)
+	if err == nil || !strings.Contains(err.Error(), "ROLLBACK_COMPLETE") || !strings.Contains(err.Error(), "AvenInstance CREATE_FAILED: Value (karst-aven-instance-placement)") {
+		t.Fatalf("err = %v, want the stack status and the instance's reason", err)
 	}
 }
 
@@ -829,7 +879,8 @@ func TestAvenTemplateMatchesTheReviewedYAML(t *testing.T) {
 	text = text[strings.Index(text, "AWSTemplateFormatVersion"):]
 	var kept []string
 	for _, line := range strings.Split(text, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+		// A shebang is user data, not a comment.
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "#!") {
 			continue
 		}
 		kept = append(kept, line)
@@ -839,24 +890,46 @@ func TestAvenTemplateMatchesTheReviewedYAML(t *testing.T) {
 	}
 }
 
-// A task's network namespace can start with IPv6 disabled (Docker's bridge
-// mode, which avens ran in before awsvpc, does); without these karstd cannot
-// put its IPv6 mesh address on karst0 and exits on every start.
-func TestAvenTemplateEnablesIPv6InTheContainer(t *testing.T) {
-	for _, sysctl := range []string{"net.ipv6.conf.all.disable_ipv6", "net.ipv6.conf.default.disable_ipv6"} {
-		want := "- Namespace: " + sysctl + "\n              Value: \"0\""
+// The instance's user data is what makes it an aven: forwarding on, IPv6 on
+// (karstd's mesh address on karst0 is refused without it, and karstd exits),
+// karstd under Docker with what it needs, and forwarded packets kept from the
+// instance metadata service, which would otherwise answer an exit client as
+// the instance itself.
+func TestAvenTemplateConfiguresTheHost(t *testing.T) {
+	for _, want := range []string{
+		"#!/bin/bash",
+		"net.ipv4.ip_forward = 1",
+		"net.ipv6.conf.all.forwarding = 1",
+		"net.ipv6.conf.all.disable_ipv6 = 0",
+		"net.ipv6.conf.default.disable_ipv6 = 0",
+		"--network host",
+		"--cap-add NET_ADMIN --device /dev/net/tun",
+		"--volume /var/lib/karst-aven:/data",
+		"--secret-id '${InvitationSecretArn}'",
+		"add rule inet karst_aven_metadata forward ip daddr 169.254.169.254 drop",
+		"add rule inet karst_aven_metadata forward ip6 daddr fd00:ec2::254 drop",
+		"VolumeType: gp2",
+		"WantedBy=multi-user.target",
+	} {
 		if !strings.Contains(avenTemplate, want) {
-			t.Errorf("avenTemplate does not set %s to 0", sysctl)
+			t.Errorf("avenTemplate lacks %q", want)
 		}
+	}
+	// The metadata table runs before karstd, on every start, so a reboot
+	// (a re-key) restores it.
+	start := strings.Index(avenTemplate, "cat > /usr/local/sbin/karst-aven-start")
+	if nft, run := strings.Index(avenTemplate[start:], "nft -f /etc/karst-aven/metadata.nft"), strings.Index(avenTemplate[start:], "exec docker run"); nft < 0 || run < 0 || nft > run {
+		t.Error("karst-aven-start must load the metadata table before it starts karstd")
 	}
 }
 
 // ADR-0073: Rekey puts the new invitation in the stack's existing secret
-// and forces a new deployment, leaving the stack itself alone.
-func TestRekey_RewritesTheInvitationAndRestartsTheService(t *testing.T) {
+// and reboots the instance, whose karst-aven.service reads it on every
+// start, leaving the stack itself alone.
+func TestRekey_RewritesTheInvitationAndRebootsTheInstance(t *testing.T) {
 	ecsFake := newFakeECS()
 	cfn := newFakeCFN(ecsFake)
-	d := ec2TestDriver(cfn, ecsFake)
+	d := testDriver(cfn, ecsFake)
 	ctx := context.Background()
 	inst, err := d.Create(ctx, "alloc-1", avenRequest())
 	if err != nil {
@@ -874,18 +947,43 @@ func TestRekey_RewritesTheInvitationAndRestartsTheService(t *testing.T) {
 	if v := secrets.values["karst-aven-alloc-1-invitation"]; v != "karst-invite-v1:fresh" {
 		t.Fatalf("invitation secret = %q, want the new invitation", v)
 	}
-	if len(ecsFake.forced) != 1 || ecsFake.forced[0] != inst.ID {
-		t.Fatalf("forced deployments = %v, want one of %s", ecsFake.forced, inst.ID)
+	if want := "i-" + inst.ID; len(cfn.ec2.rebooted) != 1 || cfn.ec2.rebooted[0] != want {
+		t.Fatalf("rebooted = %v, want %s", cfn.ec2.rebooted, want)
+	}
+	if len(ecsFake.forced) != 0 {
+		t.Fatalf("forced deployments = %v; an aven on an instance has no service", ecsFake.forced)
 	}
 	if cfn.createCalls != 1 {
 		t.Fatalf("CreateStack calls = %d; Rekey must not launch another stack", cfn.createCalls)
 	}
 }
 
+// An aven stack from before #768 is an ECS service, and is re-keyed as one:
+// a forced new deployment.
+func TestRekey_RestartsAnAvenFromBeforeInstancesAsAService(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	d := testDriver(cfn, ecsFake)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, "alloc-1", avenRequest())
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	cfn.stacks[inst.ID].outputs = []cftypes.Output{{OutputKey: aws.String("ServiceArn"), OutputValue: aws.String("arn:aws:ecs:test:service/" + inst.ID)}}
+	ecsFake.addService(inst.ID, nil)
+
+	if _, err := d.Rekey(ctx, inst.ID, "alloc-1", infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:fresh"}); err != nil {
+		t.Fatalf("rekey: %v", err)
+	}
+	if len(ecsFake.forced) != 1 || ecsFake.forced[0] != inst.ID || len(cfn.ec2.rebooted) != 0 {
+		t.Fatalf("forced = %v, rebooted = %v; want one forced deployment of %s", ecsFake.forced, cfn.ec2.rebooted, inst.ID)
+	}
+}
+
 func TestRekey_RefusesWhatItCannotRestart(t *testing.T) {
 	ecsFake := newFakeECS()
 	cfn := newFakeCFN(ecsFake)
-	d := ec2TestDriver(cfn, ecsFake)
+	d := testDriver(cfn, ecsFake)
 	ctx := context.Background()
 	req := infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven, Invitation: "karst-invite-v1:x"}
 	if _, err := d.Rekey(ctx, "karst-estavelle-alloc-1", "alloc-1", req); err == nil {
@@ -901,7 +999,7 @@ func TestRekey_RefusesWhatItCannotRestart(t *testing.T) {
 	if _, err := d.Rekey(ctx, inst.ID, "alloc-1", infraprovision.CreateRequest{Workload: infraprovision.WorkloadAven}); err == nil {
 		t.Fatal("re-keyed without an invitation")
 	}
-	if len(ecsFake.forced) != 0 {
-		t.Fatalf("forced deployments = %v after refusals", ecsFake.forced)
+	if len(ecsFake.forced) != 0 || len(cfn.ec2.rebooted) != 0 {
+		t.Fatalf("forced deployments = %v, reboots = %v after refusals", ecsFake.forced, cfn.ec2.rebooted)
 	}
 }

@@ -2737,7 +2737,7 @@ components:
         launch_gcp_network: {type: string}
         launch_gcp_subnetwork: {type: string}
         supports_allocation: {type: boolean, description: 'True if this connection''s type has a registered relay-allocation driver (ADR-0067) -- aws, nomad, kubernetes, azure and gcp today. The Allocate-a-relay connection picker should offer only connections where this is true; every other connection stays visible for registration/discovery but cannot be allocated against yet.'}
-        aven_capable: {type: boolean, description: 'Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set. GCP: false until the zone and machine type are set.'}
+        aven_capable: {type: boolean, description: 'Whether control can launch an aven on this connection. AWS (ADR-0072): false until the connection has a placement; any placement takes an aven, Fargate or EC2, as each aven is an EC2 instance of its own (#768). Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set. GCP: false until the zone and machine type are set.'}
         placements: {type: array, items: {$ref: '#/components/schemas/InfrastructureConnectionPlacement'}, description: 'ADR-0072. The locations an AWS connection launches in.'}
     InfrastructureConnectionPlacement:
       type: object
@@ -2756,7 +2756,7 @@ components:
         pull_credentials_secret_arn: {type: string}
         compute_type: {type: string, enum: [fargate, ec2]}
         ec2_capacity_provider: {type: string}
-        aven_capable: {type: boolean, description: True for ec2 with a capacity provider. Fargate cannot run an aven.}
+        aven_capable: {type: boolean, description: 'Always true since #768: an aven is an EC2 instance of its own in the placement''s subnet, whatever its compute type.'}
         created_at: {type: string, format: date-time}
     ApprovedImage:
       type: object

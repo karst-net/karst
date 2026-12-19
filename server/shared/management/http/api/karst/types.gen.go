@@ -3039,7 +3039,7 @@ type GroupLocation struct {
 
 // InfrastructureConnection defines model for InfrastructureConnection.
 type InfrastructureConnection struct {
-	// AvenCapable Whether control can launch an aven on this connection. AWS (ADR-0072): false when no placement runs on EC2 -- Fargate cannot run an aven (it needs /dev/net/tun, NET_ADMIN and host UDP 51820), and aven requests are refused unless the placement at their location is EC2. Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set. GCP: false until the zone and machine type are set.
+	// AvenCapable Whether control can launch an aven on this connection. AWS (ADR-0072): false until the connection has a placement; any placement takes an aven, Fargate or EC2, as each aven is an EC2 instance of its own (#768). Nomad: false until an aven job ID is set. Kubernetes: false until a namespace is set. Azure: false until the resource group, location, VM size and subnet are set. GCP: false until the zone and machine type are set.
 	AvenCapable      *bool      `json:"aven_capable,omitempty"`
 	CreatedAt        *time.Time `json:"created_at,omitempty"`
 	Id               *string    `json:"id,omitempty"`
@@ -3238,7 +3238,7 @@ type InfrastructureConnectionNomadLaunchDefaults struct {
 
 // InfrastructureConnectionPlacement ADR-0072. One location an AWS connection launches in -- a launch-defaults stack's outputs, keyed by where its subnet is.
 type InfrastructureConnectionPlacement struct {
-	// AvenCapable True for ec2 with a capacity provider. Fargate cannot run an aven.
+	// AvenCapable Always true since #768: an aven is an EC2 instance of its own in the placement's subnet, whatever its compute type.
 	AvenCapable         bool                                         `json:"aven_capable"`
 	ClusterArn          string                                       `json:"cluster_arn"`
 	ComputeType         InfrastructureConnectionPlacementComputeType `json:"compute_type"`
