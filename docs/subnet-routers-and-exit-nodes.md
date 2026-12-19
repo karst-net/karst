@@ -54,23 +54,37 @@ A node advertised as a route's aven needs, on Linux:
   `/proc/sys/net/ipv{4,6}/.../forwarding` itself if a route needs the family
   and the host has not already turned it on. It only flips what it needs: an
   IPv4-only route never touches the IPv6 sysctl.
-- **A `DOCKER-USER` accept rule for the return leg, if the host also runs
-  Docker.** Docker installs its own `ip filter` table with a `FORWARD` base
-  chain at `priority filter` (0) and **`policy drop`** — a *separate* table
-  from `karst_routes` (below), evaluated *after* it at the same `forward`
-  hook, since `karst_routes`'s own chain registers at `priority filter - 10`.
-  An `accept` verdict in `karst_routes` does not stop Docker's table from
-  independently evaluating — and, if nothing in `DOCKER-USER` matches,
-  dropping — the same packet. Docker's own docs call for exactly this: add
-  the host's own accept rules to `DOCKER-USER`, which runs before Docker's
-  own rules. The outbound leg needs `iifname "karst0" accept`; the **return**
-  leg needs the mirror, `oifname "karst0" accept` — easy to add only the
-  first and consider the host fixed, since outbound (client → aven →
-  internet) now visibly works while the return leg fails silently (issue
-  #345): the aven's own forwarding accept-rule counter increments, but
-  `karst0`'s kernel TX counter never does, because Docker's table drops it
-  one hook-priority later. `karstd` never touches `DOCKER-USER` itself — an
-  operator table, same as any other.
+- **An allow rule in any other forward chain with `policy drop`** — Docker's
+  `ip filter FORWARD`, ufw's (which shares that chain on a Docker host), or
+  firewalld's. Such a chain is a *separate* table from `karst_routes` (§2),
+  evaluated *after* it at the same `forward` hook, since `karst_routes`'s own
+  chain registers at `priority filter - 10`. An `accept` verdict in
+  `karst_routes` does not stop that table from independently evaluating and,
+  with nothing there allowing the Karst interface, dropping the same packet.
+  Both legs need allowing: outbound (`iifname "karst0"`) and return
+  (`oifname "karst0"`, usually covered by the chain's own
+  `ct state established,related accept`). Allowing only the outbound leg is
+  the trap #345 fell into: outbound visibly works while replies vanish.
+  `karstd` never edits an operator's tables; it detects the drop and reports
+  it instead (§5, issue #761).
+
+  **Make the rule persistent.** A rule added live with `nft add rule` is lost
+  on reboot, and one added to `DOCKER-USER` is also lost whenever Docker
+  restarts and rebuilds its table. That is how the #345 fix on the demo aven
+  silently undid itself (#761). Use the host firewall's own persistent
+  configuration:
+
+  - **ufw** (with or without Docker):
+    `ufw route allow in on karst0 out on <wan-interface> from <overlay-range>`,
+    once per egress interface. ufw's `before.rules` already accepts the
+    established return leg.
+  - **firewalld**: add `karst0` to a zone and add a policy that allows
+    forwarding from it to the egress zone, with `--permanent`.
+  - **Docker without ufw/firewalld**: add
+    `iifname "karst0" accept` and `oifname "karst0" accept` to `DOCKER-USER`
+    from something that runs after every Docker start, for example a
+    oneshot systemd unit with `After=docker.service` and
+    `PartOf=docker.service`.
 
 None of this is preflighted against a route that never arrives — readiness is
 reported per reconciliation, in `karst status`'s `[routing]` block
@@ -91,6 +105,11 @@ route the node is the aven for, it installs:
   reached the chain — an aven forwards authenticated overlay traffic to the
   one prefix it was authorized for, and nothing else. Enabling kernel
   forwarding does not turn the host into a general router.
+- a counter-only copy of both rules in a `delivered` chain on the same hook
+  at `priority 200`, after any ordinary operator chain (issue #761). It never
+  changes a verdict. A packet the `forward` chain accepted that never reaches
+  `delivered` was dropped by another table in between, which is how `karstd`
+  detects §1's missing allow rule (see §5).
 
 **With `masquerade = true`** (the common case), a `postrouting` NAT rule
 rewrites the source address of forwarded packets to the aven's own address
@@ -228,7 +247,16 @@ Unified configuration, APIs/UI and Estavelle lifecycle remain pending in #404.
 
 - **`karst status`** — the `[routing]` block reports `gateway_active`,
   `exit_route_active`, `selected_exit`, and the last aven readiness error,
-  if any; each `[[route]]` entry shows the route's role for this node
+  if any, in `gateway_error`. That includes, refreshed on every control sync
+  (about once a minute), `another forward chain drops traffic karst_routes
+  accepted: route <id> outbound|return (N accepted, 0 delivered)`, naming the
+  host's drop-policy forward chains: at least 8 packets on that leg were
+  accepted and none reached the `delivered` witness (§2). It clears once a
+  packet on that leg is delivered or the route is withdrawn. It is kept
+  across the table reinstalls that reset the counters, so a quiet period
+  after a netmap change does not hide it. Partial delivery is not reported,
+  since an operator may deliberately filter some destinations. A drop in a
+  chain registered after `priority 200` is not seen; each `[[route]]` entry shows the route's role for this node
   (`aven` or `recipient`), its kind (`subnet` or `exit`), and whether it
   is currently active.
 - **`karst aven exit list`** — every currently offered exit route and
@@ -255,14 +283,12 @@ Unified configuration, APIs/UI and Estavelle lifecycle remain pending in #404.
   lists the priority it is installed at), which is what keeps it from
   shadowing the host's own default route for control, estavelle, and TURN
   traffic.
-- **The outbound leg works (`tcpdump` on the aven's physical interface
-  shows a complete round trip) but the client never gets a reply, and
-  `ip -s link show karst0`'s `TX` counter never moves** even though
-  `nft list table inet karst_routes`'s own per-route `oifname "karst0" ct
-  state established,related accept` rules' counters do — this is §1's
-  Docker/`DOCKER-USER` gap (issue #345), not a `karstd` bug: check
-  `nft list ruleset` for an `ip`/`ip6` table with a `FORWARD` chain whose
-  `policy` is `drop` (Docker's, if installed, is the usual culprit;
-  firewalld and ufw install their own equivalents), and confirm
-  `DOCKER-USER` has an `oifname "karst0" accept` rule, not only the
-  `iifname "karst0"` one the outbound leg needs.
+- **`gateway_error` reports `another forward chain drops traffic
+  karst_routes accepted`, or traffic simply vanishes at the aven** (the
+  outbound leg's or the return leg's `karst_routes` counters climb while
+  `ip -s link show karst0`'s `TX` counter or the masquerade rule's counter
+  stays put). This is §1's missing allow rule (issues #345, #761), not a
+  `karstd` bug: the chains the message names (or `nft list ruleset`'s
+  `FORWARD` chains with `policy drop`) need an allow rule for the Karst
+  interface, made persistent as §1 describes. If it worked before a reboot
+  or Docker restart, a live-added rule was lost.

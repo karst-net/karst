@@ -4342,6 +4342,121 @@ fn a_recipient_reaches_a_subnet_entirely_through_its_peers_gateway_forwarding() 
     );
 }
 
+/// Issue #761: a host table whose `forward` chain has `policy drop` (Docker's
+/// or ufw's `ip filter FORWARD`, as on the demo aven) silently discards
+/// everything `karst_routes` accepts. The gateway must say so in
+/// `gateway_error` rather than report healthy forwarding, and must stop
+/// saying so once traffic is delivered again.
+#[test]
+#[ignore = "needs root, network namespaces and a Go toolchain"]
+fn a_gateway_reports_forwarding_that_another_tables_drop_policy_discards() {
+    if !have_prerequisites() {
+        return;
+    }
+    let (mut net, _pins, _ca) = start_routing_topology("fwddrop");
+    let gateway_ip = overlay_peer_address(&net, "b", NS_B);
+    let aven_handle = fixture_handle_for(&gateway_ip);
+    assert!(fixture_create_route(&RouteOfferBody {
+        route_id: "dest-lan",
+        prefix: DEST_PREFIX,
+        aven_handle: &aven_handle,
+        metric: 100,
+        masquerade: true,
+        keep_route: false,
+        enabled: None,
+    }));
+    net.stop_node("b", NS_B);
+    start_node(&mut net, "b", NS_B);
+    wait_for(
+        &net,
+        "node B's netmap to carry the route offer",
+        Duration::from_secs(30),
+        || {
+            let b = status(&net, "b", NS_B);
+            field(&b, "state").as_deref() == Some("established")
+                && field(&b, "offers").as_deref() != Some("0")
+        },
+    );
+
+    // The operator's firewall: a separate table, default-drop forwarding,
+    // no exception for the Karst interface.
+    must(&nsr(NS_A, &["nft", "add", "table", "ip", "hostfw"]));
+    must(&nsr(
+        NS_A,
+        &[
+            "nft",
+            "add",
+            "chain",
+            "ip",
+            "hostfw",
+            "FORWARD",
+            "{ type filter hook forward priority 0 ; policy drop ; }",
+        ],
+    ));
+
+    let listener = format!(
+        "import socket\n\
+         s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\n\
+         s.bind(('{DEST_HOST}',22)); s.listen(8)\n\
+         while True:\n\
+         \x20   c,_=s.accept(); c.sendall(b'behind the gateway'); c.close()\n"
+    );
+    net.spawn_service(NS_DEST, "python3", &["-c", &listener], "listener.log");
+    std::thread::sleep(Duration::from_millis(500));
+    // Port 22: the only one the fixture's ACL grants for this prefix. Each
+    // short attempt is a SYN plus a retransmit, so a handful of them is
+    // well past the detector's evidence threshold.
+    let attempts = |n: u32| {
+        let probe = format!(
+            "import socket,sys\n\
+             for _ in range({n}):\n\
+             \x20   try:\n\
+             \x20       s=socket.create_connection(('{DEST_HOST}',22),timeout=1.5)\n\
+             \x20       sys.stdout.write(s.recv(64).decode()); sys.exit(0)\n\
+             \x20   except OSError:\n\
+             \x20       pass\n\
+             sys.exit(1)\n"
+        );
+        Command::new("ip")
+            .args(["netns", "exec", NS_B, "python3", "-c", &probe])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    assert!(
+        !attempts(8),
+        "the destination was reachable through a host table with policy drop; \
+         the row does not model the black hole it claims to"
+    );
+    wait_for(
+        &net,
+        "the gateway to report the downstream drop",
+        // The check runs on the sync tick: every 60s, sooner on a push.
+        Duration::from_secs(150),
+        || {
+            field(&status(&net, "a", NS_A), "gateway_error").is_some_and(|e| {
+                e.contains("another forward chain drops traffic karst_routes accepted")
+                    && e.contains("route dest-lan outbound")
+                    && e.contains("ip hostfw FORWARD (priority 0)")
+            })
+        },
+    );
+
+    // The operator allows the Karst interface (here: by removing the drop).
+    must(&nsr(NS_A, &["nft", "delete", "table", "ip", "hostfw"]));
+    assert!(
+        attempts(5),
+        "the destination stayed unreachable after the host table was removed: {}",
+        status(&net, "a", NS_A)
+    );
+    wait_for(
+        &net,
+        "the gateway to clear the report once traffic is delivered",
+        // The check runs on the sync tick: every 60s, sooner on a push.
+        Duration::from_secs(150),
+        || field(&status(&net, "a", NS_A), "gateway_error").as_deref() == Some("None"),
+    );
+}
+
 /// **W7 item 3, "daemon crash"**: a gateway's forwarding state survives an
 /// abrupt kill and restart with no netmap change involved. `net.stop_node`
 /// sends `SIGKILL` (`Child::kill()`), not a graceful shutdown, so every
