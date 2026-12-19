@@ -295,3 +295,36 @@ func TestProjectRouteOffersSetsAvenOfflineOnlyOnTheRecipientOffer(t *testing.T) 
 		t.Fatalf("aven's own offer AvenOffline = true, want false: self is proof of a live session")
 	}
 }
+
+// Every exit shares 0.0.0.0/0, so the route's name is what lets a client
+// label one apart from another: control sends it -- but only to a node that
+// declared route_name_schema 1, since an older node would hash a named
+// netmap differently from NetmapVersion and be resent it on every sync.
+func TestProjectRouteOffersNamesRoutesOnlyForNodesThatDeclareIt(t *testing.T) {
+	route := effectiveRoute("exit-or", "0.0.0.0/0", "gateway-a")
+	route.NetID = "aven-demo-exit-or"
+	project := func() []*proto.KarstRouteOffer {
+		offers, skipped := projectRouteOffers(&types.NetworkMap{Routes: []*nbroute.Route{route}}, "client-a", nil)
+		if skipped != nil {
+			t.Fatal(skipped)
+		}
+		return offers
+	}
+
+	named := project()
+	withholdRouteNames(named, 1)
+	if got := named[0].GetName(); got != "aven-demo-exit-or" {
+		t.Fatalf("name = %q, want the route's network id", got)
+	}
+
+	legacy := project()
+	withholdRouteNames(legacy, 0)
+	if got := legacy[0].GetName(); got != "" {
+		t.Fatalf("name = %q sent to a node below route_name_schema 1", got)
+	}
+	unnamed := legacy[0]
+	if NetmapVersion(&proto.KarstNetmapResponse{Routes: []*proto.KarstRouteOffer{unnamed}}) ==
+		NetmapVersion(&proto.KarstNetmapResponse{Routes: named}) {
+		t.Fatal("a named offer hashed the same as its unnamed form")
+	}
+}

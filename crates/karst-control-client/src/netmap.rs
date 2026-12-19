@@ -171,6 +171,11 @@ fn push_routes(h: &mut Sha256, routes: &[RouteView<'_>]) {
         if route.retiring {
             push(h, b"retiring");
         }
+        // `KarstRouteOffer.name`: only when set, like `retiring` just above.
+        if !route.name.is_empty() {
+            push(h, b"name");
+            push(h, route.name.as_bytes());
+        }
     }
 }
 
@@ -275,6 +280,9 @@ pub struct RouteView<'a> {
     pub aven_offline: bool,
     /// ADR-0080 (#682). Hashed only when set, like `RelayView::retiring`.
     pub retiring: bool,
+    /// `KarstRouteOffer.name`. Hashed only when nonempty, like `retiring`:
+    /// control sends it only to a node declaring `route_name_schema >= 1`.
+    pub name: &'a str,
 }
 
 /// One structured resolver, as the version hash sees it — ADR-0034. Shared by

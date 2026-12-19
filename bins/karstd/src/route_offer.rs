@@ -116,6 +116,13 @@ pub struct Offer {
     /// [`select_effective`] and [`exit_owners`]; still used when it is the
     /// only one. `false` from a server that has not shipped the field.
     pub retiring: bool,
+    /// The route's operator-facing name, for labelling the offer in a
+    /// client (`KarstRouteOffer.name`): every exit shares `0.0.0.0/0`, so
+    /// without it two exits cannot be told apart. A display label only:
+    /// not validated and not compared between HA candidates, but part of
+    /// [`Offer::view`] (hashed only when set), so a rename reaches the node.
+    /// Empty from a server that has not shipped the field.
+    pub name: String,
 }
 
 impl Offer {
@@ -205,6 +212,7 @@ impl Offer {
             role,
             aven_offline: wire.aven_offline,
             retiring: wire.retiring,
+            name: wire.name,
         })
     }
 
@@ -229,6 +237,7 @@ impl Offer {
             pinned_egress_ip: self.pinned_egress_ip_text.clone(),
             aven_offline: self.aven_offline,
             retiring: self.retiring,
+            name: self.name.clone(),
         }
     }
 
@@ -268,6 +277,7 @@ impl Offer {
             pinned_egress_ip: &self.pinned_egress_ip_text,
             aven_offline: self.aven_offline,
             retiring: self.retiring,
+            name: &self.name,
         }
     }
 
@@ -458,7 +468,35 @@ mod tests {
             pinned_egress_ip: String::new(),
             aven_offline: false,
             retiring: false,
+            name: String::new(),
         }
+    }
+
+    /// `KarstRouteOffer.name` is carried through for clients to label an
+    /// offer with, survives the wire round trip, and reaches the hashed
+    /// view, so a rename moves the netmap version.
+    #[test]
+    fn name_round_trips_and_reaches_the_hashed_view() {
+        let mut named = wire(
+            "0.0.0.0/0",
+            pb::KarstRouteKind::Exit,
+            pb::KarstRouteRole::Recipient,
+        );
+        named.name = "aven-demo-exit-or".to_owned();
+        let unnamed = wire(
+            "0.0.0.0/0",
+            pb::KarstRouteKind::Exit,
+            pb::KarstRouteRole::Recipient,
+        );
+
+        let offer = Offer::from_wire(named.clone(), b"self").expect("named offer");
+        assert_eq!(offer.name, "aven-demo-exit-or");
+        assert_eq!(offer.to_wire(), named);
+
+        let plain = Offer::from_wire(unnamed, b"self").expect("unnamed offer");
+        assert!(plain.name.is_empty());
+        assert_eq!(offer.view().name, "aven-demo-exit-or");
+        assert_eq!(plain.view().name, "");
     }
 
     #[test]

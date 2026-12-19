@@ -117,5 +117,39 @@ try MainActor.assumeIsolated {
         "a merely-connecting selected exit (not offline) must keep its existing label; got: \(connectingTitles)"
     )
 
-    print("exit-node menu distinguishes confirmed-empty, unsynchronized, offered, and offline states")
+    // Several exits, as on a VM offered shannon's exit and three avens: all
+    // share 0.0.0.0/0, and only the selected exit's gateway carries it in its
+    // allowed IPs. Before route names, every entry read "Via shannon".
+    let several = StatusParser.parseJSON(#"""
+    {"interface":"karst0","peers":[
+      {"name":"shannon","allowed_ips":["100.93.107.8/32","0.0.0.0/0"]},
+      {"name":"ip-10-61-0-181","allowed_ips":["100.93.167.201/32"]},
+      {"name":"ip-10-63-0-104","allowed_ips":["100.93.41.78/32"]}],
+     "control":{"routing":{"selected_exit":"shannon-exit","routes":[
+      {"route_id":"shannon-exit","prefix":"0.0.0.0/0","kind":"exit","role":"recipient","active":true,"offline":false},
+      {"route_id":"or","name":"aven-demo-exit-or","prefix":"0.0.0.0/0","kind":"exit","role":"recipient","active":false,"offline":false},
+      {"route_id":"va","prefix":"0.0.0.0/0","kind":"exit","role":"recipient","active":false,"offline":false}]}}}
+    """#)
+    precondition(several.exitOffers.map(\.name) == [nil, "aven-demo-exit-or", nil])
+    precondition(
+        several.exitOffers.map(\.gatewayName) == ["shannon", nil, nil],
+        "only the active exit's gateway is known for certain; got: \(several.exitOffers.map(\.gatewayName))"
+    )
+    let severalTitles = titles(several)
+    for expected in ["Via shannon (0.0.0.0/0)", "aven-demo-exit-or (0.0.0.0/0)", "Exit route va (0.0.0.0/0)", "Exit node: shannon"] {
+        precondition(severalTitles.contains(expected), "missing \(expected); got: \(severalTitles)")
+    }
+    precondition(
+        severalTitles.filter { $0.hasPrefix("Via shannon") }.count == 1,
+        "no exit may borrow another's gateway label; got: \(severalTitles)"
+    )
+
+    // A named exit is titled by its name once active.
+    var namedActive = DaemonStatus()
+    namedActive.interface = "karst0"
+    namedActive.exitOffers = [ExitOffer(routeID: "or", prefix: "0.0.0.0/0", active: true, name: "aven-demo-exit-or", gatewayName: "ip-10-61-0-181")]
+    namedActive.selectedExit = "or"
+    precondition(titles(namedActive).contains("Exit node: aven-demo-exit-or"))
+
+    print("exit-node menu distinguishes confirmed-empty, unsynchronized, offered, and offline states, and labels each exit apart")
 }

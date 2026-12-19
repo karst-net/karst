@@ -49,7 +49,7 @@ enum ExitNodeMenu {
             submenu.addItem(off)
             submenu.addItem(NSMenuItem.separator())
             for offer in status.exitOffers {
-                let via = offer.gatewayName.map { "Via \($0)" } ?? "Exit route"
+                let via = label(for: offer)
                 // ADR-0074 (issue #629): a selected offer that is offline
                 // (every candidate aven behind it is) keeps failing closed
                 // the same as one still connecting -- `active` is false
@@ -73,11 +73,21 @@ enum ExitNodeMenu {
             }
         }
         let active = status.exitOffers.first(where: \.active)
-        let title = active.map { "Exit node: \($0.gatewayName ?? $0.prefix)" } ?? "Exit node: Off"
+        let title = active.map { "Exit node: \($0.name ?? $0.gatewayName ?? $0.prefix)" } ?? "Exit node: Off"
         let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         parent.submenu = submenu
         menu.addItem(NSMenuItem.separator())
         menu.addItem(parent)
+    }
+
+    /// What an offer is called in the submenu: the route's own name when
+    /// control sends one, else its gateway when that is known for certain,
+    /// else its route ID -- never a label two different exits could share,
+    /// which left every exit reading "Via <the selected exit's gateway>".
+    static func label(for offer: ExitOffer) -> String {
+        if let name = offer.name { return name }
+        if let gateway = offer.gatewayName { return "Via \(gateway)" }
+        return "Exit route \(offer.routeID)"
     }
 
     /// The line shown in place of an offer list when there is nothing to

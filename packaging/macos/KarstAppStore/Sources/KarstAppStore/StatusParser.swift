@@ -57,8 +57,17 @@ struct ExitOffer: Equatable {
     /// session, and control kept the offer instead of withdrawing it —
     /// ADR-0074 (issue #629), `control.routing.routes[].offline`.
     var offline = false
-    /// The gateway peer's name, when one of this device's peers carries the
-    /// offer's prefix in its allowed IPs; nil if none does yet.
+    /// The route's operator-facing name (`control.routing.routes[].name`,
+    /// `KarstRouteOffer.name`), for example `aven-demo-exit-or`; nil from an
+    /// agent or control that predates it. Every exit shares `0.0.0.0/0`, so
+    /// this is what tells one apart from another.
+    var name: String?
+    /// The gateway peer's name, when it can be told for certain: a peer
+    /// carries the offer's prefix in its allowed IPs, and either no other
+    /// exit shares that prefix or this offer is the active one. Several
+    /// exits all share `0.0.0.0/0`, and only the selected one's gateway
+    /// carries it, so the bare prefix lookup would name that one gateway for
+    /// every exit offered.
     var gatewayName: String?
 }
 
@@ -127,9 +136,18 @@ enum StatusParser {
             offer.prefix = route["prefix"] as? String ?? ""
             offer.active = route["active"] as? Bool ?? false
             offer.offline = route["offline"] as? Bool ?? false
-            offer.gatewayName = gatewayByPrefix[offer.prefix]
+            if let name = route["name"] as? String, !name.isEmpty {
+                offer.name = name
+            }
             if !offer.routeID.isEmpty {
                 status.exitOffers.append(offer)
+            }
+        }
+        let sharedPrefixes = Dictionary(grouping: status.exitOffers, by: \.prefix).filter { $0.value.count > 1 }.keys
+        for index in status.exitOffers.indices {
+            let offer = status.exitOffers[index]
+            if offer.active || !sharedPrefixes.contains(offer.prefix) {
+                status.exitOffers[index].gatewayName = gatewayByPrefix[offer.prefix]
             }
         }
         return status

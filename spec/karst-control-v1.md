@@ -426,7 +426,8 @@ each route's LP(route_id, prefix, gateway_id) || BE32(metric) ||
              BE32(keep_route ? 1 : 0) || BE32(role) ||
              LP(dns_zone) || LP(pinned_egress_ip) ||
              BE32(aven_offline ? 1 : 0)
-             [|| LP("retiring") when retiring] ||
+             [|| LP("retiring") when retiring]
+             [|| LP("name") || LP(name) when name is nonempty] ||
 LP("karst-dns") ||
 LP(dns_config.zone) || BE32(dns_config.magic_dns ? 1 : 0) ||
 LP(dns_config.nameservers[0]) || ... ||
@@ -538,6 +539,16 @@ has no retiring resource and keeps exactly the version it had before this
 field existed, and such a node goes on agreeing with the server.
 `retiring_schema` itself is excluded from the hash, as the other schema
 declarations are. No existing version value changes.
+
+**Compatibility note (2026-12-19).** `LP("name") || LP(name)` follows a
+route's other terms when `KarstRouteOffer.name` is set: the route's
+operator-facing name, which clients label an offer with, since every exit
+shares `0.0.0.0/0`. Nothing is added when it is empty. Hashed only when set,
+for the same reason as `retiring`: control sends a name only to a node
+declaring `route_name_schema >= 1`, so every netmap an older node receives
+keeps exactly the version it had before, while a rename still moves the
+version for a node that shows names. `route_name_schema` itself is excluded
+from the hash. No existing version value changes.
 
 ---
 

@@ -54,6 +54,7 @@ func TestNetmapVersionCoversEveryRouteOfferField(t *testing.T) {
 		"role":             func(r *proto.KarstRouteOffer) { r.Role = proto.KarstRouteRole_KARST_ROUTE_ROLE_AVEN },
 		"dns zone":         func(r *proto.KarstRouteOffer) { r.DnsZone = "legacy.example.internal" },
 		"pinned egress ip": func(r *proto.KarstRouteOffer) { r.PinnedEgressIp = "203.0.113.10" },
+		"name":             func(r *proto.KarstRouteOffer) { r.Name = "aven-demo-exit-or" },
 	}
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
