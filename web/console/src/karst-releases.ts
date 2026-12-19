@@ -12,10 +12,12 @@
  * admin still reviews and can edit before approving, never something that
  * flows into provisioning directly.
  *
+ * The Devices page's "Download Karst" link (machines.tsx) also uses it,
+ * through `karstDownloadUrl`, to link the newest release.
+ *
  * Fetched directly from GitHub's public Releases API: no backend
- * involvement, no auth needed for a public repo, and it is exactly the
- * same source the existing "Download Karst" link (Devices page,
- * machines.tsx) already points at.
+ * involvement, and no auth needed for a public repo. Pre-releases are
+ * included: every release so far is one.
  */
 export async function recentKarstReleases(): Promise<string[]> {
   const response = await fetch("https://api.github.com/repos/karst-net/karst/releases?per_page=15");
@@ -25,4 +27,15 @@ export async function recentKarstReleases(): Promise<string[]> {
     .filter(release => !release.draft)
     .sort((a, b) => (b.published_at ?? "").localeCompare(a.published_at ?? ""))
     .map(release => release.tag_name);
+}
+
+/** Every release, the page the "Download Karst" link falls back to. */
+export const KARST_RELEASES_URL = "https://github.com/karst-net/karst/releases";
+
+/** The page for the newest release in `tags` (newest first, as
+ * `recentKarstReleases` returns them), or every release when there is
+ * none. Not GitHub's `releases/latest`: that never resolves to a
+ * pre-release, so it 404s while every release is one (#765). */
+export function karstDownloadUrl(tags: readonly string[]): string {
+  return tags.length > 0 ? `${KARST_RELEASES_URL}/tag/${encodeURIComponent(tags[0])}` : KARST_RELEASES_URL;
 }
