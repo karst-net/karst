@@ -379,10 +379,70 @@ pub fn local_addresses() -> Result<Vec<std::net::IpAddr>, TunError> {
         op: "socket(AF_NETLINK)",
         source,
     })?;
-    sys::local_addresses(sock.as_fd(), 1).map_err(|source| TunError::Netlink {
+    sys::local_addresses(sock.as_fd(), 1)
+        .map(|addresses| addresses.into_iter().map(|(ip, _)| ip).collect())
+        .map_err(|source| TunError::Netlink {
+            op: "RTM_GETADDR",
+            source,
+        })
+}
+
+/// One of the host's addresses, with the interface that holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalAddress {
+    /// The address, as [`local_addresses`] reports it.
+    pub ip: std::net::IpAddr,
+    /// The interface's name (`eth0`, `docker0`), or `None` where it is not
+    /// known: always on macOS and Windows (see [`local_interface_addresses`]),
+    /// and on Linux for an interface removed while it was being read.
+    pub interface: Option<String>,
+}
+
+/// [`local_addresses`], each with the name of the interface that holds it.
+///
+/// **Names are read on Linux only.** The caller uses them to leave out
+/// host-local bridges, such as Docker's `docker0` or libvirt's `virbr0`, whose
+/// subnets every host reuses. Those bridges exist on Linux hosts; Docker
+/// Desktop and its kind on macOS and Windows keep theirs inside a VM, so the
+/// host never holds their addresses. Elsewhere every `interface` is `None`.
+///
+/// # Errors
+/// As [`local_addresses`].
+#[cfg(target_os = "linux")]
+pub fn local_interface_addresses() -> Result<Vec<LocalAddress>, TunError> {
+    use std::os::fd::AsFd as _;
+
+    let sock = sys::netlink_socket().map_err(|source| TunError::Netlink {
+        op: "socket(AF_NETLINK)",
+        source,
+    })?;
+    let addresses = sys::local_addresses(sock.as_fd(), 1).map_err(|source| TunError::Netlink {
         op: "RTM_GETADDR",
         source,
-    })
+    })?;
+    Ok(addresses
+        .into_iter()
+        .map(|(ip, index)| LocalAddress {
+            ip,
+            interface: sys::interface_name(index),
+        })
+        .collect())
+}
+
+/// [`local_addresses`], each with the name of the interface that holds it:
+/// on this platform, none. See the Linux version for why.
+///
+/// # Errors
+/// As [`local_addresses`].
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn local_interface_addresses() -> Result<Vec<LocalAddress>, TunError> {
+    Ok(local_addresses()?
+        .into_iter()
+        .map(|ip| LocalAddress {
+            ip,
+            interface: None,
+        })
+        .collect())
 }
 
 /// Every global-scope unicast address this host currently holds.
