@@ -704,6 +704,20 @@ const server = http.createServer((request, response) => {
       return json(response, 200, allocation);
     });
   }
+  // #771: forget a failed allocation whose cloud is gone; the mock only
+  // records the request, as deprovision does.
+  const avenForgetMatch = karst.match(/^\/aven-allocations\/([^/]+)\/forget$/);
+  if (avenForgetMatch && method === "POST") {
+    return readBody(request).then((body) => {
+      const allocation = avenAllocations.find((item) => item.id === avenForgetMatch[1]);
+      if (!allocation) return error(response, 404, "not_found", "aven allocation not found");
+      if (body.acknowledge_untracked_cloud_resources !== true) return error(response, 400, "invalid_argument", "acknowledge that anything still running in the cloud will no longer be tracked");
+      if (body.revision !== allocation.revision) return error(response, 409, "already_exists", "allocation changed; reload before retrying");
+      if (allocation.state !== "failed") return error(response, 422, "invalid_argument", "only a failed allocation can be forgotten; deprovision it instead");
+      allocation.state = "revoking"; allocation.cloud_teardown_skipped = true; allocation.revision += 1; allocation.updated_at = new Date().toISOString();
+      return json(response, 200, allocation);
+    });
+  }
   // #687: make-before-break version change. The mock only records the
   // request; nothing advances replacement_state on its own.
   const avenReplaceMatch = karst.match(/^\/aven-allocations\/([^/]+)\/(replace|retry-replacement)$/);
@@ -759,6 +773,20 @@ const server = http.createServer((request, response) => {
       if (body.revision !== allocation.revision) return error(response, 409, "already_exists", "allocation changed; reload before retrying");
       if (allocation.state !== "ready" && allocation.state !== "failed") return error(response, 422, "invalid_argument", "allocation is still in progress");
       allocation.state = "revoking"; allocation.revision += 1; allocation.updated_at = new Date().toISOString();
+      return json(response, 200, allocation);
+    });
+  }
+  // #771: forget a failed allocation whose cloud is gone; the mock only
+  // records the request, as deprovision does.
+  const allocationForgetMatch = karst.match(/^\/estavelle-allocations\/([^/]+)\/forget$/);
+  if (allocationForgetMatch && method === "POST") {
+    return readBody(request).then((body) => {
+      const allocation = relayAllocations.find((item) => item.id === allocationForgetMatch[1]);
+      if (!allocation) return error(response, 404, "not_found", "estavelle allocation not found");
+      if (body.acknowledge_untracked_cloud_resources !== true) return error(response, 400, "invalid_argument", "acknowledge that anything still running in the cloud will no longer be tracked");
+      if (body.revision !== allocation.revision) return error(response, 409, "already_exists", "allocation changed; reload before retrying");
+      if (allocation.state !== "failed") return error(response, 422, "invalid_argument", "only a failed allocation can be forgotten; deprovision it instead");
+      allocation.state = "revoking"; allocation.cloud_teardown_skipped = true; allocation.revision += 1; allocation.updated_at = new Date().toISOString();
       return json(response, 200, allocation);
     });
   }

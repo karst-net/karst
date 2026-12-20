@@ -86,6 +86,13 @@ export function EstavelleServices() {
     if (!confirm(`Deprovision the ${allocation.name} allocation? This withdraws its access grant before the host is destroyed.`)) return;
     void run(() => api.deprovisionEstavelleAllocation(allocation.id!, allocation.revision!), `${allocation.name} deprovisioning requested.`);
   };
+  // #771: when the connection's cloud can no longer be reached, every
+  // deprovision fails at the driver; forgetting skips the cloud half.
+  const forgetAllocation = (allocation: EstavelleAllocation) => {
+    if (!allocation.id || allocation.revision === undefined) return;
+    if (!confirm(`Forget the ${allocation.name} allocation? Use this only when its cloud can no longer be reached, so deprovisioning keeps failing. Karst withdraws its access grant and deenrolls the estavelle, but does not destroy its host: anything still running in the cloud is no longer tracked by Karst, and must be removed there by hand.`)) return;
+    void run(() => api.forgetEstavelleAllocation(allocation.id!, allocation.revision!), `${allocation.name} is being forgotten. Remove anything still running in the cloud by hand.`);
+  };
   const removeAllocation = (allocation: EstavelleAllocation) => {
     if (!allocation.id || allocation.revision === undefined) return;
     if (!confirm(`Remove the ${allocation.name} allocation record?`)) return;
@@ -150,6 +157,7 @@ export function EstavelleServices() {
           const replacement = replacementStatus(allocation);
           const canDeprovision = allocation.state === "ready" || allocation.state === "failed";
           const canRemove = allocation.state === "requested" || allocation.state === "deprovisioned";
+          const canForget = allocation.state === "failed";
           // Issue #560: only offer a fresh replacement from a ready
           // allocation with nothing already in flight; a failed one must
           // be retried or left alone, never started over.
@@ -171,7 +179,7 @@ export function EstavelleServices() {
               {outdated && <><br /><Status state="warning" label={`Update available: ${latestRelease}`} /></>}</td>
             <td>{groups.error ? "Group names unavailable" : allocation.permitted_groups.map(id => groups.value?.find(group => group.id === id)?.name ?? "Unavailable group").join(", ")}</td>
             <td><Status state={status.state} label={status.label} />{replacement && <><br /><Status state={replacement.state} label={replacement.label} /></>}</td>
-            <td>{canDeprovision && <button onClick={() => deprovisionAllocation(allocation)}>Deprovision</button>}{canChangeVersion && <button className={outdated ? "primary" : undefined} onClick={() => { setMessage(undefined); setDesiredImage(""); setReplaceRequirements(emptyReplaceRequirements); setReplaceDraft(allocation); }}>Change version{outdated ? " (update available)" : ""}</button>}{canRetryReplacement && <button onClick={() => retryReplacement(allocation)}>Retry replacement</button>}{canRemove && <button className="danger" onClick={() => removeAllocation(allocation)}>Remove</button>}</td>
+            <td>{canDeprovision && <button onClick={() => deprovisionAllocation(allocation)}>Deprovision</button>}{canForget && <button className="danger" onClick={() => forgetAllocation(allocation)}>Forget</button>}{canChangeVersion && <button className={outdated ? "primary" : undefined} onClick={() => { setMessage(undefined); setDesiredImage(""); setReplaceRequirements(emptyReplaceRequirements); setReplaceDraft(allocation); }}>Change version{outdated ? " (update available)" : ""}</button>}{canRetryReplacement && <button onClick={() => retryReplacement(allocation)}>Retry replacement</button>}{canRemove && <button className="danger" onClick={() => removeAllocation(allocation)}>Remove</button>}</td>
           </tr>;
         })}
       </Rows>}

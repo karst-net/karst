@@ -870,3 +870,87 @@ func TestHealth_WithoutSessionsAnAvenIsNeverDegraded(t *testing.T) {
 	tick(t, e, deps)
 	require.Equal(t, StateReady, current(t, e, a.ID).State)
 }
+
+// GitHub issue #771: once an allocation's cloud credentials are gone, every
+// deprovision fails at the driver and the row is stuck in failed. Forget
+// removes what control holds -- routes, key, peer, group -- without calling
+// the driver, and leaves the row deprovisioned so it can be deleted.
+func TestForget_RemovesControlStateWithoutCallingTheCloud(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	a := readyThenRevoked(t, e, accounts, deps)
+
+	driver.destroyErr = errors.New("api error InvalidClientTokenId: The security token included in the request is invalid")
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateFailed, a.State)
+	require.Contains(t, a.FailureReason, "InvalidClientTokenId")
+	require.Contains(t, accounts.groups, a.GroupID)
+
+	// A plain deprovision only fails again.
+	_, err := e.store.RequestDeprovision(scoped(), a.ID, a.Revision)
+	require.NoError(t, err)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateFailed, a.State)
+	require.False(t, a.CloudTeardownSkipped)
+	calls := len(driver.destroyed)
+
+	forgotten, err := e.store.RequestForget(scoped(), a.ID, a.Revision)
+	require.NoError(t, err)
+	require.Equal(t, StateRevoking, forgotten.State)
+	require.True(t, forgotten.CloudTeardownSkipped)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateDeprovisioned, a.State, a.FailureReason)
+	require.True(t, a.CloudTeardownSkipped, "the row records that the cloud half was skipped")
+	require.Len(t, driver.destroyed, calls, "forget never calls the driver")
+	require.Empty(t, accounts.routes)
+	require.Empty(t, accounts.keys)
+	require.Empty(t, accounts.peers)
+	require.Empty(t, accounts.groups)
+
+	require.NoError(t, e.store.Delete(scoped(), a.ID, a.Revision))
+	has, err := e.store.HasNonTerminalAllocations(context.Background(), a.AccountID, a.InfraConnectionID)
+	require.NoError(t, err)
+	require.False(t, has, "the connection is free to delete")
+}
+
+// Forget is only for an allocation that has already failed; anything else
+// goes through deprovision, which tears the cloud down too. A later plain
+// deprovision of a forgotten-then-failed row calls the cloud again.
+func TestForget_IsRefusedUnlessFailedAndClearedByADeprovision(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	created, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+	tick(t, e, deps)
+	accounts.enroll(current(t, e, created.ID).GroupID)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	a := current(t, e, created.ID)
+	require.Equal(t, StateReady, a.State)
+
+	_, err = e.store.RequestForget(scoped(), a.ID, a.Revision)
+	require.ErrorIs(t, err, ErrInvalid)
+	_, err = e.store.RequestForget(scoped(), a.ID, a.Revision+1)
+	require.ErrorIs(t, err, ErrExists)
+
+	// Fail the control-side half of a forget, then deprovision normally.
+	revoking, err := e.store.Transition(scoped(), a.ID, a.Revision, StateReady, StateRevoking, Progress{Reason: "test", SkipCloudTeardown: true})
+	require.NoError(t, err)
+	require.True(t, revoking.CloudTeardownSkipped)
+	failed, err := e.store.Transition(scoped(), a.ID, revoking.Revision, StateRevoking, StateFailed, Progress{Reason: "list routes: boom"})
+	require.NoError(t, err)
+	deprovisioning, err := e.store.RequestDeprovision(scoped(), a.ID, failed.Revision)
+	require.NoError(t, err)
+	require.False(t, deprovisioning.CloudTeardownSkipped, "a plain deprovision tears the cloud down again")
+	tick(t, e, deps)
+	tick(t, e, deps)
+	require.Equal(t, StateDeprovisioned, current(t, e, a.ID).State)
+	require.Equal(t, []string{driver.instanceID}, driver.destroyed)
+}

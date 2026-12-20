@@ -28,11 +28,19 @@ export function AvenAllocations() {
     if (!confirm(`Deprovision ${allocation.name}? Its routes are withdrawn and its peer removed first, then the instance is destroyed. Clients using it as their exit lose internet access through it immediately.`)) return;
     void run(() => api.deprovisionAvenAllocation(allocation.id!, allocation.revision!), `${allocation.name} deprovisioning requested.`);
   };
+  // #771: when the connection's cloud can no longer be reached, every
+  // deprovision fails at the driver; forgetting skips the cloud half.
+  const forget = (allocation: AvenAllocation) => {
+    if (!confirm(`Forget ${allocation.name}? Use this only when its cloud can no longer be reached, so deprovisioning keeps failing. Karst withdraws its routes and removes its key, peer and group, but does not destroy its instance or release its egress address: anything still running in the cloud is no longer tracked by Karst, and must be removed there by hand.`)) return;
+    void run(() => api.forgetAvenAllocation(allocation.id!, allocation.revision!), `${allocation.name} is being forgotten. Remove anything still running in the cloud by hand.`);
+  };
   const retryReplacement = (allocation: AvenAllocation) => {
     void run(() => api.retryAvenAllocationReplacement(allocation.id!, allocation.revision!), `${allocation.name} version change resumed from ${allocation.replacement_failed_step ?? "where it stopped"}.`);
   };
   const remove = (allocation: AvenAllocation) => {
-    if (!confirm(`Remove the ${allocation.name} record? Nothing it created remains.`)) return;
+    if (!confirm(allocation.cloud_teardown_skipped
+      ? `Remove the ${allocation.name} record? It was forgotten, so anything it left in the cloud is untracked.`
+      : `Remove the ${allocation.name} record? Nothing it created remains.`)) return;
     void run(() => api.deleteAvenAllocation(allocation.id!, allocation.revision!), `${allocation.name} record was removed.`);
   };
 
@@ -49,6 +57,7 @@ export function AvenAllocations() {
           const status = avenAllocationStatus(allocation);
           const canDeprovision = allocation.state === "ready" || allocation.state === "degraded" || allocation.state === "rekeying" || allocation.state === "failed";
           const canRemove = allocation.state === "requested" || allocation.state === "deprovisioned";
+          const canForget = allocation.state === "failed";
           const replacement = avenReplacementStatus(allocation);
           // #687: only a ready aven with no replacement in existence; a
           // failed one is resumed, never restarted.
@@ -64,6 +73,7 @@ export function AvenAllocations() {
               {canChangeVersion && <button onClick={() => { setMessage(undefined); setChangingVersion(allocation); }}>Change version</button>}
               {canRetryReplacement && <button onClick={() => retryReplacement(allocation)}>Retry replacement</button>}
               {canDeprovision && <button onClick={() => deprovision(allocation)}>Deprovision</button>}
+              {canForget && <button className="danger" onClick={() => forget(allocation)}>Forget</button>}
               {canRemove && <button className="danger" onClick={() => remove(allocation)}>Remove</button>}
             </div></td>
           </tr>;

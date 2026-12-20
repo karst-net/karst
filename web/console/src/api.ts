@@ -280,6 +280,7 @@ export const api = {
   avenAllocations: () => request<AvenAllocation[]>("/aven-allocations"),
   allocateAven: (draft: AvenAllocationRequest) => request<AvenAllocation>("/aven-allocations", { method: "POST", body: body(draft) }),
   deprovisionAvenAllocation: (id: string, revision: number) => request<AvenAllocation>(`/aven-allocations/${encodeURIComponent(id)}/deprovision`, { method: "POST", body: body({ revision, acknowledge_deprovision: true }) }),
+  forgetAvenAllocation: (id: string, revision: number) => request<AvenAllocation>(`/aven-allocations/${encodeURIComponent(id)}/forget`, { method: "POST", body: body({ revision, acknowledge_untracked_cloud_resources: true }) }),
   deleteAvenAllocation: (id: string, revision: number) => request<void>(`/aven-allocations/${encodeURIComponent(id)}?revision=${revision}`, { method: "DELETE" }),
   // #687: move a ready aven to another karstd image, make-before-break. Its
   // state, group and routes never change, only replacement_state.
@@ -290,6 +291,7 @@ export const api = {
   estavelleAllocations: () => request<EstavelleAllocation[]>("/estavelle-allocations"),
   allocateEstavelle: (draft: EstavelleAllocationDraft) => request<EstavelleAllocation>("/estavelle-allocations", { method: "POST", body: body(draft) }),
   deprovisionEstavelleAllocation: (id: string, revision: number) => request<EstavelleAllocation>(`/estavelle-allocations/${encodeURIComponent(id)}/deprovision`, { method: "POST", body: body({ revision, acknowledge_deprovision: true }) }),
+  forgetEstavelleAllocation: (id: string, revision: number) => request<EstavelleAllocation>(`/estavelle-allocations/${encodeURIComponent(id)}/forget`, { method: "POST", body: body({ revision, acknowledge_untracked_cloud_resources: true }) }),
   deleteEstavelleAllocation: (id: string, revision: number) => request<void>(`/estavelle-allocations/${encodeURIComponent(id)}?revision=${revision}`, { method: "DELETE" }),
   // Issue #560: zero-downtime version replacement -- name a desired image/
   // version different from the one currently running; the in-process

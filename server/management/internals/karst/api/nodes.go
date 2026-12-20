@@ -3752,6 +3752,11 @@ func (h *handler) infraConnectionsDelete(w http.ResponseWriter, r *http.Request)
 	if err := h.infraConnections.Delete(r.Context(), mux.Vars(r)["connectionId"]); errors.Is(err, infraconnections.ErrNotFound) {
 		util.WriteError(r.Context(), status.Errorf(status.NotFound, "infrastructure connection not found"), w)
 		return
+	} else if errors.Is(err, infraconnections.ErrInvalid) {
+		// Still referenced by an allocation (#771): the caller can act on
+		// this, so it is a 422 with the reason, not a 500.
+		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "%s", err), w)
+		return
 	} else if err != nil {
 		util.WriteError(r.Context(), err, w)
 		return

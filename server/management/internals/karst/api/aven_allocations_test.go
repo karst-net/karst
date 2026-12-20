@@ -93,6 +93,7 @@ func TestAvenAllocationAPIIsAdminOnly(t *testing.T) {
 			for _, call := range []struct{ method, path, body string }{
 				{http.MethodPost, "", avenDraft},
 				{http.MethodPost, "/x/deprovision", `{"revision":1,"acknowledge_deprovision":true}`},
+				{http.MethodPost, "/x/forget", `{"revision":1,"acknowledge_untracked_cloud_resources":true}`},
 				{http.MethodDelete, "/x?revision=1", ""},
 				{http.MethodPut, "/x/replace", `{"revision":1,"desired_image":"v2"}`},
 				{http.MethodPost, "/x/retry-replacement", `{"revision":1}`},
@@ -140,4 +141,28 @@ func TestAvenAllocationAPIReplacesAReadyAvensVersion(t *testing.T) {
 	var retried avenalloc.Allocation
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &retried))
 	require.Equal(t, avenalloc.ReplacementStateAdmitting, retried.ReplacementState)
+}
+
+// #771: a failed allocation whose cloud is gone is forgotten through the
+// API, which needs an acknowledgement and refuses anything not failed.
+func TestAvenAllocationAPIForgetsAFailedAllocation(t *testing.T) {
+	router, _, db := avenAllocationRouterWithDB(t, types.UserRoleAdmin)
+	w := avenRequest(router, http.MethodPost, "", avenDraft)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var created avenalloc.Allocation
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+
+	w = avenRequest(router, http.MethodPost, "/"+created.ID+"/forget", fmt.Sprintf(`{"revision":%d,"acknowledge_untracked_cloud_resources":true}`, created.Revision))
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, "only a failed allocation: %s", w.Body.String())
+
+	require.NoError(t, db.Model(&avenalloc.Allocation{}).Where("id = ?", created.ID).
+		Updates(map[string]any{"state": avenalloc.StateFailed, "failed_step": avenalloc.StateDeprovisioning, "failure_reason": "InvalidClientTokenId"}).Error)
+	w = avenRequest(router, http.MethodPost, "/"+created.ID+"/forget", fmt.Sprintf(`{"revision":%d}`, created.Revision))
+	require.Equal(t, http.StatusBadRequest, w.Code, "needs an acknowledgement: %s", w.Body.String())
+	w = avenRequest(router, http.MethodPost, "/"+created.ID+"/forget", fmt.Sprintf(`{"revision":%d,"acknowledge_untracked_cloud_resources":true}`, created.Revision))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var forgotten avenalloc.Allocation
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &forgotten))
+	require.Equal(t, avenalloc.StateRevoking, forgotten.State)
+	require.True(t, forgotten.CloudTeardownSkipped)
 }
