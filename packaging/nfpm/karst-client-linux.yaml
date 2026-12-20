@@ -55,6 +55,6 @@ contents:
       mode: 0700
 
 scripts:
-  postinstall: packaging/scripts/postinstall.sh
+  postinstall: packaging/scripts/postinstall-karstd.sh
   preremove: packaging/scripts/preremove-karstd.sh
   postremove: packaging/scripts/postremove.sh
