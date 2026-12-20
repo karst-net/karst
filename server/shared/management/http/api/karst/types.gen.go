@@ -1785,6 +1785,21 @@ func (e DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovision) Valid() bool {
 	}
 }
 
+// Defines values for ForgetAvenAllocationJSONBodyAcknowledgeUntrackedCloudResources.
+const (
+	ForgetAvenAllocationJSONBodyAcknowledgeUntrackedCloudResourcesTrue ForgetAvenAllocationJSONBodyAcknowledgeUntrackedCloudResources = true
+)
+
+// Valid indicates whether the value is a known member of the ForgetAvenAllocationJSONBodyAcknowledgeUntrackedCloudResources enum.
+func (e ForgetAvenAllocationJSONBodyAcknowledgeUntrackedCloudResources) Valid() bool {
+	switch e {
+	case ForgetAvenAllocationJSONBodyAcknowledgeUntrackedCloudResourcesTrue:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CommitRootRenameJSONBodyConfirmNoAliases.
 const (
 	CommitRootRenameJSONBodyConfirmNoAliasesTrue CommitRootRenameJSONBodyConfirmNoAliases = true
@@ -1809,6 +1824,21 @@ const (
 func (e DeprovisionEstavelleAllocationJSONBodyAcknowledgeDeprovision) Valid() bool {
 	switch e {
 	case DeprovisionEstavelleAllocationJSONBodyAcknowledgeDeprovisionTrue:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ForgetEstavelleAllocationJSONBodyAcknowledgeUntrackedCloudResources.
+const (
+	ForgetEstavelleAllocationJSONBodyAcknowledgeUntrackedCloudResourcesTrue ForgetEstavelleAllocationJSONBodyAcknowledgeUntrackedCloudResources = true
+)
+
+// Valid indicates whether the value is a known member of the ForgetEstavelleAllocationJSONBodyAcknowledgeUntrackedCloudResources enum.
+func (e ForgetEstavelleAllocationJSONBodyAcknowledgeUntrackedCloudResources) Valid() bool {
+	switch e {
+	case ForgetEstavelleAllocationJSONBodyAcknowledgeUntrackedCloudResourcesTrue:
 		return true
 	default:
 		return false
@@ -2119,7 +2149,9 @@ type AuthorityStatus string
 
 // AvenAllocation defines model for AvenAllocation.
 type AvenAllocation struct {
-	CreatedAt *time.Time `json:"created_at,omitempty"`
+	// CloudTeardownSkipped #771: set when the allocation was forgotten rather than deprovisioned, so its cloud resources were never torn down and are no longer tracked.
+	CloudTeardownSkipped *bool      `json:"cloud_teardown_skipped,omitempty"`
+	CreatedAt            *time.Time `json:"created_at,omitempty"`
 
 	// DesiredImage #687: the image a replacement in flight is moving to. Empty when none is.
 	DesiredImage *string `json:"desired_image,omitempty"`
@@ -2711,7 +2743,9 @@ type EstavelleAlertFeed struct {
 
 // EstavelleAllocation defines model for EstavelleAllocation.
 type EstavelleAllocation struct {
-	CreatedAt *time.Time `json:"created_at,omitempty"`
+	// CloudTeardownSkipped #771: set when the allocation was forgotten rather than deprovisioned, so its cloud resources were never torn down and are no longer tracked.
+	CloudTeardownSkipped *bool      `json:"cloud_teardown_skipped,omitempty"`
+	CreatedAt            *time.Time `json:"created_at,omitempty"`
 
 	// DesiredImage Issue #560: the image/version a replacement is targeting, once one has been requested -- empty when no replacement has ever been requested.
 	DesiredImage *string `json:"desired_image,omitempty"`
@@ -3906,6 +3940,15 @@ type DeprovisionAvenAllocationJSONBody struct {
 // DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovision defines parameters for DeprovisionAvenAllocation.
 type DeprovisionAvenAllocationJSONBodyAcknowledgeDeprovision bool
 
+// ForgetAvenAllocationJSONBody defines parameters for ForgetAvenAllocation.
+type ForgetAvenAllocationJSONBody struct {
+	AcknowledgeUntrackedCloudResources ForgetAvenAllocationJSONBodyAcknowledgeUntrackedCloudResources `json:"acknowledge_untracked_cloud_resources"`
+	Revision                           int                                                            `json:"revision"`
+}
+
+// ForgetAvenAllocationJSONBodyAcknowledgeUntrackedCloudResources defines parameters for ForgetAvenAllocation.
+type ForgetAvenAllocationJSONBodyAcknowledgeUntrackedCloudResources bool
+
 // ReplaceAvenAllocationJSONBody defines parameters for ReplaceAvenAllocation.
 type ReplaceAvenAllocationJSONBody struct {
 	// DesiredImage The image to move to. A bare release tag is expanded to `ghcr.io/karst-net/karstd:<tag>`, as for `image` on creation.
@@ -4010,6 +4053,15 @@ type ReportEstavelleAllocationFailedJSONBody struct {
 	ExpectedRevision int    `json:"expected_revision"`
 	Reason           string `json:"reason"`
 }
+
+// ForgetEstavelleAllocationJSONBody defines parameters for ForgetEstavelleAllocation.
+type ForgetEstavelleAllocationJSONBody struct {
+	AcknowledgeUntrackedCloudResources ForgetEstavelleAllocationJSONBodyAcknowledgeUntrackedCloudResources `json:"acknowledge_untracked_cloud_resources"`
+	Revision                           int                                                                 `json:"revision"`
+}
+
+// ForgetEstavelleAllocationJSONBodyAcknowledgeUntrackedCloudResources defines parameters for ForgetEstavelleAllocation.
+type ForgetEstavelleAllocationJSONBodyAcknowledgeUntrackedCloudResources bool
 
 // GrantEstavelleAllocationJSONBody defines parameters for GrantEstavelleAllocation.
 type GrantEstavelleAllocationJSONBody struct {
@@ -4206,6 +4258,9 @@ type CreateAvenAllocationJSONRequestBody = AvenAllocationRequest
 // DeprovisionAvenAllocationJSONRequestBody defines body for DeprovisionAvenAllocation for application/json ContentType.
 type DeprovisionAvenAllocationJSONRequestBody DeprovisionAvenAllocationJSONBody
 
+// ForgetAvenAllocationJSONRequestBody defines body for ForgetAvenAllocation for application/json ContentType.
+type ForgetAvenAllocationJSONRequestBody ForgetAvenAllocationJSONBody
+
 // ReplaceAvenAllocationJSONRequestBody defines body for ReplaceAvenAllocation for application/json ContentType.
 type ReplaceAvenAllocationJSONRequestBody ReplaceAvenAllocationJSONBody
 
@@ -4271,6 +4326,9 @@ type ConfirmEstavelleAllocationDeprovisionedJSONRequestBody ConfirmEstavelleAllo
 
 // ReportEstavelleAllocationFailedJSONRequestBody defines body for ReportEstavelleAllocationFailed for application/json ContentType.
 type ReportEstavelleAllocationFailedJSONRequestBody ReportEstavelleAllocationFailedJSONBody
+
+// ForgetEstavelleAllocationJSONRequestBody defines body for ForgetEstavelleAllocation for application/json ContentType.
+type ForgetEstavelleAllocationJSONRequestBody ForgetEstavelleAllocationJSONBody
 
 // GrantEstavelleAllocationJSONRequestBody defines body for GrantEstavelleAllocation for application/json ContentType.
 type GrantEstavelleAllocationJSONRequestBody GrantEstavelleAllocationJSONBody
