@@ -773,6 +773,10 @@ export type AvenAllocation = {
      */
     readonly route_ids?: Array<string>;
     /**
+     * #771: set when the allocation was forgotten rather than deprovisioned, so its cloud resources were never torn down and are no longer tracked.
+     */
+    readonly cloud_teardown_skipped?: boolean;
+    /**
      * #688: the public IPv4 address the aven egresses from, owned by the allocation and kept across version changes (an Elastic IP on AWS). Absent where the connection's driver gives each instance its own address, or for an aven provisioned before it could, so a version change changes the exit's egress IP.
      */
     readonly egress_address?: string;
@@ -872,6 +876,10 @@ export type EstavelleAllocation = {
      * Issue #560: the image/version a replacement is targeting, once one has been requested -- empty when no replacement has ever been requested.
      */
     readonly desired_image?: string;
+    /**
+     * #771: set when the allocation was forgotten rather than deprovisioned, so its cloud resources were never torn down and are no longer tracked.
+     */
+    readonly cloud_teardown_skipped?: boolean;
     /**
      * The image/version actually running, once a replacement has completed at least once, or the allocation's own `image` was set at creation. Empty means the current instance came from the connection's own launch defaults and was never explicitly versioned through this mechanism.
      */
@@ -3740,6 +3748,44 @@ export type DeprovisionAvenAllocationResponses = {
 
 export type DeprovisionAvenAllocationResponse = DeprovisionAvenAllocationResponses[keyof DeprovisionAvenAllocationResponses];
 
+export type ForgetAvenAllocationData = {
+    body: {
+        revision: number;
+        acknowledge_untracked_cloud_resources: true;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/aven-allocations/{id}/forget';
+};
+
+export type ForgetAvenAllocationErrors = {
+    /**
+     * Allocation revision changed.
+     */
+    409: unknown;
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type ForgetAvenAllocationError = ForgetAvenAllocationErrors[keyof ForgetAvenAllocationErrors];
+
+export type ForgetAvenAllocationResponses = {
+    /**
+     * Forget requested
+     */
+    200: AvenAllocation;
+};
+
+export type ForgetAvenAllocationResponse = ForgetAvenAllocationResponses[keyof ForgetAvenAllocationResponses];
+
 export type ReplaceAvenAllocationData = {
     body: {
         revision: number;
@@ -3938,6 +3984,44 @@ export type DeprovisionEstavelleAllocationResponses = {
 };
 
 export type DeprovisionEstavelleAllocationResponse = DeprovisionEstavelleAllocationResponses[keyof DeprovisionEstavelleAllocationResponses];
+
+export type ForgetEstavelleAllocationData = {
+    body: {
+        revision: number;
+        acknowledge_untracked_cloud_resources: true;
+    };
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/estavelle-allocations/{id}/forget';
+};
+
+export type ForgetEstavelleAllocationErrors = {
+    /**
+     * Allocation revision changed.
+     */
+    409: unknown;
+    /**
+     * Validation error
+     */
+    422: Error;
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type ForgetEstavelleAllocationError = ForgetEstavelleAllocationErrors[keyof ForgetEstavelleAllocationErrors];
+
+export type ForgetEstavelleAllocationResponses = {
+    /**
+     * Forget requested
+     */
+    200: EstavelleAllocation;
+};
+
+export type ForgetEstavelleAllocationResponse = ForgetEstavelleAllocationResponses[keyof ForgetEstavelleAllocationResponses];
 
 export type ReplaceEstavelleAllocationData = {
     body: {
@@ -5456,6 +5540,10 @@ export type DeleteInfrastructureConnectionData = {
 };
 
 export type DeleteInfrastructureConnectionErrors = {
+    /**
+     * Validation error
+     */
+    422: Error;
     /**
      * Error response
      */

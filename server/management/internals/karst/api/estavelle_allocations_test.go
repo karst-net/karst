@@ -270,6 +270,7 @@ func TestEstavelleAllocationAPIScalerIsNarrowerThanAdminButUserHasNeither(t *tes
 		{http.MethodPost, "", `{"name":"x","infra_connection_id":"conn-1","location":"us-west-2","estavelle_transport":true,"permitted_groups":["engineering"]}`},
 		{http.MethodDelete, "/" + created.ID + "?revision=1", ""},
 		{http.MethodPost, "/" + created.ID + "/deprovision", `{"revision":1,"acknowledge_deprovision":true}`},
+		{http.MethodPost, "/" + created.ID + "/forget", `{"revision":1,"acknowledge_untracked_cloud_resources":true}`},
 		{http.MethodPut, "/" + created.ID + "/replace", `{"revision":1,"desired_image":"v2"}`},
 		{http.MethodPost, "/" + created.ID + "/retry-replacement", `{"revision":1}`},
 	}
@@ -495,4 +496,29 @@ func TestEstavelleAllocationRetryReplacementResumesFromTheFailedStep(t *testing.
 	retried := decodeAllocation(t, w)
 	require.Equal(t, estavellealloc.ReplacementStateAdmitting, retried.ReplacementState, "must resume at admitting, never back at provisioning")
 	assertAllocationResponseFields(t, w, "/estavelle-allocations/{id}/retry-replacement", "post", "200")
+}
+
+// #771: a failed allocation whose cloud is gone is forgotten through the
+// API, which needs an acknowledgement and refuses anything not failed.
+func TestEstavelleAllocationForgetNeedsAFailedAllocationAndAnAcknowledgement(t *testing.T) {
+	e := estavelleAllocationFixture(t)
+	admin := estavelleAllocationRouter(e, types.UserRoleAdmin)
+	scaler := estavelleAllocationRouter(e, types.UserRoleScaler)
+	created := decodeAllocation(t, allocationRequest(admin, http.MethodPost, "",
+		`{"name":"denver","infra_connection_id":"conn-1","location":"us-west-2","estavelle_transport":true,"permitted_groups":["engineering"]}`))
+
+	w := allocationRequest(admin, http.MethodPost, "/"+created.ID+"/forget",
+		fmt.Sprintf(`{"revision":%d,"acknowledge_untracked_cloud_resources":true}`, created.Revision))
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, "only a failed allocation: %s", w.Body.String())
+
+	failed := decodeAllocation(t, allocationRequest(scaler, http.MethodPost, "/"+created.ID+"/failed",
+		fmt.Sprintf(`{"expected_revision":%d,"reason":"InvalidClientTokenId"}`, created.Revision)))
+	w = allocationRequest(admin, http.MethodPost, "/"+created.ID+"/forget", fmt.Sprintf(`{"revision":%d}`, failed.Revision))
+	require.Equal(t, http.StatusBadRequest, w.Code, "needs an acknowledgement: %s", w.Body.String())
+	w = allocationRequest(admin, http.MethodPost, "/"+created.ID+"/forget",
+		fmt.Sprintf(`{"revision":%d,"acknowledge_untracked_cloud_resources":true}`, failed.Revision))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	forgotten := decodeAllocation(t, w)
+	require.Equal(t, estavellealloc.StateRevoking, forgotten.State)
+	require.True(t, forgotten.CloudTeardownSkipped)
 }

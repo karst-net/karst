@@ -8,6 +8,7 @@
 //	requested -> provisioning -> routing -> ready
 //	ready <-> degraded -> rekeying -> ready (or back to degraded)
 //	ready/degraded/rekeying/failed -> revoking -> deprovisioning -> deprovisioned
+//	failed -> revoking (forget: cloud teardown skipped) -> ... -> deprovisioned
 //	any in-flight step -> failed
 //
 // requested: control creates the aven's own system-managed group, mints a
@@ -155,6 +156,13 @@ type Allocation struct {
 	// attempt has restarted the instance, and cleared on leaving rekeying.
 	RekeyAttempts   int        `gorm:"not null;default:0" json:"rekey_attempts,omitempty"`
 	RekeyLaunchedAt *time.Time `json:"-"`
+	// CloudTeardownSkipped marks a teardown an administrator started with
+	// RequestForget (#771): the worker withdraws the aven's routes, key,
+	// peer and group as usual, but never calls the infrastructure
+	// connection, so nothing still running in the cloud is destroyed or
+	// tracked. Set on entering revoking, and kept once deprovisioned as the
+	// record that the cloud half was skipped.
+	CloudTeardownSkipped bool `gorm:"not null;default:false" json:"cloud_teardown_skipped,omitempty"`
 	// DesiredImage and the Replacement fields track one version replacement
 	// (see ReplacementState). The Replacement instance, key and peer are the
 	// new Aven's until CompleteReplacement makes them the allocation's own.
@@ -456,6 +464,10 @@ type Progress struct {
 	RouteIDs    []string
 	// StartRekey counts one more ADR-0073 re-key attempt.
 	StartRekey bool
+	// SkipCloudTeardown is recorded on entering StateRevoking, as
+	// Allocation.CloudTeardownSkipped: RequestForget sets it, and every
+	// other way into teardown clears it.
+	SkipCloudTeardown bool
 }
 
 // Transition is one compare-and-set state change: both expectedRevision and
@@ -516,8 +528,11 @@ func (s *Store) Transition(ctx context.Context, id string, expectedRevision uint
 		if to != StateRekeying {
 			current.RekeyLaunchedAt = nil
 		}
+		if to == StateRevoking {
+			current.CloudTeardownSkipped = progress.SkipCloudTeardown
+		}
 		result := tx.Model(&Allocation{}).Where("account_id = ? AND id = ? AND revision = ?", account, id, expectedRevision).
-			Select("State", "Revision", "UpdatedAt", "FailedStep", "FailureReason", "EnrollKeyID", "InstanceID", "PeerID", "PeerKey", "RouteIDs", "RekeyAttempts", "RekeyLaunchedAt").
+			Select("State", "Revision", "UpdatedAt", "FailedStep", "FailureReason", "EnrollKeyID", "InstanceID", "PeerID", "PeerKey", "RouteIDs", "RekeyAttempts", "RekeyLaunchedAt", "CloudTeardownSkipped").
 			Updates(&current)
 		if result.Error != nil {
 			return result.Error
@@ -547,6 +562,28 @@ func (s *Store) RequestDeprovision(ctx context.Context, id string, expectedRevis
 		return nil, fmt.Errorf("%w: allocation is still in progress", ErrInvalid)
 	}
 	return s.Transition(ctx, id, expectedRevision, current.State, StateRevoking, Progress{Reason: "deprovision requested"})
+}
+
+// RequestForget is teardown for a failed allocation whose cloud can no
+// longer be reached -- its credentials revoked or its account closed, so
+// every deprovision fails at the driver (#771). It runs the control-side
+// half exactly as RequestDeprovision does (routes, enroll key, peer, group)
+// and skips the instance and egress address, recording that it did. The
+// allocation ends deprovisioned and can then be deleted, which frees its
+// infrastructure connection. Anything still running in the cloud is no
+// longer tracked by Karst: the API makes the administrator acknowledge that.
+func (s *Store) RequestForget(ctx context.Context, id string, expectedRevision uint64) (*Allocation, error) {
+	current, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if current.Revision != expectedRevision {
+		return nil, ErrExists
+	}
+	if current.State != StateFailed {
+		return nil, fmt.Errorf("%w: only a failed allocation can be forgotten; deprovision it instead", ErrInvalid)
+	}
+	return s.Transition(ctx, id, expectedRevision, StateFailed, StateRevoking, Progress{Reason: "forget requested: cloud teardown skipped", SkipCloudTeardown: true})
 }
 
 // RecordRekey records that the current re-key attempt restarted the aven

@@ -30,6 +30,9 @@ type estavelleAllocationStore interface {
 	Get(context.Context, string) (*estavellealloc.Allocation, error)
 	Transition(ctx context.Context, id string, expectedRevision uint64, expectedState, to, reason, instanceID, estavelleID string) (*estavellealloc.Allocation, error)
 	RequestDeprovision(ctx context.Context, id string, expectedRevision uint64) (*estavellealloc.Allocation, error)
+	// RequestForget tears down a failed allocation without calling its
+	// cloud (#771); see estavellealloc.Store.RequestForget.
+	RequestForget(ctx context.Context, id string, expectedRevision uint64) (*estavellealloc.Allocation, error)
 	Delete(ctx context.Context, id string, expectedRevision uint64) error
 	// RequestReplace/RetryReplacement are issue #560's zero-downtime
 	// version replacement console entry points -- see estavellealloc.Store's
@@ -138,6 +141,8 @@ func RegisterEstavelleAllocationEndpoints(router *mux.Router, manager permission
 			handleRelayAllocationFailed(w, r, allocCtx, store)
 		case "estavelle-allocation-deprovision":
 			handleRelayAllocationDeprovision(w, r, allocCtx, store)
+		case "estavelle-allocation-forget":
+			handleEstavelleAllocationForget(w, r, allocCtx, store)
 		case "estavelle-allocation-replace":
 			handleEstavelleAllocationReplace(w, r, allocCtx, store)
 		case "estavelle-allocation-retry-replacement":
@@ -162,6 +167,7 @@ func RegisterEstavelleAllocationEndpoints(router *mux.Router, manager permission
 	routes.HandleFunc("/{id}/deprovisioned", handle).Methods(http.MethodPost).Name("estavelle-allocation-deprovisioned")
 	routes.HandleFunc("/{id}/failed", handle).Methods(http.MethodPost).Name("estavelle-allocation-failed")
 	routes.HandleFunc("/{id}/deprovision", handle).Methods(http.MethodPost, http.MethodOptions).Name("estavelle-allocation-deprovision")
+	routes.HandleFunc("/{id}/forget", handle).Methods(http.MethodPost, http.MethodOptions).Name("estavelle-allocation-forget")
 	routes.HandleFunc("/{id}/replace", handle).Methods(http.MethodPut, http.MethodOptions).Name("estavelle-allocation-replace")
 	routes.HandleFunc("/{id}/retry-replacement", handle).Methods(http.MethodPost, http.MethodOptions).Name("estavelle-allocation-retry-replacement")
 	routes.HandleFunc("/{id}", handle).Methods(http.MethodDelete, http.MethodOptions)
@@ -255,6 +261,34 @@ func handleRelayAllocationDeprovision(w http.ResponseWriter, r *http.Request, ct
 		return
 	}
 	allocation, err := store.RequestDeprovision(ctx, mux.Vars(r)["id"], *request.ExpectedRevision)
+	if err != nil {
+		relayAllocationError(ctx, w, err)
+		return
+	}
+	util.WriteJSONObject(ctx, w, allocation)
+}
+
+// handleEstavelleAllocationForget tears down a failed allocation whose
+// cloud is out of reach (#771): its grant is withdrawn and its estavelle
+// deenrolled, its instance is not destroyed. The request must acknowledge
+// that anything still running in the cloud is no longer tracked by Karst.
+func handleEstavelleAllocationForget(w http.ResponseWriter, r *http.Request, ctx context.Context, store estavelleAllocationStore) {
+	var request struct {
+		ExpectedRevision *uint64 `json:"revision"`
+		Acknowledge      bool    `json:"acknowledge_untracked_cloud_resources"`
+	}
+	if !decodeRelayAllocationRequest(w, r, 256, &request) {
+		return
+	}
+	if request.ExpectedRevision == nil {
+		util.WriteErrorResponse("revision is required", http.StatusBadRequest, w)
+		return
+	}
+	if !request.Acknowledge {
+		util.WriteErrorResponse("acknowledge that anything still running in the cloud will no longer be tracked", http.StatusBadRequest, w)
+		return
+	}
+	allocation, err := store.RequestForget(ctx, mux.Vars(r)["id"], *request.ExpectedRevision)
 	if err != nil {
 		relayAllocationError(ctx, w, err)
 		return

@@ -172,6 +172,13 @@ type Allocation struct {
 	ReplacementClientsRemaining *int `json:"replacement_clients_remaining,omitempty"`
 	ReplacementDevicesReached   *int `json:"replacement_devices_reached,omitempty"`
 	ReplacementDevicesOnline    *int `json:"replacement_devices_online,omitempty"`
+	// CloudTeardownSkipped marks a teardown an administrator started with
+	// RequestForget (#771): the worker withdraws the grant and deenrolls
+	// the estavelle as usual, but never calls the infrastructure
+	// connection, so nothing still running in the cloud is destroyed or
+	// tracked. Set on entering revoking, and kept once deprovisioned as the
+	// record that the cloud half was skipped.
+	CloudTeardownSkipped bool `gorm:"not null;default:false" json:"cloud_teardown_skipped,omitempty"`
 }
 
 // ReplacementProgress is what RecordReplacementProgress writes. Nil fields
@@ -1056,6 +1063,25 @@ func (s *Store) CompleteReplacement(ctx context.Context, id string, expectedRevi
 // administrator must resolve the replacement (RetryReplacement to
 // completion) before tearing down the whole allocation.
 func (s *Store) RequestDeprovision(ctx context.Context, id string, expectedRevision uint64) (*Allocation, error) {
+	return s.requestTeardown(ctx, id, expectedRevision, false)
+}
+
+// RequestForget is teardown for a failed allocation whose cloud can no
+// longer be reached -- its credentials revoked or its account closed, so
+// every deprovision fails at the driver (#771). The worker withdraws the
+// grant and deenrolls the estavelle exactly as for RequestDeprovision, and
+// skips draining and destroying the instance, recording that it did. The
+// allocation ends deprovisioned and can then be deleted, which frees its
+// infrastructure connection. Anything still running in the cloud -- the
+// instance, or one a failed replacement launched -- is no longer tracked
+// by Karst: the API makes the administrator acknowledge that. Unlike
+// RequestDeprovision it is allowed with a failed replacement recorded,
+// since resolving that replacement needs the same unreachable cloud.
+func (s *Store) RequestForget(ctx context.Context, id string, expectedRevision uint64) (*Allocation, error) {
+	return s.requestTeardown(ctx, id, expectedRevision, true)
+}
+
+func (s *Store) requestTeardown(ctx context.Context, id string, expectedRevision uint64, forget bool) (*Allocation, error) {
 	account, err := accountFromContext(ctx)
 	if err != nil {
 		return nil, err
@@ -1072,24 +1098,33 @@ func (s *Store) RequestDeprovision(ctx context.Context, id string, expectedRevis
 		if current.Revision != expectedRevision {
 			return ErrExists
 		}
-		if current.State != StateReady && current.State != StateFailed {
-			return fmt.Errorf("%w: allocation is still in progress", ErrInvalid)
-		}
-		if current.ReplacementState != "" {
-			return fmt.Errorf("%w: a version replacement is in progress -- resolve it before deprovisioning", ErrInvalid)
+		reason := "deprovision requested"
+		if forget {
+			if current.State != StateFailed {
+				return fmt.Errorf("%w: only a failed allocation can be forgotten; deprovision it instead", ErrInvalid)
+			}
+			reason = "forget requested: cloud teardown skipped"
+		} else {
+			if current.State != StateReady && current.State != StateFailed {
+				return fmt.Errorf("%w: allocation is still in progress", ErrInvalid)
+			}
+			if current.ReplacementState != "" {
+				return fmt.Errorf("%w: a version replacement is in progress -- resolve it before deprovisioning", ErrInvalid)
+			}
 		}
 		from := current.State
 		result := tx.Model(&Allocation{}).Where("account_id = ? AND id = ? AND revision = ?", account, id, expectedRevision).
-			Updates(map[string]any{"state": StateRevoking, "revision": current.Revision + 1, "updated_at": now, "failed_step": "", "failure_reason": ""})
+			Updates(map[string]any{"state": StateRevoking, "revision": current.Revision + 1, "updated_at": now, "failed_step": "", "failure_reason": "", "cloud_teardown_skipped": forget})
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected != 1 {
 			return ErrExists
 		}
-		if err := tx.Create(&AllocationHistory{AccountID: account, AllocationID: id, FromState: from, ToState: StateRevoking, Reason: "deprovision requested", CreatedAt: now}).Error; err != nil {
+		if err := tx.Create(&AllocationHistory{AccountID: account, AllocationID: id, FromState: from, ToState: StateRevoking, Reason: reason, CreatedAt: now}).Error; err != nil {
 			return err
 		}
+		current.CloudTeardownSkipped = forget
 		current.State = StateRevoking
 		current.Revision++
 		current.UpdatedAt = now

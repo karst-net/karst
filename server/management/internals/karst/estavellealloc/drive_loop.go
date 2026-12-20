@@ -412,8 +412,18 @@ func revokeStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation 
 // ever runs, so nothing here can leave an access grant pointing at
 // compute the system believes torn down. Idempotent once nothing is left
 // to destroy (InstanceID already empty, or the Driver reports it already
-// gone).
+// gone). An allocation being forgotten (RequestForget, #771) skips the
+// driver altogether and deenrolls its estavelle by recorded ID.
 func deprovisionStep(ctx scopedContexts, store *Store, deps AllocateDeps, allocation Allocation) error {
+	if allocation.CloudTeardownSkipped {
+		if allocation.EstavelleID != "" {
+			if err := deps.Deenroll.Delete(ctx.estavelle, allocation.EstavelleID); err != nil && !errors.Is(err, estavellereg.ErrNotFound) {
+				return failAllocation(ctx.alloc, store, allocation, StateDeprovisioning, err)
+			}
+		}
+		_, err := store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateDeprovisioning, StateDeprovisioned, "estavelle deenrolled; cloud teardown skipped, so any instance still in the cloud is untracked", "", "")
+		return err
+	}
 	if allocation.InstanceID == "" {
 		_, err := store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateDeprovisioning, StateDeprovisioned, "", "", "")
 		return err

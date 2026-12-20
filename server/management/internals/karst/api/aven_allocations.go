@@ -22,6 +22,9 @@ type avenAllocationStore interface {
 	Create(context.Context, avenalloc.Allocation) (*avenalloc.Allocation, error)
 	List(context.Context) ([]avenalloc.Allocation, error)
 	RequestDeprovision(ctx context.Context, id string, expectedRevision uint64) (*avenalloc.Allocation, error)
+	// RequestForget tears down a failed allocation without calling its
+	// cloud (#771); see avenalloc.Store.RequestForget.
+	RequestForget(ctx context.Context, id string, expectedRevision uint64) (*avenalloc.Allocation, error)
 	Delete(ctx context.Context, id string, expectedRevision uint64) error
 	// RequestReplace/RetryReplacement start and resume a make-before-break
 	// version replacement (#687); see avenalloc.Store's own doc comments.
@@ -85,6 +88,8 @@ func RegisterAvenAllocationEndpoints(router *mux.Router, manager permissions.Man
 		switch mux.CurrentRoute(r).GetName() {
 		case "aven-allocation-deprovision":
 			handleAvenAllocationDeprovision(w, r, ctx, store)
+		case "aven-allocation-forget":
+			handleAvenAllocationForget(w, r, ctx, store)
 		case "aven-allocation-replace":
 			handleAvenAllocationReplace(w, r, ctx, store)
 		case "aven-allocation-retry-replacement":
@@ -115,6 +120,7 @@ func RegisterAvenAllocationEndpoints(router *mux.Router, manager permissions.Man
 	}
 	routes.HandleFunc("", handle).Methods(http.MethodGet, http.MethodPost, http.MethodOptions)
 	routes.HandleFunc("/{id}/deprovision", handle).Methods(http.MethodPost, http.MethodOptions).Name("aven-allocation-deprovision")
+	routes.HandleFunc("/{id}/forget", handle).Methods(http.MethodPost, http.MethodOptions).Name("aven-allocation-forget")
 	routes.HandleFunc("/{id}/replace", handle).Methods(http.MethodPut, http.MethodOptions).Name("aven-allocation-replace")
 	routes.HandleFunc("/{id}/retry-replacement", handle).Methods(http.MethodPost, http.MethodOptions).Name("aven-allocation-retry-replacement")
 	routes.HandleFunc("/{id}", handle).Methods(http.MethodDelete, http.MethodOptions)
@@ -163,6 +169,34 @@ func handleAvenAllocationDeprovision(w http.ResponseWriter, r *http.Request, ctx
 		return
 	}
 	allocation, err := store.RequestDeprovision(ctx, mux.Vars(r)["id"], *request.ExpectedRevision)
+	if err != nil {
+		avenAllocationError(ctx, w, err)
+		return
+	}
+	util.WriteJSONObject(ctx, w, allocation)
+}
+
+// handleAvenAllocationForget tears down a failed allocation whose cloud is
+// out of reach (#771): its routes, key, peer and group are removed, its
+// instance and egress address are not. The request must acknowledge that
+// anything still running in the cloud is no longer tracked by Karst.
+func handleAvenAllocationForget(w http.ResponseWriter, r *http.Request, ctx context.Context, store avenAllocationStore) {
+	var request struct {
+		ExpectedRevision *uint64 `json:"revision"`
+		Acknowledge      bool    `json:"acknowledge_untracked_cloud_resources"`
+	}
+	if !decodeRelayAllocationRequest(w, r, 256, &request) {
+		return
+	}
+	if request.ExpectedRevision == nil {
+		util.WriteErrorResponse("revision is required", http.StatusBadRequest, w)
+		return
+	}
+	if !request.Acknowledge {
+		util.WriteErrorResponse("acknowledge that anything still running in the cloud will no longer be tracked", http.StatusBadRequest, w)
+		return
+	}
+	allocation, err := store.RequestForget(ctx, mux.Vars(r)["id"], *request.ExpectedRevision)
 	if err != nil {
 		avenAllocationError(ctx, w, err)
 		return

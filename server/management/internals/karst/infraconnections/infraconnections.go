@@ -641,7 +641,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 			return fmt.Errorf("cloud accounts: checking estavelle allocation references: %w", err)
 		}
 		if inUse {
-			return fmt.Errorf("%w: an estavelle allocation still references this connection; deprovision it first", ErrInvalid)
+			return fmt.Errorf("%w: an estavelle or aven allocation still references this connection; deprovision it first, or forget it if its cloud is gone", ErrInvalid)
 		}
 	}
 	result := s.db.WithContext(ctx).Where("account_id = ? AND id = ?", accountID, id).Delete(&Account{})

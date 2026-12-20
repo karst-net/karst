@@ -1020,3 +1020,56 @@ func TestAReplacementIsNeverAdmittedWithoutAProber(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ReplacementStateAdmitting, still.ReplacementState)
 }
+
+// GitHub issue #771: an allocation whose cloud credentials are gone fails
+// every deprovision at the driver. Forget withdraws the grant and deenrolls
+// the estavelle by its recorded ID without calling the driver, and leaves
+// the row deprovisioned so it can be deleted.
+func TestForgetTearsDownControlStateWithoutCallingTheCloud(t *testing.T) {
+	const name = "alloc-x.aws.karst.internal"
+	driver := &fakeDriver{instance: infraprovision.Instance{ID: "i-1", TLSServerName: name}, tlsServerName: name, destroyName: name}
+	de := newDriveEnv(t, driver, &estavellereg.StoredEstavelle{AccountID: "a", ID: "relay-1", TLSServerName: name})
+	created, err := de.store.Create(de.ctx.alloc, de.draft())
+	require.NoError(t, err)
+	require.NoError(t, provisionStep(de.ctx, de.store, de.deps, *created))
+	provisioning, err := de.store.Get(de.ctx.alloc, created.ID)
+	require.NoError(t, err)
+	require.NoError(t, grantStep(de.ctx, de.store, de.deps, *provisioning))
+	ready, err := de.store.Get(de.ctx.alloc, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "relay-1", ready.EstavelleID)
+
+	_, err = de.store.RequestForget(de.ctx.alloc, ready.ID, ready.Revision)
+	require.ErrorIs(t, err, ErrInvalid, "a ready allocation is deprovisioned, not forgotten")
+
+	revoking, err := de.store.RequestDeprovision(de.ctx.alloc, ready.ID, ready.Revision)
+	require.NoError(t, err)
+	require.False(t, revoking.CloudTeardownSkipped)
+	require.NoError(t, revokeStep(de.ctx, de.store, de.deps, *revoking))
+	driver.drainErr = errors.New("api error InvalidClientTokenId: The security token included in the request is invalid")
+	deprovisioning, err := de.store.Get(de.ctx.alloc, created.ID)
+	require.NoError(t, err)
+	require.Error(t, deprovisionStep(de.ctx, de.store, de.deps, *deprovisioning))
+	failed, err := de.store.Get(de.ctx.alloc, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateFailed, failed.State)
+	driver.drainedInstanceIDs, driver.destroyedInstanceIDs = nil, nil
+
+	revoking, err = de.store.RequestForget(de.ctx.alloc, failed.ID, failed.Revision)
+	require.NoError(t, err)
+	require.Equal(t, StateRevoking, revoking.State)
+	require.True(t, revoking.CloudTeardownSkipped)
+	require.NoError(t, revokeStep(de.ctx, de.store, de.deps, *revoking))
+	deprovisioning, err = de.store.Get(de.ctx.alloc, created.ID)
+	require.NoError(t, err)
+	require.NoError(t, deprovisionStep(de.ctx, de.store, de.deps, *deprovisioning))
+
+	final, err := de.store.Get(de.ctx.alloc, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, StateDeprovisioned, final.State, final.FailureReason)
+	require.True(t, final.CloudTeardownSkipped, "the row records that the cloud half was skipped")
+	require.Empty(t, driver.drainedInstanceIDs, "forget never calls the driver")
+	require.Empty(t, driver.destroyedInstanceIDs, "forget never calls the driver")
+	require.Equal(t, []string{"relay-1"}, de.deenr.deletedIDs, "the estavelle is deenrolled by its recorded ID")
+	require.NoError(t, de.store.Delete(de.ctx.alloc, final.ID, final.Revision))
+}

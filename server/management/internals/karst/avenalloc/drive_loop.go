@@ -781,8 +781,18 @@ func revokeStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 // drivers treat an already-gone instance as success, and a missing group is
 // success here. A deletion still under way when the driver's own wait runs
 // out is waited on across ticks, up to infraprovision.DeletionTimeout
-// (GitHub issue #611).
+// (GitHub issue #611). An allocation being forgotten (RequestForget, #771)
+// skips the driver altogether and removes only the group.
 func deprovisionStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocation) error {
+	if allocation.CloudTeardownSkipped {
+		// RequestForget: the cloud is out of reach, so only the group is
+		// left to remove (#771).
+		if err := deps.Accounts.DeleteGroup(ctx.plain, allocation.AccountID, activity.SystemInitiator, allocation.GroupID); err != nil && !isNotFound(err) {
+			return failAllocation(ctx.alloc, store, allocation, fmt.Errorf("delete aven group: %w", err))
+		}
+		_, err := store.Transition(ctx.alloc, allocation.ID, allocation.Revision, StateDeprovisioning, StateDeprovisioned, Progress{Reason: "group removed; cloud teardown skipped, so any instance or address still in the cloud is untracked"})
+		return err
+	}
 	var instances []string
 	for _, id := range []string{allocation.InstanceID, allocation.ReplacementInstanceID} {
 		if id != "" && !slices.Contains(instances, id) {
