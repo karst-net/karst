@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Copyright the Karst contributors.
 #
-# Shared by every Karst package. It does one thing: tell systemd that a unit
-# file appeared.
+# Shared by the control and estavelle packages. It does one thing: tell
+# systemd that a unit file appeared. The node agent's package uses
+# postinstall-karstd.sh, which also restarts a running karstd on upgrade.
 #
 # It deliberately does **not** enable or start anything. A Karst service with
 # no configuration cannot do useful work — `karstd` exits non-zero on a missing

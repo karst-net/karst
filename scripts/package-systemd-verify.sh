@@ -33,6 +33,8 @@
 #   - systemd runs that hook on an unclean exit, not just a clean stop.
 #   - The documented manual recovery, `karst dns revert --config …`, works
 #     against the installed layout.
+#   - An upgrade restarts a running karstd onto the new binary, and leaves a
+#     stopped one stopped.
 #   - The revert record outlives a stop whose hook failed, which is the only
 #     stop it exists for. GitHub issue [#67](https://github.com/karst-net/karst/issues/67): under `RuntimeDirectory=karst` it did
 #     not, and every assertion about it here was one that could not fail.
@@ -316,6 +318,35 @@ rm -f /run/systemd/system/karstd.service.d/zz-broken-hook.conf
 systemctl daemon-reload
 cp "$saved" "$original"
 rm -f "$saved" "$applied"
+
+# ── An upgrade runs the new binary ──────────────────────────────────────────
+#
+# Reinstalling the same .deb takes dpkg's upgrade path: the old package's
+# prerm gets `upgrade`, the new postinst gets `configure <old-version>`. A
+# running karstd must come back as a new process, or the upgraded binary sits
+# on disk while the old one keeps running. A stopped one must stay stopped.
+
+section "upgrade"
+systemctl start karstd.service || true
+sleep 2
+before=$(systemctl show --property=MainPID --value karstd.service)
+dpkg -i "$package" >/dev/null
+sleep 2
+after=$(systemctl show --property=MainPID --value karstd.service)
+if [ "$(systemctl is-active karstd.service)" = "active" ] && [ "$after" != 0 ] && [ "$after" != "$before" ]; then
+  pass "an upgrade restarts a running karstd"
+else
+  fail "an upgrade did not restart a running karstd (MainPID $before -> $after)"
+  journalctl -u karstd.service --no-pager -n 20 || true
+fi
+systemctl stop karstd.service
+dpkg -i "$package" >/dev/null
+sleep 1
+if systemctl is-active karstd.service >/dev/null 2>&1; then
+  fail "an upgrade started a karstd that was stopped"
+else
+  pass "an upgrade leaves a stopped karstd stopped"
+fi
 
 # ── Removal leaves nothing running ──────────────────────────────────────────
 
