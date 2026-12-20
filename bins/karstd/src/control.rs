@@ -1410,6 +1410,9 @@ impl Client {
             // home off a retiring Estavelle and ranks a retiring route
             // candidate last, using either only when there is nothing else.
             retiring_schema: 1,
+            // This node understands `KarstRouteOffer.name` and hashes it
+            // when set: control may label its route offers.
+            route_name_schema: 1,
             software: Some(pb::KarstSoftwareIdentity {
                 version: crate::VERSION.to_owned(),
                 revision: crate::REVISION.to_owned(),

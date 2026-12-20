@@ -259,7 +259,8 @@ Unified configuration, APIs/UI and Estavelle lifecycle remain pending in #404.
   chain registered after `priority 200` is not seen; each `[[route]]` entry shows the route's role for this node
   (`aven` or `recipient`), its kind (`subnet` or `exit`), and whether it
   is currently active.
-- **`karst aven exit list`** — every currently offered exit route and
+- **`karst aven exit list`** — every currently offered exit route, with
+  its `name` (for example `aven-demo-exit-or`, when control sends one), and
   whether it is the one this device has consented to. `selected_offered`
   reports whether the selected route ID is still among them — `false` is
   the operator-visible sign of the dormant, dangling consent described in

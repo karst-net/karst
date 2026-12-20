@@ -208,6 +208,10 @@ struct VersionRoute {
     /// ADR-0080 (#682), as `VersionRelay::retiring`.
     #[serde(default)]
     retiring: bool,
+    /// `KarstRouteOffer.name`. Hashed only when set, so absent and empty
+    /// agree.
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -747,6 +751,7 @@ fn version_of(c: &VersionCase, held: &VersionInputs) -> u64 {
             pinned_egress_ip: &route.pinned_egress_ip,
             aven_offline: route.aven_offline,
             retiring: route.retiring,
+            name: &route.name,
         })
         .collect();
 

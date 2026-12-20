@@ -225,6 +225,14 @@ message KarstNetmapRequest {
   // less than 1; such a node sees a retiring resource as an ordinary one,
   // never as gone.
   uint32 retiring_schema = 16;
+
+  // Additive compatibility declaration, the same pattern
+  // `retiring_schema` above uses. 1 means this node understands
+  // `KarstRouteOffer.name` and hashes it into the netmap version when it is
+  // set. A server MUST NOT set `name` for a node declaring less than 1: such
+  // a node would ignore the field and so compute a different version from
+  // the server's, and be resent the same netmap on every sync.
+  uint32 route_name_schema = 17;
 }
 
 // KarstRouteObservation is one route's egress and ingress bytes/packets
@@ -731,6 +739,18 @@ message KarstRouteOffer {
   // still uses it when it is the only one. Only sent to a node declaring
   // `KarstNetmapRequest.retiring_schema >= 1`.
   bool retiring = 12;
+
+  // The route's operator-facing name (its network identifier, for example
+  // `aven-demo-exit-or` for an allocated aven), for clients to label the
+  // offer with: every exit offer shares the prefix `0.0.0.0/0`, so nothing
+  // else on the wire tells two of them apart for a person choosing one.
+  // A display label only: never validated and never compared between HA
+  // candidates. Hashed into the netmap version only when set, so a rename
+  // reaches the node; only sent to a node declaring
+  // `KarstNetmapRequest.route_name_schema >= 1`, so every netmap sent to an
+  // older node keeps its version. Empty from a server that predates the
+  // field.
+  string name = 13;
 }
 
 enum KarstRouteKind {

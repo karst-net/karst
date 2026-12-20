@@ -197,6 +197,9 @@ func projectRouteOffers(networkMap *types.NetworkMap, self string, offlineExitGr
 			Masquerade: route.Masquerade, KeepRoute: route.KeepRoute, Role: role,
 			DnsZone: route.DnsZone, PinnedEgressIp: route.PinnedEgressIP,
 			AvenOffline: role == proto.KarstRouteRole_KARST_ROUTE_ROLE_RECIPIENT && offlineExitGroups[route.GetHAUniqueID()],
+			// A display label; withheld from a node below route_name_schema 1
+			// by withholdRouteNames. See KarstRouteOffer.name.
+			Name: string(route.NetID),
 		})
 	}
 	sort.Slice(offers, func(i, j int) bool {
@@ -209,6 +212,19 @@ func projectRouteOffers(networkMap *types.NetworkMap, self string, offlineExitGr
 		return string(offers[i].GetAvenId()) < string(offers[j].GetAvenId())
 	})
 	return offers, skipped
+}
+
+// withholdRouteNames clears every offer's name for a node that has not
+// declared route_name_schema >= 1. Such a node ignores the field, so it
+// would hash a netmap carrying names differently from NetmapVersion and be
+// resent the same netmap on every sync.
+func withholdRouteNames(offers []*proto.KarstRouteOffer, schema uint32) {
+	if schema >= 1 {
+		return
+	}
+	for _, offer := range offers {
+		offer.Name = ""
+	}
 }
 
 // retiringChecker is what markRetiringCandidates needs of the node store, for

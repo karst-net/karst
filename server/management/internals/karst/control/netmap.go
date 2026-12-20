@@ -617,6 +617,7 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 		}
 		var skipped []error
 		resp.Routes, skipped = projectRouteOffers(networkMap, self, offlineExitGroups)
+		withholdRouteNames(resp.Routes, req.GetRouteNameSchema())
 		for _, err := range skipped {
 			log.WithContext(ctx).Warnf("karst: leaving a route out of node %s's netmap: %v", self, err)
 		}
@@ -1484,6 +1485,13 @@ func NetmapVersion(resp *proto.KarstNetmapResponse) uint64 {
 		// KarstEstavelle.retiring above.
 		if route.GetRetiring() {
 			writeField(h, []byte("retiring"))
+		}
+		// KarstRouteOffer.name: only when set, the same reason as retiring
+		// just above -- a node below route_name_schema 1 is never sent one,
+		// so every netmap it is sent keeps its version.
+		if route.GetName() != "" {
+			writeField(h, []byte("name"))
+			writeField(h, []byte(route.GetName()))
 		}
 	}
 	writeField(h, []byte("karst-dns"))

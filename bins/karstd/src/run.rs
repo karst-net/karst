@@ -3944,6 +3944,28 @@ fn exit_offer_is_present(route_offers: &[crate::route_offer::Offer], route_id: &
     })
 }
 
+/// One `[[offers]]` row of `karst aven exit list`.
+fn write_exit_offer(out: &mut String, offer: &crate::route_offer::Offer, active: bool) {
+    use std::fmt::Write as _;
+
+    let _ = writeln!(out, "[[offers]]");
+    let _ = writeln!(out, "route_id = {:?}", offer.route_id);
+    // The route's name -- what tells one exit from another, since they all
+    // share 0.0.0.0/0. Left out, not printed empty, when control predates
+    // KarstRouteOffer.name.
+    if !offer.name.is_empty() {
+        let _ = writeln!(out, "name = {:?}", offer.name);
+    }
+    let _ = writeln!(out, "prefix = {:?}", offer.prefix.to_string());
+    let _ = writeln!(out, "metric = {}", offer.metric);
+    let _ = writeln!(out, "active = {active}");
+    // ADR-0074 (issue #629): every candidate aven behind this exit is
+    // offline, but control kept the offer instead of withdrawing it -- the
+    // operator-visible reason a selected exit is failing closed right now
+    // instead of routing.
+    let _ = writeln!(out, "offline = {}", offer.aven_offline);
+}
+
 /// Handle the three local-consent commands against the current authenticated
 /// netmap. The server can offer an exit, but only this state transition can
 /// install its kernel route.
@@ -3995,16 +4017,7 @@ fn exit_node_command(
             }
             for offer in config.route_offers.iter().filter(eligible) {
                 let active = installed && selected.as_deref() == Some(offer.route_id.as_str());
-                let _ = writeln!(out, "[[offers]]");
-                let _ = writeln!(out, "route_id = {:?}", offer.route_id);
-                let _ = writeln!(out, "prefix = {:?}", offer.prefix.to_string());
-                let _ = writeln!(out, "metric = {}", offer.metric);
-                let _ = writeln!(out, "active = {active}");
-                // ADR-0074 (issue #629): every candidate aven behind this
-                // exit is offline, but control kept the offer instead of
-                // withdrawing it -- the operator-visible reason a selected
-                // exit is failing closed right now instead of routing.
-                let _ = writeln!(out, "offline = {}", offer.aven_offline);
+                write_exit_offer(&mut out, offer, active);
             }
             out
         }
@@ -5136,6 +5149,10 @@ fn routing_report(
                 && subnet_route_installed(offer, installed_routes);
         let _ = writeln!(out, "\n[[route]]");
         let _ = writeln!(out, "route_id = {:?}", offer.route_id);
+        // See exit_node_command's ExitList arm.
+        if !offer.name.is_empty() {
+            let _ = writeln!(out, "name = {:?}", offer.name);
+        }
         let _ = writeln!(out, "prefix = {:?}", offer.prefix.to_string());
         let _ = writeln!(out, "kind = {kind:?}");
         let _ = writeln!(out, "role = {role:?}");
@@ -5609,6 +5626,10 @@ struct RoutingJson {
 #[derive(serde::Serialize)]
 struct RouteJson {
     route_id: String,
+    /// `KarstRouteOffer.name`, the route's operator-facing name; omitted
+    /// when control predates it, so a client falls back on its own label.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    name: String,
     prefix: String,
     kind: &'static str,
     role: &'static str,
@@ -5650,6 +5671,7 @@ fn routing_json(
                     && subnet_route_installed(offer, installed_routes);
             RouteJson {
                 route_id: offer.route_id.clone(),
+                name: offer.name.clone(),
                 prefix: offer.prefix.to_string(),
                 kind,
                 role,
@@ -7985,6 +8007,38 @@ mod route_tests {
             &BTreeSet::new(),
         );
         assert!(live_report.contains("offline = false"));
+    }
+
+    /// Every exit shares `0.0.0.0/0`, so a client can tell two apart only by
+    /// the route's name (`KarstRouteOffer.name`): `karst status`'s text and
+    /// `karst status --json` must both carry it, and leave it out rather
+    /// than print it empty when control predates the field.
+    #[test]
+    fn exit_route_names_are_reported_and_omitted_when_absent() {
+        let mut named = exit_offer("exit-or");
+        named.name = "aven-demo-exit-or".to_owned();
+        let mut cfg = config(&["100.64.0.1/16"], &[]);
+        cfg.route_offers.push(named);
+        cfg.route_offers.push(exit_offer("exit-va"));
+
+        let report = routing_report(&cfg, None, false, false, None, &BTreeSet::new());
+        let rows: Vec<_> = report.split("[[route]]").skip(1).collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].contains(r#"name = "aven-demo-exit-or""#));
+        assert!(!rows[1].contains("name ="));
+
+        let json = super::routing_json(&cfg, None, false, false, None, &BTreeSet::new());
+        let value = serde_json::to_value(&json).expect("serialize");
+        assert_eq!(value["routes"][0]["name"], "aven-demo-exit-or");
+        assert!(value["routes"][1].get("name").is_none());
+
+        // `karst aven exit list`, the CLI's way to pick one.
+        let mut rows = String::new();
+        super::write_exit_offer(&mut rows, &cfg.route_offers[0], false);
+        assert!(rows.contains(r#"name = "aven-demo-exit-or""#));
+        let mut unnamed = String::new();
+        super::write_exit_offer(&mut unnamed, &cfg.route_offers[1], false);
+        assert!(!unnamed.contains("name ="));
     }
 
     /// GitHub issue #109: the wire has no way to tell "the server disabled
