@@ -39,7 +39,7 @@ func (s *Store) SetModes(ctx context.Context, id string, ponorEnabled bool) (*Se
 			if err := s.requireLifecycle(ctx, account, tx); err != nil {
 				return err
 			}
-			if _, _, err := project(tx, account, true); err != nil {
+			if _, _, err := project(tx, account, id); err != nil {
 				return err
 			}
 		}

@@ -68,7 +68,7 @@ func (s *Store) Preview(ctx context.Context) ([]Service, error) {
 	var services []Service
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
-		services, _, err = project(tx, account, true)
+		services, _, err = project(tx, account, allServices)
 		return err
 	})
 	return services, err
@@ -85,7 +85,7 @@ func (s *Store) SetPublication(ctx context.Context, mode string) (Publication, e
 	value := Publication{AccountID: account, Mode: mode}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if mode == "services" {
-			if _, _, err := project(tx, account, true); err != nil {
+			if _, _, err := project(tx, account, allServices); err != nil {
 				return err
 			}
 		}
@@ -167,13 +167,31 @@ func (s *Store) Netmap(ctx context.Context) (bool, []*proto.KarstEstavelle, erro
 		if !active {
 			return nil
 		}
-		_, relays, err = project(tx, account, false)
+		_, relays, err = project(tx, account, "")
 		return err
 	})
 	return active, relays, err
 }
 
-func project(tx *gorm.DB, account string, strict bool) ([]Service, []*proto.KarstEstavelle, error) {
+// allServices asks project to strictly validate every one of the account's
+// services, rather than only the one named by a bare service ID. No service
+// ID can equal it: validID's regexp excludes "*".
+const allServices = "*"
+
+// project reads the account's services and, for the ones that remain
+// published, their live Estavelle backends. strict names which services
+// must themselves resolve to a present, valid backend or fail the whole
+// projection: allServices for all of them (Preview and an activation check
+// before switching to "services" mode: issue #764's "Expected" wants an
+// unrelated stale service to never block those), a single service's own ID
+// when only that service's write is being validated (Create, Retarget,
+// SetModes -- the stale-but-unrelated row must be tolerated, not refused,
+// so an operator can still grant or retarget around it), or "" when no
+// service need resolve at all (Netmap, which already withdraws a missing
+// backend's mode without failing). A service that is not required to
+// resolve, and does not, has its mode withdrawn the same way Netmap always
+// has: it stays out of relays, but never fails the projection.
+func project(tx *gorm.DB, account string, strict string) ([]Service, []*proto.KarstEstavelle, error) {
 	services := make([]Service, 0)
 	if err := tx.Where("account_id = ?", account).Order("id").Find(&services).Error; err != nil {
 		return nil, nil, err
@@ -189,7 +207,8 @@ func project(tx *gorm.DB, account string, strict bool) ([]Service, []*proto.Kars
 		}
 		var backend estavellereg.StoredEstavelle
 		lookup := tx.Where("account_id = ? AND id = ?", account, service.PonorID).First(&backend).Error
-		if errors.Is(lookup, gorm.ErrRecordNotFound) && !strict {
+		required := strict == allServices || strict == service.ID
+		if errors.Is(lookup, gorm.ErrRecordNotFound) && !required {
 			// Withdraw this mode only; never replace it with a global entry.
 		} else if lookup != nil {
 			return nil, nil, fmt.Errorf("%w: service %s Ponor backend unavailable", ErrInvalid, service.ID)

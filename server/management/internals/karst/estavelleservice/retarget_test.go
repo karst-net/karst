@@ -84,6 +84,40 @@ func TestRetargetMovesAServiceOntoItsReplacementEstavelle(t *testing.T) {
 	require.NoError(t, s.Retarget(ctx, "primary", "primary-replace", replacement.ID), "a retried cutover is a no-op")
 }
 
+// TestRetargetIsNotBlockedByAnUnrelatedStaleService covers issue #764 for
+// the cutover path: a pre-existing service whose Ponor was deleted from the
+// registry must not block retargeting a different service onto its
+// replacement Estavelle.
+func TestRetargetIsNotBlockedByAnUnrelatedStaleService(t *testing.T) {
+	s, svc := accessFixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	_, err := s.Create(ctx, svc)
+	require.NoError(t, err)
+
+	registry, err := estavellereg.NewStore(s.db)
+	require.NoError(t, err)
+	replacement, err := registry.Create(estavellereg.WithAccount(context.Background(), "a"), estavellereg.Entry{
+		Address: "203.0.113.2:443", TLSServerName: "relay-2.example.com",
+		IdentityKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, estavellereg.IdentityKeySize)),
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshAdmissionLease(replacement.ID))
+	_, err = s.Create(ctx, Service{ID: "primary-replace", PonorID: replacement.ID, AccessManaged: true, AllowedGroups: []string{"engineering"}})
+	require.NoError(t, err)
+
+	strayPonor, err := registry.Create(estavellereg.WithAccount(context.Background(), "a"), estavellereg.Entry{
+		Address: "203.0.113.3:443", TLSServerName: "relay-3.example.com",
+		IdentityKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, estavellereg.IdentityKeySize)),
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshAdmissionLease(strayPonor.ID))
+	_, err = s.Create(ctx, Service{ID: "stray", PonorID: strayPonor.ID, AccessManaged: true, AllowedGroups: []string{"engineering"}})
+	require.NoError(t, err)
+	require.NoError(t, registry.Delete(estavellereg.WithAccount(context.Background(), "a"), strayPonor.ID))
+
+	require.NoError(t, s.Retarget(ctx, "primary", "primary-replace", replacement.ID), "an unrelated stale service must not block a retarget")
+}
+
 func TestRetargetRefusesAnInterimGrantForAnotherEstavelle(t *testing.T) {
 	s, svc := accessFixture(t)
 	ctx := WithAccount(context.Background(), "a")

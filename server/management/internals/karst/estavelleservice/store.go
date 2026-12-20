@@ -166,7 +166,7 @@ func (s *Store) Create(ctx context.Context, service Service) (*Service, error) {
 			return err
 		}
 		if mode.Mode == "services" {
-			_, _, err = project(tx, account, true)
+			_, _, err = project(tx, account, service.ID)
 		}
 		if err != nil {
 			return err
@@ -309,7 +309,7 @@ func (s *Store) Retarget(ctx context.Context, id, interimID, targetPonorID strin
 			return err
 		}
 		if mode.Mode == "services" {
-			if _, _, err := project(tx, account, true); err != nil {
+			if _, _, err := project(tx, account, id); err != nil {
 				return err
 			}
 		}

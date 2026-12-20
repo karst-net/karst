@@ -173,3 +173,38 @@ func TestCreateRejectsUnmanagedAssociation(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, views)
 }
+
+// TestStaleServiceNeverBlocksGrantingOrEnablingAnUnrelatedService covers
+// issue #764: an account-wide strict projection used to fail Create (the
+// granting step an estavelle allocation drives) and SetModes the moment any
+// pre-existing service's own Ponor had been deleted from the registry, even
+// though the service being written had nothing to do with it. Only the
+// service actually being written is now validated strictly; a stale,
+// unrelated row is withdrawn the same way Netmap already withdraws one,
+// never refused.
+func TestStaleServiceNeverBlocksGrantingOrEnablingAnUnrelatedService(t *testing.T) {
+	store, ponor, stale := fixtureManaged(t)
+	ctx := WithAccount(context.Background(), "a")
+	_, err := store.Create(ctx, stale)
+	require.NoError(t, err)
+	require.NoError(t, ponor.Delete(estavellereg.WithAccount(context.Background(), "a"), stale.PonorID))
+
+	fresh, err := ponor.Create(estavellereg.WithAccount(context.Background(), "a"), estavellereg.Entry{
+		Address: "203.0.113.2:443", TLSServerName: "relay-2.example.com",
+		IdentityKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, estavellereg.IdentityKeySize)),
+	})
+	require.NoError(t, err)
+	require.NoError(t, store.RefreshAdmissionLease(fresh.ID))
+	_, err = store.Create(ctx, Service{ID: "fresh", PonorID: fresh.ID, AccessManaged: true, AllowedGroups: []string{"engineering"}})
+	require.NoError(t, err, "a stale, unrelated service must not block granting a new one")
+
+	active, relays, err := store.Netmap(ctx)
+	require.NoError(t, err)
+	require.True(t, active)
+	require.Len(t, relays, 1, "only the fresh service is actually published")
+
+	_, err = store.SetModes(ctx, "fresh", false)
+	require.NoError(t, err)
+	_, err = store.SetModes(ctx, "fresh", true)
+	require.NoError(t, err, "re-enabling the fresh service must not be blocked by the stale one")
+}
