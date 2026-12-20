@@ -183,12 +183,18 @@ job "karst" {
   # check, so health is judged on task state. No canaries: control and
   # estavelle share bind-mounted state and estavelle uses host networking,
   # so two copies cannot run side by side.
+  #
+  # healthy_deadline counts from allocation placement, so it includes the
+  # image pull. Pulling the control image from GHCR has taken ~230s, and at
+  # 3m a correct release was marked unhealthy before it ever started and
+  # reverted silently (v0.1.0-rc.85, and rc.87's first attempt). 10m leaves
+  # room for a slow pull; pre-pulling (README) still avoids the downtime.
   update {
     max_parallel      = 1
     health_check      = "task_states"
     min_healthy_time  = "10s"
-    healthy_deadline  = "3m"
-    progress_deadline = "5m"
+    healthy_deadline  = "10m"
+    progress_deadline = "15m"
     auto_revert       = true
   }
 
