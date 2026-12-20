@@ -70,6 +70,25 @@ never become healthy within `progress_deadline` (for example, an image that
 cannot be pulled), Nomad redeploys the last stable job version rather than
 leaving the replaced services stopped.
 
+A revert is easy to miss: `nomad job run` returns, the deployment ends, and
+the services come back up, on the *previous* release. A slow image pull
+alone can cause one. `healthy_deadline` counts from placement, so it
+includes the pull, and pulling the control image from GHCR has taken almost
+four minutes. Because there are no canaries, the old allocation is already
+stopped while the new image downloads, so a slow pull is also downtime.
+Pull the release's images on the client before running the job:
+
+```sh
+docker pull "ghcr.io/karst-net/karst-control@$CONTROL_IMAGE_DIGEST"
+docker pull "ghcr.io/karst-net/karst-estavelle@$ESTAVELLE_IMAGE_DIGEST"
+docker pull "ghcr.io/karst-net/karst-console@$CONSOLE_IMAGE_DIGEST"
+```
+
+Afterwards, confirm the containers run the digests you deployed, not just
+that they are running: `nomad job history karst` shows a revert as a new,
+higher version, and `docker ps --no-trunc --format '{{.Names}} {{.Image}}'`
+shows the image each one actually runs.
+
 ```sh
 nomad job validate -var-file=deployment.vars.hcl deploy/nomad/prod/karst.nomad.hcl
 docker run --rm -e KARST_CONSOLE_HOST="$KARST_CONSOLE_HOST" \
