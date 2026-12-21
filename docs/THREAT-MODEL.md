@@ -245,7 +245,11 @@ Stated plainly, because a reviewer will find them anyway.
    route it through an exit node they control and observe it there — that is
    UC-07's existing, disclosed exit-node behavior, not a control-plane
    capability, and the control plane still cannot force a device onto an
-   exit route without that local operator's consent.
+   exit route without that local operator's consent. The separate
+   karst-sentry project covers activity reporting outside Karst
+   ([ADR-0081](adr/0081-network-activity-reporting-is-the-separate-karst-sentry-project.md)).
+   It is outside this threat model: Karst neither depends on it nor
+   reviews it.
    [ADR-0024](adr/0024-exit-node-routing-reconsiders-adr-0023.md).
 10. **Control-replica count and placement are not autoscaled, and that is
     deliberate, not an oversight.** A control replica carries the signing

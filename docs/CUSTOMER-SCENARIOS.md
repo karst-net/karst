@@ -31,6 +31,8 @@ evaluation to get to their current answer. SC-05 was a feature request
 evaluated and declined ([ADR-0023](adr/0023-declining-device-activity-visibility-for-account-owners.md))
 until a follow-up proposal found a working recipe using an already-shipped
 feature instead ([ADR-0024](adr/0024-exit-node-routing-reconsiders-adr-0023.md)).
+Its remaining reporting gap is now covered outside Karst by the separate
+karst-sentry project ([ADR-0081](adr/0081-network-activity-reporting-is-the-separate-karst-sentry-project.md)).
 SC-06 got the same composition question applied to it directly
 ([ADR-0025](adr/0025-dns-scoped-filtering-resolves-sc-06.md)): most of it
 also turns out to be a recipe, though a real piece — a general,
@@ -351,6 +353,30 @@ way — see ADR-0024's decision not to let the control plane force exit-route
 activation, which would reopen exactly the disclosure problem ADR-0023
 declined.
 
+**For a report rather than a recipe: karst-sentry, a separate project.**
+The exit-node recipe gives a parent logs to read on their own gateway,
+not a report. It also gives nothing on a network that blocks VPN traffic
+outright, because the tunnel never comes up. Both gaps are covered outside
+Karst by [karst-sentry](https://github.com/karst-net/karst-sentry)
+([ADR-0081](adr/0081-network-activity-reporting-is-the-separate-karst-sentry-project.md)).
+It is a macOS agent that reports what the device connected to (domain,
+remote address, protocol, bytes, duration; no payloads or URLs) over plain
+HTTPS to a collector the parent runs. It does not use Karst and works
+whether or not Karst is installed. Be clear about what it is:
+
+- **Not a Karst feature.** ADR-0023's decline stands. karst-sentry is a
+  separate repository with its own threat model and release cadence.
+  Karst doesn't maintain, support or review it, and none of Karst's
+  security claims cover it.
+- **An unreviewed prototype.** It is macOS only and has had no security
+  review. Read its threat model before deploying it.
+- **Its disclosure model differs from Karst's.** The device's user sees
+  that reporting is active, but not what was reported. Its transparency
+  comes from publishing the source and threat model. That is the
+  asymmetry ADR-0023 kept out of Karst, which is why it lives elsewhere.
+- **Not tested alongside KarstDNS.** Whether its DNS proxy and KarstDNS's
+  host DNS integration coexist on one Mac has not been checked yet.
+
 ## SC-06 — Parent implementing web filtering with time-of-day rules
 
 **Actor:** a parent who wants to block categories of websites for a child's
@@ -636,7 +662,7 @@ one is real:**
 | SC-02 Home-region streaming IP | Exit node, consented default route | UC-07, UC-05 | Supported |
 | SC-03 Print on home printer | Subnet router, port-scoped ACL | UC-07, UC-05 | Supported |
 | SC-04 Restricted file share | Subnet router, group-scoped ACL | UC-07, UC-05 | Supported |
-| SC-05 Monitor child's browsing | Exit node run by the machine's local operator | UC-07 | Supported today if the admin is also the device's local operator — see [ADR-0023](adr/0023-declining-device-activity-visibility-for-account-owners.md) / [ADR-0024](adr/0024-exit-node-routing-reconsiders-adr-0023.md) |
+| SC-05 Monitor child's browsing | Exit node run by the machine's local operator | UC-07 | Supported today if the admin is also the device's local operator — see [ADR-0023](adr/0023-declining-device-activity-visibility-for-account-owners.md) / [ADR-0024](adr/0024-exit-node-routing-reconsiders-adr-0023.md); reports, and networks that block VPNs, are covered outside Karst by the separate karst-sentry prototype — see [ADR-0081](adr/0081-network-activity-reporting-is-the-separate-karst-sentry-project.md) |
 | SC-06 Web filtering + time-of-day | KarstDNS group-scoped global upstream, pointed at a filtering resolver | UC-06 | Recipe covers the scenario — see [ADR-0025](adr/0025-dns-scoped-filtering-resolves-sc-06.md); general ACL time-of-day primitive still not built |
 | SC-07 Coworker dev-server review | Peer connectivity, narrow ACL | UC-08, UC-05 | Supported |
 | SC-08 Geo sizing of estavelles | Estavelle `region` field, path telemetry, metrics | UC-02, UC-08, UC-10 | Supported, with caveats |
