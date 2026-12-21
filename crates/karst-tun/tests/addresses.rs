@@ -56,3 +56,18 @@ fn the_hosts_own_addresses_are_readable_without_privileges() {
         );
     }
 }
+
+/// On Linux every address comes with its interface's name, which karstd needs
+/// to leave out host-local bridges such as `docker0`.
+#[test]
+fn every_address_names_its_interface() {
+    let addresses = karst_tun::local_interface_addresses().expect("RTM_GETADDR dump");
+    for address in &addresses {
+        let name = address.interface.as_deref();
+        assert!(
+            name.is_some_and(|n| !n.is_empty()),
+            "{} came back without its interface's name",
+            address.ip
+        );
+    }
+}

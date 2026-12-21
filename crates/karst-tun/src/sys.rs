@@ -906,7 +906,9 @@ pub(crate) fn addr_dump_message(seq: u32) -> Vec<u8> {
 
 /// What one pass over a dump buffer produced.
 pub(crate) struct AddrBatch {
-    pub(crate) addrs: Vec<IpAddr>,
+    /// Each address with the index of the interface that holds it
+    /// (`ifa_index`), which [`interface_name`] turns into a name.
+    pub(crate) addrs: Vec<(IpAddr, u32)>,
     /// Whether `NLMSG_DONE` appeared, meaning no further `recv` is needed.
     pub(crate) done: bool,
 }
@@ -962,11 +964,13 @@ pub(crate) fn parse_addr_dump(buf: &[u8]) -> AddrBatch {
     AddrBatch { addrs, done }
 }
 
-/// One `ifaddrmsg` and its attributes, or `None` if it names nothing usable.
-fn parse_ifaddr(body: &[u8]) -> Option<IpAddr> {
+/// One `ifaddrmsg` and its attributes, with its interface index, or `None` if
+/// it names nothing usable.
+fn parse_ifaddr(body: &[u8]) -> Option<(IpAddr, u32)> {
     let header = body.get(..IFADDRMSG_LEN)?;
     let family = *header.first()?;
     let scope = *header.get(3)?;
+    let index = u32::from_ne_bytes(*header.get(4..)?.first_chunk::<4>()?);
     let mut flags = u32::from(*header.get(2)?);
 
     // Only globally scoped addresses. This is what removes loopback (host
@@ -1012,7 +1016,7 @@ fn parse_ifaddr(body: &[u8]) -> Option<IpAddr> {
         IpAddr::V4(v4) => !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified(),
         IpAddr::V6(v6) => !v6.is_loopback() && !v6.is_multicast() && !v6.is_unspecified(),
     };
-    usable.then_some(addr)
+    usable.then_some((addr, index))
 }
 
 fn ip_from_bytes(family: u8, payload: &[u8]) -> Option<IpAddr> {
@@ -1027,8 +1031,9 @@ fn ip_from_bytes(family: u8, payload: &[u8]) -> Option<IpAddr> {
     }
 }
 
-/// Dump every global-scope address the host holds.
-pub(crate) fn local_addresses(sock: BorrowedFd<'_>, seq: u32) -> io::Result<Vec<IpAddr>> {
+/// Dump every global-scope address the host holds, each with the index of the
+/// interface that holds it.
+pub(crate) fn local_addresses(sock: BorrowedFd<'_>, seq: u32) -> io::Result<Vec<(IpAddr, u32)>> {
     let msg = addr_dump_message(seq);
     // SAFETY: as `route` — `sock` is open for the call and `msg` is a live
     // slice of exactly `msg.len()` initialized bytes, which `send` only reads.
@@ -1075,6 +1080,22 @@ pub(crate) fn local_addresses(sock: BorrowedFd<'_>, seq: u32) -> io::Result<Vec<
         }
     }
     Ok(out)
+}
+
+/// The name of the interface with this index, or `None` if it has none: it
+/// was removed between the address dump and this call.
+pub(crate) fn interface_name(index: u32) -> Option<String> {
+    let mut buf = [0u8; libc::IF_NAMESIZE];
+    // SAFETY: `buf` is a live, uniquely borrowed allocation of exactly
+    // `IF_NAMESIZE` bytes, the size `if_indextoname` is documented to write at
+    // most (the name and its terminating NUL). It returns null, writing
+    // nothing usable, when no interface has this index.
+    let named = unsafe { libc::if_indextoname(index, buf.as_mut_ptr().cast()) };
+    if named.is_null() {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0)?;
+    String::from_utf8(buf.get(..end)?.to_vec()).ok()
 }
 
 /// Ask the kernel for the main-table default route in every family.
@@ -1591,6 +1612,10 @@ mod addr_tests {
         msg
     }
 
+    fn ips(batch: &AddrBatch) -> Vec<IpAddr> {
+        batch.addrs.iter().map(|(ip, _)| *ip).collect()
+    }
+
     fn v4_attr(kind: u16, a: [u8; 4]) -> (u16, Vec<u8>) {
         (kind, a.to_vec())
     }
@@ -1704,10 +1729,28 @@ mod addr_tests {
         );
         let batch = parse_addr_dump(&msg);
         assert_eq!(
-            batch.addrs,
+            ips(&batch),
             vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))]
         );
         assert!(!batch.done);
+    }
+
+    /// The interface index is carried through, so karstd can name the
+    /// interface and leave out the host-local bridges it decides not to
+    /// advertise (a container bridge's 172.17.0.1 reaches only this host).
+    #[test]
+    fn the_interface_index_is_reported_with_the_address() {
+        let mut msg = newaddr(
+            AF_INET_U8,
+            RT_SCOPE_UNIVERSE,
+            &[v4_attr(IFA_LOCAL, [172, 17, 0, 1])],
+        );
+        let ifa_index = NLMSG_HDR_LEN + 4;
+        msg[ifa_index..ifa_index + 4].copy_from_slice(&7u32.to_ne_bytes());
+        assert_eq!(
+            parse_addr_dump(&msg).addrs,
+            vec![(IpAddr::V4(Ipv4Addr::new(172, 17, 0, 1)), 7)]
+        );
     }
 
     /// **`IFA_LOCAL` wins over `IFA_ADDRESS`.** On a point-to-point interface
@@ -1724,7 +1767,7 @@ mod addr_tests {
             ],
         );
         assert_eq!(
-            parse_addr_dump(&msg).addrs,
+            ips(&parse_addr_dump(&msg)),
             vec![IpAddr::V4(Ipv4Addr::new(10, 9, 9, 2))]
         );
     }
@@ -1738,7 +1781,7 @@ mod addr_tests {
             RT_SCOPE_UNIVERSE,
             &[(IFA_ADDRESS, addr.octets().to_vec())],
         );
-        assert_eq!(parse_addr_dump(&msg).addrs, vec![IpAddr::V6(addr)]);
+        assert_eq!(ips(&parse_addr_dump(&msg)), vec![IpAddr::V6(addr)]);
     }
 
     /// Scope is what removes loopback and IPv6 link-local without either being
@@ -1750,7 +1793,7 @@ mod addr_tests {
         for scope in [253u8, 254, 200] {
             let msg = newaddr(AF_INET_U8, scope, &[v4_attr(IFA_LOCAL, [127, 0, 0, 1])]);
             assert!(
-                parse_addr_dump(&msg).addrs.is_empty(),
+                ips(&parse_addr_dump(&msg)).is_empty(),
                 "scope {scope} was offered as a candidate"
             );
         }
@@ -1771,7 +1814,7 @@ mod addr_tests {
                 ],
             );
             assert!(
-                parse_addr_dump(&msg).addrs.is_empty(),
+                ips(&parse_addr_dump(&msg)).is_empty(),
                 "flag {flag:#x} was offered as a candidate"
             );
         }
@@ -1793,7 +1836,7 @@ mod addr_tests {
 
         let batch = parse_addr_dump(&buf);
         assert_eq!(
-            batch.addrs,
+            ips(&batch),
             vec![
                 IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
                 IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
@@ -1826,9 +1869,9 @@ mod addr_tests {
         // than a header — the two that walk a parser off the end or in circles.
         let mut lying = full.clone();
         lying[0..4].copy_from_slice(&9999u32.to_ne_bytes());
-        assert!(parse_addr_dump(&lying).addrs.is_empty());
+        assert!(ips(&parse_addr_dump(&lying)).is_empty());
         let mut zero = full.clone();
         zero[0..4].copy_from_slice(&0u32.to_ne_bytes());
-        assert!(parse_addr_dump(&zero).addrs.is_empty());
+        assert!(ips(&parse_addr_dump(&zero)).is_empty());
     }
 }

@@ -2069,6 +2069,13 @@ fn hex_short(id: &[u8]) -> String {
 ///   *through* the tunnel, so advertising one as a way to reach the tunnel is a
 ///   loop, and a peer that probed it would be sending discovery traffic into
 ///   the thing being discovered.
+/// - **Addresses on host-local bridges are removed** ([`is_host_local_bridge`]):
+///   Docker's `docker0` and its user networks, Podman's, libvirt's `virbr0`,
+///   LXC's and LXD's, CNI's and nerdctl's. Each NATs its own subnet, and every
+///   host reuses the same one (`172.17.0.1/16`, `192.168.122.1/24`), so a
+///   peer that probed one would reach its own host, never this node. That
+///   spends probes and slows finding a direct path; avens, which run Docker,
+///   advertised `172.17.0.1` until this.
 ///
 /// A private RFC 1918 address is deliberately **kept**. Two nodes on the same
 /// LAN behind the same NAT have no other way to find each other, and that is
@@ -2080,7 +2087,7 @@ fn hex_short(id: &[u8]) -> String {
 /// A failure here is not fatal. It costs candidates, which costs direct paths,
 /// and the relay carries the traffic meanwhile.
 fn gather_interfaces(config: &Config) -> Vec<std::net::IpAddr> {
-    let addresses = match karst_tun::local_addresses() {
+    let addresses = match karst_tun::local_interface_addresses() {
         Ok(a) => a,
         Err(e) => {
             tracing::warn!(
@@ -2090,10 +2097,111 @@ fn gather_interfaces(config: &Config) -> Vec<std::net::IpAddr> {
             return Vec::new();
         }
     };
+    let own: Vec<std::net::IpAddr> = config.addresses.iter().map(|own| own.addr).collect();
+    candidate_addresses(addresses, &own)
+}
+
+/// [`gather_interfaces`]'s policy, apart from the host it reads: every address
+/// except the node's own overlay addresses and those on a host-local bridge.
+fn candidate_addresses(
+    addresses: Vec<karst_tun::LocalAddress>,
+    own: &[std::net::IpAddr],
+) -> Vec<std::net::IpAddr> {
     addresses
         .into_iter()
-        .filter(|ip| !config.addresses.iter().any(|own| own.addr == *ip))
+        .filter(|a| !own.contains(&a.ip))
+        .filter(|a| !a.interface.as_deref().is_some_and(is_host_local_bridge))
+        .map(|a| a.ip)
         .collect()
+}
+
+/// Whether `interface` is a bridge whose subnet only this host can reach,
+/// by the names their tools give them. A bridge an operator made (`br0`,
+/// carrying the host's LAN address) does not match, and its address stays a
+/// candidate.
+fn is_host_local_bridge(interface: &str) -> bool {
+    // Docker names a user-defined network's bridge `br-` and the first 12 hex
+    // digits of the network's ID.
+    let docker_network = interface
+        .strip_prefix("br-")
+        .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+    docker_network
+        || [
+            "docker", "podman", "cni", "virbr", "lxcbr", "lxdbr", "nerdctl",
+        ]
+        .iter()
+        .any(|prefix| interface.starts_with(prefix))
+}
+
+#[cfg(test)]
+mod candidate_address_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::{candidate_addresses, is_host_local_bridge};
+    use karst_tun::LocalAddress;
+    use std::net::IpAddr;
+
+    fn on(ip: &str, interface: Option<&str>) -> LocalAddress {
+        LocalAddress {
+            ip: ip.parse().unwrap(),
+            interface: interface.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn container_and_vm_bridges_are_host_local() {
+        for name in [
+            "docker0",
+            "br-3f2a9c81d0e4",
+            "podman0",
+            "cni0",
+            "cni-podman0",
+            "virbr0",
+            "lxcbr0",
+            "lxdbr0",
+            "nerdctl0",
+        ] {
+            assert!(is_host_local_bridge(name), "{name} should be skipped");
+        }
+    }
+
+    /// The host's own interfaces, including a bridge an operator made to carry
+    /// the LAN, are where peers reach it.
+    #[test]
+    fn the_hosts_own_interfaces_are_not() {
+        for name in [
+            "eth0",
+            "eno1",
+            "ens5",
+            "wlp2s0",
+            "br0",
+            "br-lan",
+            "br-3f2a9c81d0e",
+            "bond0",
+            "karst0",
+        ] {
+            assert!(!is_host_local_bridge(name), "{name} should be kept");
+        }
+    }
+
+    #[test]
+    fn bridge_and_overlay_addresses_are_left_out_and_the_rest_kept() {
+        let addresses = vec![
+            on("10.61.0.131", Some("ens5")),
+            on("172.17.0.1", Some("docker0")),
+            on("172.18.0.1", Some("br-3f2a9c81d0e4")),
+            on("192.168.122.1", Some("virbr0")),
+            on("100.93.0.7", Some("karst0")),
+            on("2001:db8::5", None),
+        ];
+        let own: Vec<IpAddr> = vec!["100.93.0.7".parse().unwrap()];
+        assert_eq!(
+            candidate_addresses(addresses, &own),
+            vec![
+                "10.61.0.131".parse::<IpAddr>().unwrap(),
+                "2001:db8::5".parse().unwrap()
+            ]
+        );
+    }
 }
 
 /// One datagram waiting for the relay worker to put it on the wire.
