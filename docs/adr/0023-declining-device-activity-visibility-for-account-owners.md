@@ -5,7 +5,15 @@
 - **Date:** 2026-09-14
 - **Deciders:** TBD
 - **Related:** docs/USE-CASE-ANALYSIS.md UC-05, UC-06, UC-10; docs/THREAT-MODEL.md
-  §7; docs/CUSTOMER-SCENARIOS.md SC-05; GitHub issue #150
+  §7; docs/CUSTOMER-SCENARIOS.md SC-05; GitHub issue #150;
+  [ADR-0081](0081-network-activity-reporting-is-the-separate-karst-sentry-project.md)
+
+> **Follow-up, 2026-12-20: [ADR-0081](0081-network-activity-reporting-is-the-separate-karst-sentry-project.md).**
+> The reporting gap this ADR's Negative consequences name is now covered
+> outside Karst by [karst-sentry](https://github.com/karst-net/karst-sentry),
+> a separate, unreviewed prototype project. This decline is unchanged:
+> karst-sentry is not a Karst feature, component or dependency, and
+> ADR-0081 does not reconsider this ADR.
 
 ---
 
@@ -132,7 +140,9 @@ actually about.
   who specifically wants a *report* of what a child visited, rather than a
   filtering/logging resolver they configure themselves, does not get that
   from Karst. Stated plainly rather than implied away — see
-  `docs/CUSTOMER-SCENARIOS.md` SC-05.
+  `docs/CUSTOMER-SCENARIOS.md` SC-05. (Since 2026-12-20, the separate
+  karst-sentry project covers this outside Karst; see
+  [ADR-0081](0081-network-activity-reporting-is-the-separate-karst-sentry-project.md).)
 - Anyone who *does* want a consenting-adult activity-sharing feature (the
   first rejected alternative above) has no path to it from this ADR; that
   request would need to start over as its own design.
