@@ -152,7 +152,7 @@ ADR-0007 chose AGPL — so a modified server must be published.
 | Malicious server injects a rogue node (T5) | **Bedrock**: SLH-DSA-192s roots, k-of-n quorum countersigning; nodes refuse peers not covered by the chain | §4.5, ADR-0001 | Injection test with hostile server |
 | Server equivocates about history | Hash-chained signed log replicated and verified by every node | §4.5 | Equivocation test |
 | Netmap secrets at rest (A5) | Encrypted cache sealed to OS keystore; excluded from logs, traces, `karst bugreport` | §2.6 | **Phase 3 exit criterion** — automated log scan in CI |
-| PSK master extraction (A4) | HSM/KMS custody where available; documented software fallback; O(1) derived, not stored | ADR-0004 | Key-custody review |
+| PSK master extraction (A4) | HSM/KMS custody where available; documented software fallback, sealed at rest under the data-store encryption key (ADR-0054 addendum); O(1) derived, not stored | ADR-0004 | Key-custody review |
 | Control-channel interception | TLS 1.3 with `X25519MLKEM768` | ADR-0001 | Config tests |
 | Stale netmap → silent connectivity loss (A8) | Netmap age surfaced in `karst status`; `karst doctor` diagnoses hint misses | ADR-0005 | Phase 3 |
 | Control-plane telemetry reveals direct endpoints and peer topology (A9) | Nodes report authenticated, bounded last-known path observations only; data is account-scoped, never includes credentials, and is restricted to authorized admin/auditor views, including the NOC map (ADR-0046) | Phase 5 control API | Route × role secret/authorization scan |

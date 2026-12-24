@@ -12,6 +12,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -103,7 +104,12 @@ type ServerKeys struct {
 	IdentitySeed []byte `gorm:"not null"`
 	// 32-byte per-pair PSK master (§2.6). Secret, and the most valuable byte
 	// string in the deployment: it derives every PSK in the network.
-	PSKMaster []byte    `gorm:"not null"`
+	PSKMaster []byte `gorm:"not null"`
+	// Sealed says the three columns above hold FieldEncrypt ciphertexts
+	// rather than the raw seeds (serverkeys_seal.go). False on every row
+	// written before sealing existed; loadOrCreateKeys always returns the
+	// seeds opened.
+	Sealed    bool      `gorm:"not null;default:false"`
 	CreatedAt time.Time `json:"-"`
 }
 
@@ -226,7 +232,18 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	// handing karstMetrics to the constructors below.
 	karstMetrics := s.Metrics().KarstMetrics()
 
-	keys, err := loadOrCreateKeys(db)
+	// One FieldEncrypt for every Karst column sealed under the data-store
+	// key: the server keys here, infrastructure connection secrets below.
+	var fieldEncrypt *crypt.FieldEncrypt
+	if s.Config.DataStoreEncryptionKey != "" {
+		var err error
+		fieldEncrypt, err = crypt.NewFieldEncrypt(s.Config.DataStoreEncryptionKey)
+		if err != nil {
+			return nil, fmt.Errorf("karst: data-store field encryption: %w", err)
+		}
+	}
+
+	keys, err := loadOrCreateKeys(db, fieldEncrypt)
 	if err != nil {
 		return nil, err
 	}
@@ -543,14 +560,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	// key configured simply cannot create one (Create returns
 	// ErrEncryptionRequired); List/Discover/Delete still work against
 	// anything created while a key was configured.
-	var infraConnectionEncrypt *crypt.FieldEncrypt
-	if s.Config.DataStoreEncryptionKey != "" {
-		infraConnectionEncrypt, err = crypt.NewFieldEncrypt(s.Config.DataStoreEncryptionKey)
-		if err != nil {
-			return nil, fmt.Errorf("karst: infrastructure connection field encryption: %w", err)
-		}
-	}
-	infraConnectionStore, err := infraconnections.NewStore(db, infraConnectionEncrypt)
+	infraConnectionStore, err := infraconnections.NewStore(db, fieldEncrypt)
 	if err != nil {
 		return nil, fmt.Errorf("karst: infrastructure connection store: %w", err)
 	}
@@ -879,7 +889,14 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 // cannot help with, which is what the retry is for.
 var migrateMu sync.Mutex
 
-// loadOrCreateKeys reads the singleton row, creating it on first start.
+// loadOrCreateKeys reads the singleton row, creating it on first start, and
+// returns the seeds opened.
+//
+// enc is the data-store encryption key, nil when none is configured. With it,
+// a new row is written sealed and an existing plaintext row is sealed in
+// place (serverkeys_seal.go says why that, rather than refusing to start). A
+// sealed row without it, or with a different key, is a startup error: there
+// is no way to use the keys, and generating new ones would break every pin.
 //
 // Retries because first-start contention is transient: the losing caller sees
 // a locked schema, and a moment later the winner has finished and the row is
@@ -887,7 +904,7 @@ var migrateMu sync.Mutex
 // so a genuinely broken store still fails rather than hanging. Idempotent by
 // construction — every attempt either reads the winner's row or creates the
 // only one.
-func loadOrCreateKeys(db *gorm.DB) (*ServerKeys, error) {
+func loadOrCreateKeys(db *gorm.DB, enc *crypt.FieldEncrypt) (*ServerKeys, error) {
 	migrateMu.Lock()
 	defer migrateMu.Unlock()
 
@@ -895,8 +912,12 @@ func loadOrCreateKeys(db *gorm.DB) (*ServerKeys, error) {
 	var err error
 	for i := range attempts {
 		var keys *ServerKeys
-		if keys, err = tryLoadOrCreateKeys(db); err == nil {
+		if keys, err = tryLoadOrCreateKeys(db, enc); err == nil {
 			return keys, nil
+		}
+		if errors.Is(err, errSealedWithoutKey) || errors.Is(err, errUnusableServerKeys) {
+			// Configuration, not contention: retrying cannot help.
+			return nil, err
 		}
 		if i == attempts-1 {
 			break
@@ -913,7 +934,22 @@ func loadOrCreateKeys(db *gorm.DB) (*ServerKeys, error) {
 	return nil, err
 }
 
-func tryLoadOrCreateKeys(db *gorm.DB) (*ServerKeys, error) {
+// errUnusableServerKeys wraps a row that was read but cannot be opened.
+var errUnusableServerKeys = errors.New("karst: unusable server keys")
+
+func readServerKeys(db *gorm.DB, enc *crypt.FieldEncrypt) (*ServerKeys, error) {
+	var row ServerKeys
+	if err := db.Where("id = ?", 1).First(&row).Error; err != nil {
+		return nil, err
+	}
+	keys, err := openServerKeys(enc, &row)
+	if err != nil && !errors.Is(err, errSealedWithoutKey) {
+		return nil, fmt.Errorf("%w: %w", errUnusableServerKeys, err)
+	}
+	return keys, err
+}
+
+func tryLoadOrCreateKeys(db *gorm.DB, enc *crypt.FieldEncrypt) (*ServerKeys, error) {
 	// Two replicas starting against a fresh database race here, and AutoMigrate
 	// is not safe against itself: the loser gets "table already exists". That
 	// is benign — the winner created exactly the table we wanted — so the
@@ -922,11 +958,21 @@ func tryLoadOrCreateKeys(db *gorm.DB) (*ServerKeys, error) {
 	// deployment with replicas crash-looping on first start.
 	migrateErr := db.AutoMigrate(&ServerKeys{})
 
-	var keys ServerKeys
-	err := db.Where("id = ?", 1).First(&keys).Error
+	keys, err := readServerKeys(db, enc)
 	switch {
 	case err == nil:
-		return &keys, nil
+		if !keys.Sealed {
+			if enc == nil {
+				warnPlaintextServerKeys()
+				return keys, nil
+			}
+			return sealExistingServerKeys(db, enc, keys)
+		}
+		return keys, nil
+	case errors.Is(err, errSealedWithoutKey), errors.Is(err, errUnusableServerKeys):
+		// The row is there and cannot be used. Never fall through to
+		// generating new keys: that would break every pin.
+		return nil, err
 	case !errors.Is(err, gorm.ErrRecordNotFound):
 		if migrateErr != nil {
 			// The table is genuinely unusable, and the migration is why.
@@ -935,34 +981,86 @@ func tryLoadOrCreateKeys(db *gorm.DB) (*ServerKeys, error) {
 		return nil, fmt.Errorf("karst: read server keys: %w", err)
 	}
 
-	kemSeed := make([]byte, 64)
-	idSeed := make([]byte, identity.SeedSize)
-	master := make([]byte, psk.MasterSize)
+	kemSeed := make([]byte, serverKeySizes.kem)
+	idSeed := make([]byte, serverKeySizes.identity)
+	master := make([]byte, serverKeySizes.master)
 	for _, b := range [][]byte{kemSeed, idSeed, master} {
 		if _, err := rand.Read(b); err != nil {
 			return nil, fmt.Errorf("karst: generate server keys: %w", err)
 		}
 	}
 
-	keys = ServerKeys{
+	plain := &ServerKeys{
 		ID:           1,
 		KemSeed:      kemSeed,
 		IdentitySeed: idSeed,
 		PSKMaster:    master,
 		CreatedAt:    time.Now().UTC(),
 	}
+	stored := plain
+	if enc != nil {
+		if stored, err = sealServerKeys(enc, plain); err != nil {
+			return nil, err
+		}
+	}
 	// A plain Create, not an upsert: two processes racing to initialize a
 	// fresh database must not both succeed with different keys, which would
 	// give half the nodes an unusable pin. The loser re-reads the winner's row.
-	if err := db.Create(&keys).Error; err != nil {
-		var existing ServerKeys
-		if reread := db.Where("id = ?", 1).First(&existing).Error; reread == nil {
-			return &existing, nil
+	if err := db.Create(stored).Error; err != nil {
+		if existing, reread := readServerKeys(db, enc); reread == nil {
+			if !existing.Sealed && enc != nil {
+				return sealExistingServerKeys(db, enc, existing)
+			}
+			return existing, nil
+		} else if errors.Is(reread, errSealedWithoutKey) || errors.Is(reread, errUnusableServerKeys) {
+			return nil, reread
 		}
 		return nil, fmt.Errorf("karst: create server keys: %w", err)
 	}
+	if enc == nil {
+		warnPlaintextServerKeys()
+	}
 	log.Warn("karst: generated new server keys; nodes must be given the pins below")
-	return &keys, nil
+	plain.Sealed = stored.Sealed
+	return plain, nil
+}
+
+// sealExistingServerKeys seals a plaintext row in place and returns the keys
+// as read back from it.
+//
+// The update is conditional on the row still being plaintext, so two
+// replicas upgrading at once cannot both seal it: the loser's update matches
+// nothing and it reads the winner's sealed row. Either way the result is the
+// row as stored, opened, and it must hold the seeds this process started
+// with — otherwise the keys changed underneath it and every pin would break.
+func sealExistingServerKeys(db *gorm.DB, enc *crypt.FieldEncrypt, plain *ServerKeys) (*ServerKeys, error) {
+	stored, err := sealServerKeys(enc, plain)
+	if err != nil {
+		return nil, err
+	}
+	res := db.Model(&ServerKeys{}).
+		Where("id = ? AND sealed = ?", 1, false).
+		Select("KemSeed", "IdentitySeed", "PSKMaster", "Sealed").
+		Updates(stored)
+	if res.Error != nil {
+		return nil, fmt.Errorf("karst: seal server keys: %w", res.Error)
+	}
+	keys, err := readServerKeys(db, enc)
+	if err != nil {
+		return nil, fmt.Errorf("karst: read back sealed server keys: %w", err)
+	}
+	if !keys.Sealed {
+		return nil, errors.New("karst: seal server keys: the row is still unencrypted after sealing it")
+	}
+	if !bytes.Equal(keys.KemSeed, plain.KemSeed) || !bytes.Equal(keys.IdentitySeed, plain.IdentitySeed) ||
+		!bytes.Equal(keys.PSKMaster, plain.PSKMaster) {
+		return nil, fmt.Errorf("%w: the server keys changed while they were being sealed", errUnusableServerKeys)
+	}
+	if res.RowsAffected > 0 {
+		log.Warn("karst: sealed the server keys with the DataStoreEncryptionKey; copies made before this, " +
+			"such as database backups and replicas' WAL, still hold them unencrypted")
+	}
+	return keys, nil
 }
 
 // storePeers adapts the fork's store and account manager to control.PeerLister.

@@ -252,3 +252,27 @@ no position; it must be answered, and recorded as its own decision, before
 - The zone-level-chain question above is answered in a way that changes what
   `genesis`'s `zone` field means deployment-wide — that answer may have
   consequences for this ADR's gate that are not visible yet.
+
+## Addendum (2026-12-24): `karst_server_keys` is sealed at rest
+
+The Context above describes the row as "in the clear, in a plain column." It
+no longer is when a `DataStoreEncryptionKey` is configured, which
+`karst-control` generates on first start if the config lacks one. The three
+secrets are now stored as AES-256-GCM ciphertexts under that key
+(`util/crypt.FieldEncrypt`, the same scheme as the other encrypted columns),
+each labelled with its column so two ciphertexts cannot be swapped, and a
+`sealed` column says which form the row is in.
+
+A row written before this is sealed in place on the first start that has a
+key, with a conditional update so two replicas upgrading together seal it
+once. The seeds, and so every node's pins, are unchanged. Refusing to start on
+a plaintext row was the alternative; it would have taken down every existing
+deployment on upgrade and left the operator hand-editing this row to recover.
+Plaintext copies made before the upgrade (backups, WAL) are not touched, and
+the server logs a warning saying so. A sealed row with no key or the wrong one
+is a startup error; the server never generates new keys in its place.
+
+This does not change this ADR's Decision. Sealing protects the row from
+anyone who can read the database but not the replica's config; any process
+holding both the connection string and the key still receives the keys with
+no admission step, which is the gap `replica-sign` is meant to close.
