@@ -121,6 +121,11 @@ pub struct Config {
     #[serde(default)]
     pub usage: Option<Usage>,
 
+    /// Report which nodes used this relay, how much and when, to the control
+    /// plane (ADR-0082). **Off unless configured.** Independent of `usage`.
+    #[serde(default)]
+    pub traffic_audit: Option<TrafficAudit>,
+
     /// Remote admission: periodically pull this relay's own roster from the
     /// control plane and overwrite `roster` with it — the non-co-located
     /// counterpart of an operator's own file-based roster writer (this
@@ -231,6 +236,24 @@ pub struct Usage {
     /// amount one relay may reserve at once.
     #[serde(default)]
     pub cap_grant_bytes: Option<u64>,
+}
+
+/// Explicit operator opt-in to per-node usage auditing — ADR-0082.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrafficAudit {
+    /// Private directory for reports the control plane has not stored yet.
+    /// Not `usage.spool_dir`: each has its own batches and its own lock.
+    pub spool_dir: PathBuf,
+
+    /// How much time one report covers. Shorter is more precise and makes
+    /// the control plane store proportionally more rows.
+    #[serde(default = "default_traffic_audit_window_secs")]
+    pub window_secs: u64,
+}
+
+fn default_traffic_audit_window_secs() -> u64 {
+    300
 }
 
 /// Where, and how often, to push self-reported telemetry — ADR-0021.
@@ -518,6 +541,28 @@ impl Config {
             return Err(Error::Invalid(
                 "config: usage.spool_dir must not be empty".to_owned(),
             ));
+        }
+        if let Some(audit) = &self.traffic_audit {
+            if audit.spool_dir.as_os_str().is_empty() {
+                return Err(Error::Invalid(
+                    "config: traffic_audit.spool_dir must not be empty".to_owned(),
+                ));
+            }
+            if self
+                .usage
+                .as_ref()
+                .is_some_and(|usage| usage.spool_dir == audit.spool_dir)
+            {
+                return Err(Error::Invalid(
+                    "config: traffic_audit.spool_dir must not be the same as usage.spool_dir"
+                        .to_owned(),
+                ));
+            }
+            if !(10..=3600).contains(&audit.window_secs) {
+                return Err(Error::Invalid(
+                    "config: traffic_audit.window_secs must be between 10 and 3600".to_owned(),
+                ));
+            }
         }
         if let Some(Some(url)) = self.usage.as_ref().map(|usage| usage.upload_url.as_ref()) {
             if parse_https_origin(url).is_none() {
@@ -1140,5 +1185,34 @@ tls_key = "/etc/karst/relay.key"
         let text = format!("{MINIMAL}\nlisten = \"127.0.0.1:8443\"\n");
         let c = Config::parse(&text).expect("parses");
         assert_eq!(c.listen, "127.0.0.1:8443".parse().expect("addr"));
+    }
+
+    #[test]
+    fn traffic_audit_is_off_by_default_and_bounded() {
+        assert!(Config::parse(MINIMAL).unwrap().traffic_audit.is_none());
+        let audit = |extra: &str| {
+            Config::parse(&format!("{MINIMAL}\n[traffic_audit]\n{extra}")).expect("parses")
+        };
+        let ok = audit("spool_dir = \"/var/lib/karst/audit\"");
+        // Past the traffic_audit checks, to the files MINIMAL only names.
+        let err = ok.validate().expect_err("no such files").to_string();
+        assert!(err.contains("does not exist"), "{err}");
+        assert_eq!(ok.traffic_audit.unwrap().window_secs, 300);
+        for (extra, want) in [
+            ("spool_dir = \"\"", "spool_dir must not be empty"),
+            ("spool_dir = \"/a\"\nwindow_secs = 9", "window_secs"),
+            ("spool_dir = \"/a\"\nwindow_secs = 3601", "window_secs"),
+            (
+                "spool_dir = \"/a\"\n[usage]\nspool_dir = \"/a\"",
+                "same as usage.spool_dir",
+            ),
+        ] {
+            let err = audit(extra).validate().expect_err(extra).to_string();
+            assert!(err.contains(want), "{extra}: {err}");
+        }
+        assert!(Config::parse(&format!(
+            "{MINIMAL}\n[traffic_audit]\nspool_dir = \"/a\"\ntypo = 1"
+        ))
+        .is_err());
     }
 }

@@ -72,6 +72,9 @@ struct ClientRow {
     // only when both fields pass validation; otherwise usage is unresolved.
     usage_deployment: Option<toml::Value>,
     usage_mapping: Option<toml::Value>,
+    /// Which account this node's audited usage belongs to (ADR-0082). As
+    /// with billing metadata, a malformed one must not prevent admission.
+    audit_mapping: Option<toml::Value>,
 }
 
 /// Immutable reference to control-plane attribution evidence (ADR-0050).
@@ -97,10 +100,7 @@ impl UsageMapping {
             || deployment.len() > 128
             || deployment.trim() != deployment
             || deployment.chars().any(char::is_control)
-            || version.len() != 64
-            || !version
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !is_mapping_version(version)
         {
             return None;
         }
@@ -110,6 +110,13 @@ impl UsageMapping {
             aquifer: row.aquifer.clone(),
         })
     }
+}
+
+fn is_mapping_version(version: &str) -> bool {
+    version.len() == 64
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[derive(Debug, Deserialize)]
@@ -154,6 +161,7 @@ fn default_region() -> String {
 pub struct FileRoster {
     clients: HashMap<Id, RosterEntry>,
     usage: HashMap<Id, UsageMapping>,
+    audit: HashMap<Id, String>,
     mesh: HashMap<Id, EstavelleEntry>,
     /// Which region each mesh peer serves — §8.
     ///
@@ -286,6 +294,7 @@ impl FileRoster {
         Self {
             clients: HashMap::new(),
             usage: HashMap::new(),
+            audit: HashMap::new(),
             mesh: HashMap::new(),
             dial: Vec::new(),
             region: HashMap::new(),
@@ -304,11 +313,17 @@ impl FileRoster {
 
         let mut clients = HashMap::new();
         let mut usage = HashMap::new();
+        let mut audit = HashMap::new();
         for (n, row) in file.client.iter().enumerate() {
             let pk = decode_key(&row.identity_pk, "client", n)?;
             let id = node_id(&pk);
             if let Some(mapping) = UsageMapping::from_row(row) {
                 usage.insert(id, mapping);
+            }
+            if let Some(version) = row.audit_mapping.as_ref().and_then(toml::Value::as_str) {
+                if is_mapping_version(version) {
+                    audit.insert(id, version.to_owned());
+                }
             }
             if clients
                 .insert(
@@ -354,6 +369,7 @@ impl FileRoster {
 
         Ok(Self {
             usage,
+            audit,
             clients,
             mesh,
             dial,
@@ -383,6 +399,17 @@ impl FileRoster {
     #[must_use]
     pub fn usage_mapping(&self, id: &Id) -> Option<UsageMapping> {
         self.usage.get(id).cloned()
+    }
+
+    /// The account reference to report this node's usage under, provided it
+    /// is still in `aquifer`: a node that moved must not have usage from
+    /// before the move reported as its new account's.
+    #[must_use]
+    pub fn audit_mapping(&self, id: &Id, aquifer: &AquiferId) -> Option<&str> {
+        self.clients
+            .get(id)
+            .filter(|entry| entry.aquifer == *aquifer)?;
+        self.audit.get(id).map(String::as_str)
     }
 
     /// Configured mesh peers.
@@ -738,5 +765,27 @@ mod tests {
         assert_eq!(second.client_count(), 2);
         assert!(source.reload().expect("unchanged").is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_malformed_audit_mapping_is_ignored_and_never_refuses_the_node() {
+        for (value, valid) in [
+            (format!("\"{}\"", "a0".repeat(32)), true),
+            (format!("\"{}\"", "A0".repeat(32)), false),
+            ("\"short\"".to_owned(), false),
+            ("7".to_owned(), false),
+        ] {
+            let pk = vec![1u8; IDENTITY_PK_LEN];
+            let text = format!(
+                "[[client]]\nidentity_pk = \"{}\"\naquifer = \"t\"\naudit_mapping = {value}\n",
+                Base64::encode_string(&pk)
+            );
+            let roster = FileRoster::parse(&text).expect("still admits");
+            let id = node_id(&pk);
+            assert!(roster.client(&id).is_some());
+            let found = roster.audit_mapping(&id, &AquiferId("t".to_owned()));
+            assert_eq!(found.is_some(), valid, "{value}");
+            assert_eq!(roster.audit_mapping(&id, &AquiferId("u".to_owned())), None);
+        }
     }
 }
