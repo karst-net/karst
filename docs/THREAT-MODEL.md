@@ -140,7 +140,7 @@ ADR-0007 chose AGPL — so a modified server must be published.
 | Amplification | Never act on partial reassembly; never emit more than received; msg1 (3210 B) > msg2 (3164 B) | ADR-0004 | Asserted ratio tests in CI |
 | Suite downgrade | Suite ID bound into transcript; server-published minimum suite enforced **at the node** | ADR-0006 | ProVerif downgrade case |
 | PSK downgrade to all-zero fallback | Fallback modeled explicitly; lattice-only sessions flagged in console | ADR-0004, §8.1 | Verifpal + ProVerif no-downgrade property |
-| Replay | Timestamp in AEAD payload; session indices; 64-bit counters | §2.2 | Protocol tests |
+| Replay | No state change before a transport message authenticates (PHREATIC §12.6); cookies under load (§9); session indices; 64-bit counters. The `HandshakeInit` timestamp is not a mitigation (§13.17) | §2.2 | Protocol tests |
 | Roster-membership oracle | Hint misses dropped silently, never answered | ADR-0005 | Prober test |
 | Identity exposure to passive observer | `peer_id_hint` inside AEAD; degrades to pseudonymity, not identity | ADR-0005 | Model + review |
 | Parser memory corruption | Rust; `#![forbid(unsafe_code)]` outside TUN/GSO with `// SAFETY:` justifications | ADR-0003 | `cargo-fuzz`, OSS-Fuzz |
