@@ -43,7 +43,7 @@ just check
 
 Runs formatting, clippy with `-D warnings`, tests, the dependency license
 allowlist, and SPDX header verification. CI additionally runs secret scanning,
-`govulncheck`, and the formal models.
+`govulncheck`, `osv-scanner` over the web lockfile, and the formal models.
 
 ## Editing the deployment walkthrough
 

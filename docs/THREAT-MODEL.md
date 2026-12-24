@@ -193,7 +193,7 @@ ADR-0007 chose AGPL — so a modified server must be published.
 
 | Threat | Mitigation | Decided | Validated by |
 |---|---|---|---|
-| Malicious or vulnerable dependency | `cargo deny`, `govulncheck`, license allowlist, Dependabot, quarterly review | LICENSING.md, §11 | CI gates |
+| Malicious or vulnerable dependency | `cargo deny`, `govulncheck`, `osv-scanner` (web lockfile), license allowlist, Dependabot, quarterly review | LICENSING.md, §11 | CI gates |
 | **NetBird fork inherits upstream vulnerabilities** | Fork enters the dependency review cycle as a **first-class component, not a library** | ADR-0009 | Quarterly review; rebase discipline |
 | Build tampering | Reproducible builds, signed artifacts, SBOM per release, transparency-logged releases | §11 | Release pipeline |
 
