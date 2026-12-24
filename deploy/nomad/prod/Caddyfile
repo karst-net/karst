@@ -16,8 +16,35 @@
 	default_sni {$KARST_CONSOLE_HOST}
 }
 
+# Same security headers as ../../compose/prod/Caddyfile -- see its comments
+# for why each value is what it is. Keep the two files identical here.
+(edge_security_headers) {
+	header {
+		defer
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+	}
+}
+
+(console_csp) {
+	header {
+		defer
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://api.github.com; worker-src 'self'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'; object-src 'none'"
+	}
+}
+
+(portal_csp) {
+	header {
+		defer
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; worker-src 'self'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'; object-src 'none'"
+	}
+}
+
 https://{$KARST_CONSOLE_HOST}:33073 {
 	tls internal
+
+	import edge_security_headers
 
 	encode gzip
 
@@ -47,6 +74,7 @@ https://{$KARST_CONSOLE_HOST}:33073 {
 
 	@portal path /portal /portal/*
 	handle @portal {
+		import portal_csp
 		uri strip_prefix /portal
 		root * /srv/portal
 		try_files {path} /index.html
@@ -61,6 +89,7 @@ https://{$KARST_CONSOLE_HOST}:33073 {
 	}
 
 	handle {
+		import console_csp
 		reverse_proxy console:80
 	}
 }
