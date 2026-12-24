@@ -737,6 +737,11 @@ KARST_OVERLAY_IPV4_POOL=
 # above. Widen it -- e.g. 100.64.0.0/10,10.16.0.0/12 -- to let accounts opt
 # out of CGNAT space while new accounts still start in it.
 KARST_OVERLAY_IPV4_ALLOWED=
+# The accounts that operate this deployment (comma-separated account ids; the
+# console header shows yours). Only their owners and admins may change the
+# settings every account shares: allowed regions, ephemeral anchors and the
+# scaling mode. Empty means nobody may change those over the API.
+KARST_OPERATOR_ACCOUNTS=
 ```
 
 Start it:
