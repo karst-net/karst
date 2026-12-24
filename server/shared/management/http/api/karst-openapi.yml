@@ -1906,8 +1906,9 @@ paths:
         - {name: end, in: query, required: true, schema: {type: string, format: date-time}}
         - {name: node_id, in: query, schema: {type: string}}
         - {name: reporter_id, in: query, schema: {type: string}, description: One Estavelle or Aven.}
-        - {name: kind, in: query, schema: {type: string, enum: [estavelle_usage, aven_usage, aven_subnet_flow]}}
-        - {name: destination_ip, in: query, schema: {type: string}, description: One exact address. Only aven_subnet_flow records have destinations.}
+        - {name: kind, in: query, schema: {type: string, enum: [estavelle_usage, aven_usage, aven_subnet_flow, aven_exit_flow]}}
+        - {name: destination_ip, in: query, schema: {type: string}, description: One exact address. Only aven_subnet_flow and aven_exit_flow records have destinations.}
+        - {name: sni_host, in: query, schema: {type: string}, description: One exact host name.}
         - {name: destination_port, in: query, schema: {type: integer, minimum: 1, maximum: 65535}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 200}}
         - {name: cursor, in: query, schema: {type: string}, description: The next_cursor of the previous page.}
@@ -1928,8 +1929,9 @@ paths:
         - {name: end, in: query, required: true, schema: {type: string, format: date-time}}
         - {name: node_id, in: query, schema: {type: string}}
         - {name: reporter_id, in: query, schema: {type: string}, description: One Estavelle or Aven.}
-        - {name: kind, in: query, schema: {type: string, enum: [estavelle_usage, aven_usage, aven_subnet_flow]}}
-        - {name: destination_ip, in: query, schema: {type: string}, description: One exact address. Only aven_subnet_flow records have destinations.}
+        - {name: kind, in: query, schema: {type: string, enum: [estavelle_usage, aven_usage, aven_subnet_flow, aven_exit_flow]}}
+        - {name: destination_ip, in: query, schema: {type: string}, description: One exact address. Only aven_subnet_flow and aven_exit_flow records have destinations.}
+        - {name: sni_host, in: query, schema: {type: string}, description: One exact host name.}
         - {name: destination_port, in: query, schema: {type: integer, minimum: 1, maximum: 65535}}
       responses:
         '200': {description: Traffic audit export, content: {application/json: {schema: {$ref: '#/components/schemas/TrafficAuditExport'}}, text/csv: {schema: {type: string, format: binary}}}}
@@ -2125,7 +2127,7 @@ components:
       properties:
         start: {type: string, format: date-time}
         end: {type: string, format: date-time}
-        reasons: {type: array, items: {type: string, enum: [not_received, unclean_restart, clock, rejected_batch, destinations_omitted, unknown]}, description: 'not_received: no report covers this period. unclean_restart: the reporter stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing. destinations_omitted: there were too many destinations to keep, so some aven_subnet_flow records are missing.'}
+        reasons: {type: array, items: {type: string, enum: [not_received, unclean_restart, clock, rejected_batch, destinations_omitted, unknown]}, description: 'not_received: no report covers this period. unclean_restart: the reporter stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing. destinations_omitted: there were too many destinations to keep, so some aven_subnet_flow or aven_exit_flow records are missing.'}
     TrafficAuditReporter:
       type: object
       additionalProperties: false
@@ -2142,7 +2144,7 @@ components:
       additionalProperties: false
       required: [kind, reporter_type, reporter_id, node_id, window_start, window_end, received_at, bytes_in, bytes_out]
       properties:
-        kind: {type: string, enum: [estavelle_usage, aven_usage, aven_subnet_flow], description: Bytes in an aven_subnet_flow record are also part of the same node's aven_usage record.}
+        kind: {type: string, enum: [estavelle_usage, aven_usage, aven_subnet_flow, aven_exit_flow], description: Bytes in an aven_subnet_flow or aven_exit_flow record are also part of the same node's aven_usage record.}
         reporter_type: {type: string, enum: [estavelle, aven]}
         reporter_id: {type: string, description: "An Estavelle's registry ID, or an Aven's node ID."}
         node_id: {type: string}
@@ -2151,11 +2153,12 @@ components:
         received_at: {type: string, format: date-time, description: By the server's clock.}
         bytes_in: {type: string, pattern: '^[0-9]+$', description: Exact decimal bytes the reporter received from the node. An Estavelle includes frame headers and keepalives; an Aven counts only what it was asked to forward.}
         bytes_out: {type: string, pattern: '^[0-9]+$', description: Exact decimal bytes the reporter sent to the node, counted the same way.}
-        destination_ip: {type: string, description: 'The address as the node used it. This and the fields below are present on aven_subnet_flow records only.'}
+        destination_ip: {type: string, description: 'The address as the node used it. This and the fields below are present on aven_subnet_flow and aven_exit_flow records only.'}
         destination_port: {type: integer, minimum: 0, maximum: 65535, description: 0 for a protocol without ports.}
         protocol: {type: integer, minimum: 0, maximum: 255, description: 'IP protocol number, such as 6 for TCP and 17 for UDP.'}
         first_seen: {type: string, format: date-time, description: First packet within the window, by the reporter's clock.}
         last_seen: {type: string, format: date-time, description: Last packet within the window, by the reporter's clock.}
+        sni_host: {type: string, description: 'On aven_exit_flow records only: the server name in the TLS handshake, as the client claimed it. Absent for other protocols, including HTTP/3. With Encrypted Client Hello it can be the name of a shared front end.'}
     TrafficAuditExport:
       type: object
       additionalProperties: false

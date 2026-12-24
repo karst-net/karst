@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -77,6 +78,7 @@ type trafficAuditDestination struct {
 	Protocol  uint8     `json:"protocol"`
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`
+	SNIHost   string    `json:"sni_host,omitempty"`
 }
 
 type trafficAuditHeader struct {
@@ -161,6 +163,7 @@ func (h *trafficAuditHandler) begin(ctx context.Context, r *http.Request, action
 		AccountID: user.AccountId, Start: start, End: end,
 		NodeID: values.Get("node_id"), ReporterID: values.Get("reporter_id"),
 		Kind: values.Get("kind"), DestinationIP: destination, DestinationPort: port,
+		SNIHost: strings.ToLower(strings.TrimSuffix(values.Get("sni_host"), ".")),
 	})
 	if err != nil {
 		return q, head, trafficAuditError(ctx, err)
@@ -188,8 +191,8 @@ func (h *trafficAuditHandler) begin(ctx context.Context, r *http.Request, action
 			Gaps: gaps, GapsTruncated: reporter.GapsTruncated,
 		}
 	}
-	detail := fmt.Sprintf("start=%s end=%s node_id=%q reporter_id=%q kind=%q destination_ip=%q destination_port=%d%s",
-		q.Start.Format(time.RFC3339Nano), q.End.Format(time.RFC3339Nano), q.NodeID, q.ReporterID, q.Kind, q.DestinationIP, q.DestinationPort, extra)
+	detail := fmt.Sprintf("start=%s end=%s node_id=%q reporter_id=%q kind=%q destination_ip=%q destination_port=%d sni_host=%q%s",
+		q.Start.Format(time.RFC3339Nano), q.End.Format(time.RFC3339Nano), q.NodeID, q.ReporterID, q.Kind, q.DestinationIP, q.DestinationPort, q.SNIHost, extra)
 	if _, err := h.log.Append(ctx, user.UserId, action, "traffic-audit", detail); err != nil {
 		log.WithContext(ctx).WithError(err).Error("karst: recording a traffic audit read")
 		return q, head, status.Errorf(status.Internal, "could not record the traffic audit read")
@@ -201,9 +204,9 @@ func (h *trafficAuditHandler) begin(ctx context.Context, r *http.Request, action
 // nothing when written differently from how the store writes them.
 func trafficAuditDestinationFilter(values url.Values) (string, uint16, error) {
 	switch values.Get("kind") {
-	case "", trafficaudit.KindEstavelleUsage, trafficaudit.KindAvenUsage, trafficaudit.KindAvenSubnetFlow:
+	case "", trafficaudit.KindEstavelleUsage, trafficaudit.KindAvenUsage, trafficaudit.KindAvenSubnetFlow, trafficaudit.KindAvenExitFlow:
 	default:
-		return "", 0, status.Errorf(status.InvalidArgument, "kind must be estavelle_usage, aven_usage or aven_subnet_flow")
+		return "", 0, status.Errorf(status.InvalidArgument, "kind must be estavelle_usage, aven_usage, aven_subnet_flow or aven_exit_flow")
 	}
 	var destination string
 	if raw := values.Get("destination_ip"); raw != "" {
@@ -243,6 +246,7 @@ func trafficAuditRecords(samples []trafficaudit.Sample) []trafficAuditRecord {
 			records[i].trafficAuditDestination = &trafficAuditDestination{
 				IP: sample.DestinationIP, Port: sample.DestinationPort, Protocol: sample.Protocol,
 				FirstSeen: sample.FirstSeen.UTC(), LastSeen: sample.LastSeen.UTC(),
+				SNIHost: sample.SNIHost,
 			}
 		}
 	}
@@ -325,7 +329,7 @@ func trafficAuditCSV(w http.ResponseWriter) (trafficAuditWriter, func() error) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	out := csv.NewWriter(w)
 	headerErr := out.Write([]string{"kind", "reporter_type", "reporter_id", "node_id", "window_start", "window_end", "received_at", "bytes_in", "bytes_out",
-		"destination_ip", "destination_port", "protocol", "first_seen", "last_seen"})
+		"destination_ip", "destination_port", "protocol", "first_seen", "last_seen", "sni_host"})
 	write := func(records []trafficAuditRecord) error {
 		if headerErr != nil {
 			return headerErr
@@ -333,9 +337,9 @@ func trafficAuditCSV(w http.ResponseWriter) (trafficAuditWriter, func() error) {
 		for _, record := range records {
 			// Not csvSafe: these are all server-formatted, and quoting an ID
 			// that starts with "+" would stop it matching the node's.
-			destination := make([]string, 5)
+			destination := make([]string, 6)
 			if d := record.trafficAuditDestination; d != nil {
-				destination = []string{d.IP, strconv.Itoa(int(d.Port)), strconv.Itoa(int(d.Protocol)), d.FirstSeen.Format(time.RFC3339Nano), d.LastSeen.Format(time.RFC3339Nano)}
+				destination = []string{d.IP, strconv.Itoa(int(d.Port)), strconv.Itoa(int(d.Protocol)), d.FirstSeen.Format(time.RFC3339Nano), d.LastSeen.Format(time.RFC3339Nano), d.SNIHost}
 			}
 			if err := out.Write(append([]string{
 				record.Kind, record.ReporterType, record.ReporterID, record.NodeID,

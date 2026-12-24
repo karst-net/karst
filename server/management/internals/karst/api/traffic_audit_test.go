@@ -62,7 +62,8 @@ func (s *trafficAuditStub) List(_ context.Context, q trafficaudit.Query) ([]traf
 	if q.Cursor == "" {
 		return []trafficaudit.Sample{sample}, "1.1", nil
 	}
-	sample.Kind, sample.DestinationIP, sample.DestinationPort, sample.Protocol = trafficaudit.KindAvenSubnetFlow, "10.0.0.5", 443, 6
+	sample.Kind, sample.DestinationIP, sample.DestinationPort, sample.Protocol = trafficaudit.KindAvenExitFlow, "10.0.0.5", 443, 6
+	sample.SNIHost = "a.example"
 	sample.FirstSeen, sample.LastSeen = &q.Start, &q.End
 	return []trafficaudit.Sample{sample}, "", nil
 }
@@ -142,10 +143,10 @@ func TestTrafficAuditListIsDescribedByTheSpecAndRecorded(t *testing.T) {
 	require.Equal(t, "aven", body["reporters"].([]any)[1].(map[string]any)["reporter_type"])
 	require.Equal(t, "1152921504606846976", records[0].(map[string]any)["bytes_in"])
 	require.Equal(t, "1.1", body["next_cursor"])
-	require.Equal(t, []string{`viewer traffic_audit.query start=2026-10-01T00:00:00Z end=2026-10-02T00:00:00Z node_id="" reporter_id="relay" kind="" destination_ip="" destination_port=0`}, auditLog.entries)
+	require.Equal(t, []string{`viewer traffic_audit.query start=2026-10-01T00:00:00Z end=2026-10-02T00:00:00Z node_id="" reporter_id="relay" kind="" destination_ip="" destination_port=0 sni_host=""`}, auditLog.entries)
 	require.NotContains(t, records[0], "destination_ip", "a usage record has no destination")
 
-	response = getTrafficAudit(types.UserRoleOwner, &trafficAuditStub{}, auditLog, "?cursor=1.1&kind=aven_subnet_flow&destination_ip=::ffff:10.0.0.5&destination_port=443&"+trafficAuditPeriod)
+	response = getTrafficAudit(types.UserRoleOwner, &trafficAuditStub{}, auditLog, "?cursor=1.1&kind=aven_exit_flow&destination_ip=::ffff:10.0.0.5&destination_port=443&sni_host=A.example.&"+trafficAuditPeriod)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	body = nil
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
@@ -153,8 +154,9 @@ func TestTrafficAuditListIsDescribedByTheSpecAndRecorded(t *testing.T) {
 	record := body["records"].([]any)[0].(map[string]any)
 	require.Equal(t, "10.0.0.5", record["destination_ip"])
 	require.EqualValues(t, 443, record["destination_port"])
+	require.Equal(t, "a.example", record["sni_host"])
 	require.Equal(t, "2026-10-01T00:00:00Z", record["first_seen"])
-	require.Contains(t, auditLog.entries[1], `kind="aven_subnet_flow" destination_ip="10.0.0.5" destination_port=443`)
+	require.Contains(t, auditLog.entries[1], `kind="aven_exit_flow" destination_ip="10.0.0.5" destination_port=443 sni_host="a.example"`)
 }
 
 func TestTrafficAuditExportsEveryPage(t *testing.T) {
@@ -172,8 +174,8 @@ func TestTrafficAuditExportsEveryPage(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
 	require.Equal(t, "+node=", rows[1][3])
-	require.Equal(t, []string{"", "", "", "", ""}, rows[1][9:])
-	require.Equal(t, []string{"10.0.0.5", "443", "6", "2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z"}, rows[2][9:])
+	require.Equal(t, []string{"", "", "", "", "", ""}, rows[1][9:])
+	require.Equal(t, []string{"10.0.0.5", "443", "6", "2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z", "a.example"}, rows[2][9:])
 	require.Len(t, auditLog.entries, 2)
 	require.True(t, strings.HasSuffix(auditLog.entries[1], "format=csv"))
 }

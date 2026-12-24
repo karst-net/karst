@@ -4,6 +4,7 @@
 package policy
 
 import (
+	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,7 +29,7 @@ func TestAuditIsCompiledForAvensAndDisclosedToSources(t *testing.T) {
 
 	_, recorded, err = auditGrant(nil).CompileAudit(staff, all)
 	require.NoError(t, err)
-	require.Equal(t, []string{"10.0.0.0/24"}, recorded)
+	require.Equal(t, []AuditedNetwork{{Prefix: netip.MustParsePrefix("10.0.0.0/24")}}, recorded)
 	_, recorded, err = auditGrant(nil).CompileAudit(other, all)
 	require.NoError(t, err)
 	require.Empty(t, recorded)
@@ -36,6 +37,9 @@ func TestAuditIsCompiledForAvensAndDisclosedToSources(t *testing.T) {
 	record, _, err = auditGrant(func(g *Grant) { g.Aven = "another" }).CompileAudit(aven, all)
 	require.NoError(t, err)
 	require.Empty(t, record, "a grant naming one aven concerns only that one")
+	_, recorded, err = auditGrant(func(g *Grant) { g.Aven = "another" }).CompileAudit(staff, all)
+	require.NoError(t, err)
+	require.Equal(t, "another", recorded[0].Aven)
 
 	record, recorded, err = auditGrant(func(g *Grant) { g.Audit = false }).CompileAudit(staff, all)
 	require.NoError(t, err)
@@ -55,9 +59,8 @@ func TestAuditDoesNotChangeWhatIsPermitted(t *testing.T) {
 	require.Equal(t, without, with)
 }
 
-func TestAuditNeedsASubnet(t *testing.T) {
+func TestAuditNeedsNetworks(t *testing.T) {
 	require.NoError(t, auditGrant(nil).Validate())
+	require.NoError(t, auditGrant(func(g *Grant) { g.Networks = []string{"0.0.0.0/0", "::/0"} }).Validate())
 	require.ErrorIs(t, auditGrant(func(g *Grant) { g.Networks, g.TargetNodes = nil, []string{"a"} }).Validate(), ErrInvalid)
-	require.ErrorIs(t, auditGrant(func(g *Grant) { g.Networks = []string{"0.0.0.0/0"} }).Validate(), ErrInvalid)
-	require.ErrorIs(t, auditGrant(func(g *Grant) { g.Networks = []string{"10.0.0.0/24", "::/0"} }).Validate(), ErrInvalid)
 }

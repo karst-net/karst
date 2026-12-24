@@ -868,7 +868,7 @@ func (h *NetmapHandler) offerTrafficAudit(ctx context.Context, self, accountID s
 	if h.TrafficAudit == nil {
 		return
 	}
-	resp.TrafficAuditRecordedCidrs = recordedForRecipient(self, compiled.recorded, resp.GetRoutes())
+	resp.TrafficAuditRecordedCidrs, resp.TrafficAuditRecordedRouteIds = recordedForRecipient(self, compiled.recorded, resp.GetRoutes())
 	for _, offer := range resp.GetRoutes() {
 		if offer.GetRole() != proto.KarstRouteRole_KARST_ROUTE_ROLE_AVEN || string(offer.GetAvenId()) != self {
 			continue
@@ -885,24 +885,32 @@ func (h *NetmapHandler) offerTrafficAudit(ctx context.Context, self, accountID s
 	resp.TrafficAuditSchema = 1
 }
 
-// recordedForRecipient keeps the networks this node reaches through someone
-// else's subnet route: only there can its destinations be recorded.
-func recordedForRecipient(self string, recorded []string, routes []*proto.KarstRouteOffer) []string {
-	var out []string
-	for _, cidr := range recorded {
-		network, err := netip.ParsePrefix(cidr)
-		if err != nil {
+// recordedForRecipient says in which networks, and through which routes, this
+// node's destinations may be recorded: only behind someone else's Aven, and only
+// where a route and an audited network overlap.
+func recordedForRecipient(self string, recorded []policy.AuditedNetwork, routes []*proto.KarstRouteOffer) (cidrs, routeIDs []string) {
+	for _, offer := range routes {
+		aven := string(offer.GetAvenId())
+		route, err := netip.ParsePrefix(offer.GetPrefix())
+		if err != nil || aven == self {
 			continue
 		}
-		if slices.ContainsFunc(routes, func(offer *proto.KarstRouteOffer) bool {
-			prefix, err := netip.ParsePrefix(offer.GetPrefix())
-			return err == nil && offer.GetKind() == proto.KarstRouteKind_KARST_ROUTE_KIND_SUBNET &&
-				string(offer.GetAvenId()) != self && prefix.Overlaps(network)
-		}) {
-			out = append(out, cidr)
+		for _, network := range recorded {
+			if !route.Overlaps(network.Prefix) || network.Aven != "" && network.Aven != aven {
+				continue
+			}
+			// Of two overlapping prefixes, the longer is what they share.
+			shared := network.Prefix
+			if route.Bits() > shared.Bits() {
+				shared = route.Masked()
+			}
+			cidrs = append(cidrs, shared.String())
+			routeIDs = append(routeIDs, offer.GetRouteId())
 		}
 	}
-	return out
+	slices.Sort(cidrs)
+	slices.Sort(routeIDs)
+	return slices.Compact(cidrs), slices.Compact(routeIDs)
 }
 
 func (h *NetmapHandler) recordControlCheck(ctx context.Context, self string, check node.ControlCheck) {
@@ -924,7 +932,7 @@ type compiledPolicy struct {
 	// scopes is what this node records if it is an Aven, recorded the networks
 	// where its own destinations may be recorded.
 	scopes   []*proto.KarstTrafficAuditScope
-	recorded []string
+	recorded []policy.AuditedNetwork
 }
 
 // compileFilter turns the policy into this node's packet filters: inbound,

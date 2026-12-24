@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
-	"slices"
 	"sort"
 	"strings"
 )
@@ -95,15 +94,8 @@ func (d *Document) validateGrants() error {
 				return fmt.Errorf("%w: invalid destination network", ErrInvalid)
 			}
 		}
-		if g.Audit {
-			if len(g.Networks) == 0 {
-				return fmt.Errorf("%w: only access to networks can be audited", ErrInvalid)
-			}
-			for _, network := range g.Networks {
-				if prefix, _ := netip.ParsePrefix(network); prefix.Bits() == 0 {
-					return fmt.Errorf("%w: internet destinations cannot be audited yet, only subnets", ErrInvalid)
-				}
-			}
+		if g.Audit && len(g.Networks) == 0 {
+			return fmt.Errorf("%w: only access to networks can be audited", ErrInvalid)
 		}
 		if _, err := parsePorts(g.Ports); err != nil {
 			return fmt.Errorf("%w: invalid grant ports: %v", ErrInvalid, err)
@@ -184,10 +176,17 @@ type AuditScope struct {
 	Ports    []PortRange
 }
 
+// AuditedNetwork is where a node's own destinations are to be recorded.
+type AuditedNetwork struct {
+	Prefix netip.Prefix
+	// Aven is the only one that records them, or empty for every Aven.
+	Aven string
+}
+
 // CompileAudit returns what target must record if it is an Aven, and the
 // networks in which target's own traffic is recorded by some Aven. The second
 // exists to tell the device's user.
-func (d *Document) CompileAudit(target Node, all []Node) (record []AuditScope, recorded []string, err error) {
+func (d *Document) CompileAudit(target Node, all []Node) (record []AuditScope, recorded []AuditedNetwork, err error) {
 	if target.Inactive {
 		return nil, nil, nil
 	}
@@ -200,17 +199,19 @@ func (d *Document) CompileAudit(target Node, all []Node) (record []AuditScope, r
 			selectors[i] = "group-id:" + id
 		}
 		cidrs := make([]string, len(grant.Networks))
+		audited := make([]AuditedNetwork, len(grant.Networks))
 		for i, network := range grant.Networks {
 			prefix, err := netip.ParsePrefix(network)
 			if err != nil {
 				return nil, nil, fmt.Errorf("%w: invalid destination network", ErrInvalid)
 			}
 			cidrs[i] = prefix.Masked().String()
+			audited[i] = AuditedNetwork{Prefix: prefix.Masked(), Aven: grant.Aven}
 		}
 		sort.Strings(cidrs)
 		for _, selector := range selectors {
 			if d.matches(selector, target) {
-				recorded = append(recorded, cidrs...)
+				recorded = append(recorded, audited...)
 				break
 			}
 		}
@@ -227,6 +228,5 @@ func (d *Document) CompileAudit(target Node, all []Node) (record []AuditScope, r
 		}
 		record = append(record, AuditScope{Srcs: srcs, DstCidrs: cidrs, Ports: ports})
 	}
-	sort.Strings(recorded)
-	return record, slices.Compact(recorded), nil
+	return record, recorded, nil
 }

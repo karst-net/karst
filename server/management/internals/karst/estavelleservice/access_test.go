@@ -231,3 +231,37 @@ func TestReapplyingLegacyExitAccessScopesOnlyItsGeneratedGrant(t *testing.T) {
 	require.NoError(t, s.db.Where("account_id = ? AND version = ?", "a", legacy.Version).First(&retained).Error)
 	require.Equal(t, legacy.Document, retained.Document, "migration must preserve immutable policy history")
 }
+
+// ADR-0082: an administrator asks for destinations on the exit's grant, which is
+// written anew whenever its service changes.
+func TestAnAuditedExitStaysAudited(t *testing.T) {
+	s, svc := accessFixture(t)
+	ctx := WithAccount(context.Background(), "a")
+	svc.ExitIPv4 = true
+	svc.AvenHandle = "gateway-key"
+	created, err := s.Create(ctx, svc)
+	require.NoError(t, err)
+	grant := func() policy.Grant {
+		t.Helper()
+		doc, _, err := currentDocument(s.db, "a")
+		require.NoError(t, err)
+		require.Len(t, doc.Grants, 1)
+		return doc.Grants[0]
+	}
+	require.False(t, grant().Audit, "off unless asked for")
+
+	created.Metric = 50
+	updated, err := s.UpdateAccess(ctx, svc.ID, *created)
+	require.NoError(t, err)
+	require.False(t, grant().Audit)
+
+	doc, version, err := currentDocument(s.db, "a")
+	require.NoError(t, err)
+	doc.Grants[0].Audit = true
+	require.NoError(t, writeDocument(s.db, "a", doc, version))
+	updated.ExitIPv6 = true
+	_, err = s.UpdateAccess(ctx, svc.ID, *updated)
+	require.NoError(t, err)
+	require.True(t, grant().Audit)
+	require.Len(t, grant().Networks, 2)
+}
