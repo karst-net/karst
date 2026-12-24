@@ -24,6 +24,10 @@ const (
 	AgentNetwork      Module = "agent_network"
 	KarstControl      Module = "karst_control"
 	Domains           Module = "domains"
+	// TrafficAudit is who used which Karst infrastructure, how much and when
+	// (ADR-0082). It is not part of KarstControl, so that audit-log readers do
+	// not gain it: a role with AutoAllowNew Read must deny it explicitly.
+	TrafficAudit Module = "traffic_audit"
 
 	// Agent Network submodules. A role may grant one of these directly
 	// or grant the AgentNetwork parent, which covers all of them (see
@@ -57,6 +61,7 @@ var All = map[Module]struct{}{
 	AgentNetwork:      {},
 	KarstControl:      {},
 	Domains:           {},
+	TrafficAudit:      {},
 
 	AgentNetworkProviders:  {},
 	AgentNetworkPolicies:   {},

@@ -148,6 +148,18 @@ impl ConnStats {
     }
 }
 
+/// What one node sent and was sent since the last [`Hub::drain_node_usage`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeUsage {
+    pub node_id: Id,
+    /// The roster's account reference; `None` when it never carried one.
+    pub account: Option<String>,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
+type DepartedUsage = BTreeMap<(Id, Option<String>), (u64, u64)>;
+
 /// How the hub is configured.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -192,6 +204,12 @@ struct Conn {
     meter: Meter,
     close_after_flush: Option<Reason>,
     stats: ConnStats,
+    /// The part of `stats` (in, out) already returned by
+    /// [`Hub::drain_node_usage`].
+    drained: (u64, u64),
+    /// See [`NodeUsage::account`]. Held here because the node may be gone
+    /// from the roster by the time its last bytes are reported.
+    account: Option<String>,
     /// §4a's RTT probe: the token and send time of an outstanding
     /// relay-initiated `Ping`, if this connection has one out that has not
     /// yet been answered. At most one at a time — a second probe before the
@@ -210,6 +228,24 @@ struct Conn {
 }
 
 impl Conn {
+    /// Add this client's undrained bytes to `usage`. Mesh links are skipped:
+    /// they carry other relays' clients, not a node of ours.
+    fn drain_into(&mut self, usage: &mut DepartedUsage) {
+        let Some(node_id) = self.node_id() else {
+            return;
+        };
+        let (bytes_in, bytes_out) = (
+            self.stats.bytes_in.saturating_sub(self.drained.0),
+            self.stats.bytes_out.saturating_sub(self.drained.1),
+        );
+        self.drained = (self.stats.bytes_in, self.stats.bytes_out);
+        if bytes_in == 0 && bytes_out == 0 {
+            return;
+        }
+        let total = usage.entry((node_id, self.account.clone())).or_default();
+        total.0 = total.0.saturating_add(bytes_in);
+        total.1 = total.1.saturating_add(bytes_out);
+    }
     fn node_id(&self) -> Option<Id> {
         match self.peer {
             Admitted::Client { node_id, .. } => Some(node_id),
@@ -248,6 +284,9 @@ pub struct Hub {
     /// per-connection view an operator asks for by id — but a relay's totals
     /// must only ever go up, or every disconnect reads downstream as a restart.
     retired: ConnStats,
+    /// Undrained usage of clients that have gone. `None`, the default, means
+    /// per-node usage is not collected at all (ADR-0082).
+    departed: Option<DepartedUsage>,
     /// Which meshed relay holds a node that is not connected here — §8.
     ///
     /// Advisory. A relay MUST tolerate a `Forward` for a node that has just
@@ -278,6 +317,7 @@ impl Hub {
         Self {
             cfg,
             retired: ConnStats::default(),
+            departed: None,
             conns: BTreeMap::new(),
             by_node: HashMap::new(),
             by_mesh: HashMap::new(),
@@ -291,6 +331,65 @@ impl Hub {
     /// Install the opt-in local credit gate before the listener starts.
     pub fn set_credit_gate(&mut self, gate: Option<std::sync::Arc<dyn CreditGate>>) {
         self.credit_gate = gate;
+    }
+
+    /// Start collecting per-node usage. Without a caller draining it, the
+    /// record of departed clients would only grow.
+    pub fn collect_node_usage(&mut self) {
+        self.departed.get_or_insert_with(BTreeMap::new);
+    }
+
+    /// Fill in account references for clients that do not have one yet.
+    fn resolve_accounts(&mut self, roster: &FileRoster) {
+        for conn in self.conns.values_mut().filter(|c| c.account.is_none()) {
+            if let Admitted::Client { node_id, aquifer } = &conn.peer {
+                conn.account = roster.audit_mapping(node_id, aquifer).map(str::to_owned);
+            }
+        }
+    }
+
+    /// [`Self::admit`], remembering the account the roster names right now.
+    pub fn admit_attributed(
+        &mut self,
+        id: ConnId,
+        peer: Admitted,
+        roster: &FileRoster,
+        now_ms: u64,
+    ) -> Option<ConnId> {
+        let account = match &peer {
+            Admitted::Client { node_id, aquifer } if self.departed.is_some() => {
+                roster.audit_mapping(node_id, aquifer).map(str::to_owned)
+            }
+            _ => None,
+        };
+        let replaced = self.admit(id, peer, now_ms);
+        if let Some(conn) = self.conns.get_mut(&id) {
+            conn.account = account;
+        }
+        replaced
+    }
+
+    /// Per-node usage since the last call, in a stable order, without nodes
+    /// that moved nothing. Every counted byte is returned exactly once,
+    /// across reconnects and replaced connections.
+    pub fn drain_node_usage(&mut self, roster: &FileRoster) -> Vec<NodeUsage> {
+        if self.departed.is_none() {
+            return Vec::new();
+        }
+        self.resolve_accounts(roster);
+        let mut usage = self.departed.replace(BTreeMap::new()).unwrap_or_default();
+        for conn in self.conns.values_mut() {
+            conn.drain_into(&mut usage);
+        }
+        usage
+            .into_iter()
+            .map(|((node_id, account), (bytes_in, bytes_out))| NodeUsage {
+                node_id,
+                account,
+                bytes_in,
+                bytes_out,
+            })
+            .collect()
     }
 
     /// Connections with something new to write, cleared by the call.
@@ -329,6 +428,8 @@ impl Hub {
                 meter: Meter::new(budget, now_ms),
                 close_after_flush: None,
                 stats: ConnStats::default(),
+                drained: (0, 0),
+                account: None,
                 pending_ping: None,
                 ping_seq: 0,
                 last_rtt_ms: None,
@@ -805,8 +906,11 @@ impl Hub {
     /// and deriving it from `Admitted` at the call site would be a second copy
     /// of the ownership rule below, free to drift from it.
     pub fn disconnect(&mut self, id: ConnId) -> Option<[u8; ID_LEN]> {
-        let conn = self.conns.remove(&id)?;
+        let mut conn = self.conns.remove(&id)?;
         self.retired.absorb(conn.stats);
+        if let Some(departed) = &mut self.departed {
+            conn.drain_into(departed);
+        }
         let mut released = None;
 
         if let Some(node_id) = conn.node_id() {
@@ -2248,5 +2352,122 @@ mod tests {
         // And nothing is echoed: there is no reason to tell a peer that is
         // leaving why it is leaving.
         assert!(drain(&mut hub, A).is_empty());
+    }
+
+    /// A roster of real keys, since [`FileRoster`] derives ids from them.
+    /// Returns it with each node's id.
+    fn audit_roster(rows: &[(u8, &str, Option<char>)]) -> (FileRoster, Vec<Id>) {
+        use base64ct::{Base64, Encoding as _};
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        let mut ids = Vec::new();
+        for (seed, aquifer, mapping) in rows {
+            let pk = vec![*seed; karst_estavelle_proto::consts::IDENTITY_PK_LEN];
+            ids.push(crate::sign::node_id(&pk));
+            let _ = writeln!(
+                text,
+                "[[client]]\nidentity_pk = \"{}\"\naquifer = \"{aquifer}\"",
+                Base64::encode_string(&pk)
+            );
+            if let Some(c) = mapping {
+                let _ = writeln!(text, "audit_mapping = \"{}\"", c.to_string().repeat(64));
+            }
+        }
+        (FileRoster::parse(&text).unwrap(), ids)
+    }
+
+    fn admitted(node_id: Id, aquifer: &str) -> Admitted {
+        Admitted::Client {
+            node_id,
+            aquifer: AquiferId(aquifer.to_owned()),
+        }
+    }
+
+    const PING: Frame<'static> = Frame::Ping(&[0; TOKEN_LEN]);
+
+    fn ping(hub: &mut Hub, conn: ConnId, times: usize) {
+        for _ in 0..times {
+            hub.on_frame(conn, &PING, &FileRoster::empty(), 0).unwrap();
+        }
+    }
+
+    fn bytes_in(usage: &[NodeUsage]) -> Vec<(Option<char>, u64)> {
+        usage
+            .iter()
+            .map(|u| {
+                let account = u.account.as_ref().and_then(|a| a.chars().next());
+                (account, u.bytes_in / PING.encoded_len() as u64)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn node_usage_counts_every_byte_once_across_reconnects_and_replacement() {
+        let (roster, ids) = audit_roster(&[(1, "t", Some('a'))]);
+        let mut hub = Hub::new(Config::default());
+        hub.collect_node_usage();
+        hub.admit_attributed(ConnId(1), admitted(ids[0], "t"), &roster, 0);
+        ping(&mut hub, ConnId(1), 3);
+        assert_eq!(bytes_in(&hub.drain_node_usage(&roster)), [(Some('a'), 3)]);
+        assert!(hub.drain_node_usage(&roster).is_empty(), "nothing new");
+
+        ping(&mut hub, ConnId(1), 2);
+        let old = hub.admit_attributed(ConnId(2), admitted(ids[0], "t"), &roster, 0);
+        assert_eq!(old, Some(ConnId(1)));
+        ping(&mut hub, ConnId(2), 5);
+        hub.disconnect(ConnId(1));
+        assert_eq!(bytes_in(&hub.drain_node_usage(&roster)), [(Some('a'), 7)]);
+
+        ping(&mut hub, ConnId(2), 1);
+        hub.disconnect(ConnId(2));
+        assert_eq!(bytes_in(&hub.drain_node_usage(&roster)), [(Some('a'), 1)]);
+        assert!(hub.drain_node_usage(&roster).is_empty());
+        assert_eq!(hub.totals().bytes_in, 11 * PING.encoded_len() as u64);
+    }
+
+    #[test]
+    fn node_usage_keeps_the_account_of_a_node_the_roster_has_dropped() {
+        let (roster, ids) = audit_roster(&[(1, "t", Some('a'))]);
+        let mut hub = Hub::new(Config::default());
+        hub.collect_node_usage();
+        hub.admit_attributed(ConnId(1), admitted(ids[0], "t"), &roster, 0);
+        ping(&mut hub, ConnId(1), 1);
+        hub.disconnect(ConnId(1));
+        let usage = hub.drain_node_usage(&FileRoster::empty());
+        assert_eq!(bytes_in(&usage), [(Some('a'), 1)]);
+    }
+
+    #[test]
+    fn node_usage_never_moves_to_the_account_a_node_moved_to() {
+        let (before, ids) = audit_roster(&[(1, "old", None)]);
+        let (after, _) = audit_roster(&[(1, "new", Some('b'))]);
+        let mut hub = Hub::new(Config::default());
+        hub.collect_node_usage();
+        hub.admit_attributed(ConnId(1), admitted(ids[0], "old"), &before, 0);
+        ping(&mut hub, ConnId(1), 1);
+        assert_eq!(bytes_in(&hub.drain_node_usage(&after)), [(None, 1)]);
+
+        // The same node gaining a reference without moving does get it.
+        let (named, _) = audit_roster(&[(1, "old", Some('a'))]);
+        ping(&mut hub, ConnId(1), 1);
+        assert_eq!(bytes_in(&hub.drain_node_usage(&named)), [(Some('a'), 1)]);
+    }
+
+    #[test]
+    fn node_usage_leaves_out_mesh_links_and_is_off_by_default() {
+        let (roster, ids) = audit_roster(&[(1, "t", Some('a'))]);
+        let mut hub = Hub::new(Config::default());
+        hub.admit_attributed(ConnId(1), admitted(ids[0], "t"), &roster, 0);
+        ping(&mut hub, ConnId(1), 1);
+        assert!(hub.drain_node_usage(&roster).is_empty());
+        hub.disconnect(ConnId(1));
+        assert!(hub.departed.is_none());
+
+        hub.collect_node_usage();
+        hub.admit_attributed(ConnId(2), mesh(9), &roster, 0);
+        ping(&mut hub, ConnId(2), 1);
+        assert!(hub.drain_node_usage(&roster).is_empty());
+        hub.disconnect(ConnId(2));
+        assert!(hub.drain_node_usage(&roster).is_empty());
     }
 }

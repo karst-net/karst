@@ -16,5 +16,8 @@ var Auditor = RolePermissions{
 	},
 	Permissions: Permissions{
 		modules.KarstControl: {operations.Read: true, operations.Create: false, operations.Update: false, operations.Delete: false},
+		// Usage by individual devices is more sensitive than what this role was
+		// granted for (ADR-0082 §6).
+		modules.TrafficAudit: {operations.Read: false, operations.Create: false, operations.Update: false, operations.Delete: false},
 	},
 }

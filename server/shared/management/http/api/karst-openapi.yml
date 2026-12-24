@@ -1891,6 +1891,43 @@ paths:
       responses:
         '200': {description: Audit export, content: {application/json: {schema: {oneOf: [{type: array, items: {$ref: '#/components/schemas/AuditEntry'}}, {type: string, format: binary}]}, text/csv: {schema: {type: string, format: binary}}}}}
         default: {$ref: '#/components/responses/Error'}
+  /traffic-audit:
+    get:
+      operationId: listTrafficAudit
+      tags: [audit]
+      description: |
+        Which nodes used which Estavelles, how much and when (ADR-0082), newest
+        first. Owners and administrators only; every read is recorded in the
+        audit log. The period selects by when the server received a record and
+        may span at most 31 days. Check reporters before treating missing
+        records as no traffic.
+      parameters:
+        - {name: start, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: end, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: node_id, in: query, schema: {type: string}}
+        - {name: estavelle_id, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 200}}
+        - {name: cursor, in: query, schema: {type: string}, description: The next_cursor of the previous page.}
+      responses:
+        '200': {description: One page of traffic audit records, content: {application/json: {schema: {$ref: '#/components/schemas/TrafficAuditPage'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /traffic-audit/export:
+    get:
+      operationId: exportTrafficAudit
+      tags: [audit]
+      description: |
+        Every record of a period in one file. JSON includes the reporters'
+        coverage; CSV has records only. An export that fails part way ends with
+        a broken connection, never with a shortened file.
+      parameters:
+        - {$ref: '#/components/parameters/exportFormat'}
+        - {name: start, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: end, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: node_id, in: query, schema: {type: string}}
+        - {name: estavelle_id, in: query, schema: {type: string}}
+      responses:
+        '200': {description: Traffic audit export, content: {application/json: {schema: {$ref: '#/components/schemas/TrafficAuditExport'}}, text/csv: {schema: {type: string, format: binary}}}}
+        default: {$ref: '#/components/responses/Error'}
   /audit/head:
     get:
       operationId: getAuditHead
@@ -2075,6 +2112,56 @@ components:
         reported_bytes: {type: string, pattern: '^[0-9]+$', description: Exact decimal bytes reported in received batches only.}
         days: {type: array, maxItems: 94, items: {$ref: '#/components/schemas/EstavelleUsageDay'}}
         limitations: {type: array, items: {type: string}}
+    TrafficAuditGap:
+      type: object
+      additionalProperties: false
+      required: [start, end, reasons]
+      properties:
+        start: {type: string, format: date-time}
+        end: {type: string, format: date-time}
+        reasons: {type: array, items: {type: string, enum: [not_received, unclean_restart, clock, rejected_batch, unknown]}, description: 'not_received: no report covers this period. unclean_restart: the Estavelle stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing.'}
+    TrafficAuditReporter:
+      type: object
+      additionalProperties: false
+      required: [estavelle_id, first_window_start, last_window_end, gaps, gaps_truncated]
+      properties:
+        estavelle_id: {type: string}
+        first_window_start: {type: string, format: date-time, nullable: true, description: Null when nothing was received in the period.}
+        last_window_end: {type: string, format: date-time, nullable: true}
+        gaps: {type: array, maxItems: 500, items: {$ref: '#/components/schemas/TrafficAuditGap'}}
+        gaps_truncated: {type: boolean, description: True when there are more gaps than are listed.}
+    TrafficAuditRecord:
+      type: object
+      additionalProperties: false
+      required: [kind, estavelle_id, node_id, window_start, window_end, received_at, bytes_in, bytes_out]
+      properties:
+        kind: {type: string, enum: [estavelle_usage]}
+        estavelle_id: {type: string}
+        node_id: {type: string}
+        window_start: {type: string, format: date-time, description: By the Estavelle's clock.}
+        window_end: {type: string, format: date-time, description: By the Estavelle's clock.}
+        received_at: {type: string, format: date-time, description: By the server's clock.}
+        bytes_in: {type: string, pattern: '^[0-9]+$', description: Exact decimal bytes the Estavelle received from the node, including frame headers and keepalives.}
+        bytes_out: {type: string, pattern: '^[0-9]+$', description: Exact decimal bytes the Estavelle sent to the node, including frame headers and keepalives.}
+    TrafficAuditExport:
+      type: object
+      additionalProperties: false
+      required: [start, end, reporters, records]
+      properties:
+        start: {type: string, format: date-time, description: Later than requested when the period began before the retained history.}
+        end: {type: string, format: date-time}
+        reporters: {type: array, items: {$ref: '#/components/schemas/TrafficAuditReporter'}}
+        records: {type: array, items: {$ref: '#/components/schemas/TrafficAuditRecord'}}
+    TrafficAuditPage:
+      type: object
+      additionalProperties: false
+      required: [start, end, reporters, records, next_cursor]
+      properties:
+        start: {type: string, format: date-time, description: Later than requested when the period began before the retained history.}
+        end: {type: string, format: date-time}
+        reporters: {type: array, items: {$ref: '#/components/schemas/TrafficAuditReporter'}}
+        records: {type: array, items: {$ref: '#/components/schemas/TrafficAuditRecord'}}
+        next_cursor: {type: string, description: Empty on the last page.}
     BillingPayment:
       type: object
       additionalProperties: false

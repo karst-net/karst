@@ -169,7 +169,6 @@ pub async fn report_once(
     ctx: &Arc<Ctx>,
     location: Option<DetectedLocation>,
 ) -> Result<(), String> {
-    let estavelle_id = ctx.identity.estavelle_id();
     let snapshot = ctx.snapshot();
     let bytes_total = snapshot
         .totals
@@ -202,16 +201,30 @@ pub async fn report_once(
     payload.push(KIND_ESTAVELLE_REPORT);
     payload.extend_from_slice(&req.encode_to_vec());
 
+    let mut conn = open(&cfg.control_url, pins, &ctx.identity).await?;
+    conn.request(&payload)
+        .await
+        .map(|_| ())
+        .map_err(|e| transport_error_string(&e))
+}
+
+/// Open a channel authenticated as this relay. The control plane keeps one
+/// session per identity, so callers must hold [`Ctx::control_session`] or
+/// they cut each other off.
+pub(crate) async fn open(
+    control_url: &str,
+    pins: &Pins,
+    identity: &crate::sign::Identity,
+) -> Result<Connection, String> {
     let randomness = EncapRandomness {
         statik: random_seed(),
         ephemeral: random_seed(),
     };
-    let signer = ControlChannelSigner(&ctx.identity);
-    let mut conn = Connection::open(
-        cfg.control_url.clone(),
+    Connection::open(
+        control_url.to_owned(),
         &pins.server,
-        estavelle_id.to_vec(),
-        &signer,
+        identity.estavelle_id().to_vec(),
+        &ControlChannelSigner(identity),
         &ServerVerifier,
         false, // not a registration -- see this module's own doc comment
         &randomness,
@@ -220,15 +233,10 @@ pub async fn report_once(
         Arc::new(PushTelemetry::default()),
     )
     .await
-    .map_err(|e| transport_error_string(&e))?;
-
-    conn.request(&payload)
-        .await
-        .map(|_| ())
-        .map_err(|e| transport_error_string(&e))
+    .map_err(|e| transport_error_string(&e))
 }
 
-fn transport_error_string(e: &TransportError) -> String {
+pub(crate) fn transport_error_string(e: &TransportError) -> String {
     format!("control channel: {e}")
 }
 
@@ -263,12 +271,15 @@ pub async fn channel_report_loop(cfg: TelemetryConfig, pins: Pins, ctx: Arc<Ctx>
     let interval = Duration::from_secs(cfg.interval_secs);
     let mut retiring = ctx.retiring_updates();
     loop {
+        // Waiting for the session is not part of the report's own time limit.
+        let session = ctx.control_session.lock().await;
         match tokio::time::timeout(REQUEST_TIMEOUT, report_once(&cfg, &pins, &ctx, location)).await
         {
             Ok(Ok(())) => {}
             Ok(Err(e)) => eprintln!("karst-estavelle: channel report: {e}"),
             Err(_) => eprintln!("karst-estavelle: channel report: timed out"),
         }
+        drop(session);
         crate::telemetry::until_next_report(interval, &mut retiring).await;
     }
 }

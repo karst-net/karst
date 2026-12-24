@@ -28,4 +28,5 @@ pub mod server;
 pub mod sign;
 pub mod telemetry;
 pub mod tls;
+pub mod traffic_audit;
 pub mod usage;

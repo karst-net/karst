@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	log "github.com/sirupsen/logrus"
 
 	"github.com/netbirdio/netbird/management/internals/karst/estavellereg"
 	"github.com/netbirdio/netbird/management/internals/karst/identity"
@@ -90,8 +91,11 @@ type admissionStore interface {
 // probes, when not nil, adds control's external probe identity to the
 // roster of an Estavelle whose replacement admission is being probed
 // (ADR-0080, #686); see estavelleprobe.
-func RegisterEndpoints(router *mux.Router, source roster.Source, services admissionStore, estavelles relays, probes ProbeRoster) {
-	h := &handler{source: source, services: services, relays: estavelles, probes: probes}
+//
+// audit, when not nil, adds the account references an Estavelle quotes in its
+// traffic audit reports (ADR-0082).
+func RegisterEndpoints(router *mux.Router, source roster.Source, services admissionStore, estavelles relays, probes ProbeRoster, audit roster.AuditMapper) {
+	h := &handler{source: source, services: services, relays: estavelles, probes: probes, audit: audit}
 	router.HandleFunc("/karst/v1/estavelles/{estavelleId}/roster", h.pull).Methods(http.MethodPost)
 }
 
@@ -100,6 +104,7 @@ type handler struct {
 	services admissionStore
 	relays   relays
 	probes   ProbeRoster
+	audit    roster.AuditMapper
 }
 
 // ProbeRoster is what an external probe adds to one Estavelle's roster:
@@ -189,6 +194,11 @@ func (h *handler) pull(w http.ResponseWriter, r *http.Request) {
 		util.WriteError(r.Context(), err, w)
 		return
 	}
+	// Resolved before the probe joins: it belongs to no account.
+	audit, err := roster.AuditMappings(r.Context(), h.audit, entries)
+	if err != nil {
+		log.WithContext(r.Context()).WithError(err).Warn("karst: roster served without traffic audit references")
+	}
 	if h.probes != nil {
 		probe, err := h.probes.RosterEntries(verified.ID)
 		if err != nil {
@@ -202,7 +212,7 @@ func (h *handler) pull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body := roster.Render(entries, "")
+	body := roster.RenderWithAudit(entries, "", audit)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	// Explicit, never left to net/http: past its small write buffer it
 	// switches to chunked encoding, and an Estavelle that read only a

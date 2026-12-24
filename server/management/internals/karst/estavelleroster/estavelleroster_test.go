@@ -137,7 +137,7 @@ func newHandler(source roster.Source, services admissionStore, relays relays) ht
 
 func newHandlerWithProbes(source roster.Source, services admissionStore, relays relays, probes ProbeRoster) http.Handler {
 	router := mux.NewRouter()
-	RegisterEndpoints(router, source, services, relays, probes)
+	RegisterEndpoints(router, source, services, relays, probes, nil)
 	return router
 }
 

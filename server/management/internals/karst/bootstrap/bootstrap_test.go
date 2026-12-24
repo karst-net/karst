@@ -166,8 +166,11 @@ func TestHandlerRoutesOnKind(t *testing.T) {
 	if _, err := h.Handle(ctx, nil, nil, []byte{control.KindEstavelleReport}); err == nil {
 		t.Fatal("a report with no estavelleReport handler configured was accepted")
 	}
+	if _, err := h.Handle(ctx, nil, nil, []byte{control.KindTrafficAudit}); err == nil {
+		t.Fatal("a batch with no trafficAudit handler configured was accepted")
+	}
 	// Kinds are on the wire, so their values may not drift.
-	if KindLogin != 1 || KindNetmap != 2 || control.KindEstavelleReport != 7 {
+	if KindLogin != 1 || KindNetmap != 2 || control.KindEstavelleReport != 7 || control.KindTrafficAudit != 8 {
 		t.Fatal("request kind values changed; existing nodes would break")
 	}
 }
@@ -246,5 +249,20 @@ func TestEstavelleRosterBypassPathMatchesARealPullRequest(t *testing.T) {
 	}
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("bypassed request did not reach the handler: got status %d", recorder.Code)
+	}
+}
+
+func TestTrafficAuditRetentionIsBounded(t *testing.T) {
+	for raw, want := range map[string]time.Duration{"": 90 * 24 * time.Hour, "1": 24 * time.Hour, "365": 365 * 24 * time.Hour} {
+		t.Setenv(trafficAuditRetentionEnv, raw)
+		if got, err := trafficAuditRetention(); err != nil || got != want {
+			t.Fatalf("%q: got %v, %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{"0", "-1", "366", "90d", "forever"} {
+		t.Setenv(trafficAuditRetentionEnv, raw)
+		if _, err := trafficAuditRetention(); err == nil {
+			t.Fatalf("%q was accepted", raw)
+		}
 	}
 }

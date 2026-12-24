@@ -151,6 +151,18 @@ but cannot manufacture consent on a client's behalf. Nothing this section
 describes bypasses that gate — routing and privacy exposure begin only after
 the local operator has explicitly opted in.
 
+**Durable traffic-audit logging is decided but not available yet**
+([ADR-0082](adr/0082-aven-estavelle-traffic-and-usage-audit-logging.md)).
+Today Karst itself keeps no record of the destinations an aven sees. Once
+ADR-0082's aven logging ships, an aven's operator will be able to turn it on
+for a specific exit or subnet grant. For traffic through that grant, the
+destination address and port, the TLS SNI hostname where one is visible, byte
+counts and times would then be stored by the control plane for a bounded period
+and be readable by authorized account administrators. That is a different
+privacy posture from an intermediary seeing traffic as it passes, even though
+the aven already sees the same data. It will be off by default, and a device
+that does not route through that aven produces no record.
+
 On macOS (ADR-0036, revised 2026-11-02), a self-service install has two
 front doors that no longer require the same credential: `sudo karst aven
 exit use <route-id>` / `disable` still needs an administrator (the CLI

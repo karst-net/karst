@@ -963,6 +963,10 @@ jobs:
       # handshake between two processes in two languages.
       - name: A Rust node handshakes with the Go server
         run: cargo test -p karst-control-client --test interop -- --ignored --test-threads=1
+      # ADR-0082: node ids, account references, digests and acknowledgments
+      # have to agree across both languages for usage to reach its account.
+      - name: An Estavelle's per-node usage reaches its account
+        run: cargo test -p karst-estavelle --test traffic_audit_interop -- --ignored
       # And the rest of the way: registration, the netmap, the compiled ACLs and
       # the encrypted cache, against the real Go handlers. This is where a
       # disagreement about the netmap version or the peer digest shows up as

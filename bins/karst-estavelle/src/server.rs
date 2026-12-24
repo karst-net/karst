@@ -116,6 +116,9 @@ pub struct Ctx {
     /// structures that never refer to each other.
     reflect: Option<Mutex<Reflector>>,
     usage_observer: RwLock<Option<crate::usage::Observer>>,
+    /// Held for as long as a control channel is open: the control plane ends
+    /// an identity's older session when a newer one starts.
+    pub(crate) control_session: tokio::sync::Mutex<()>,
     /// Whether control has marked this relay retiring (ADR-0080, #684), as
     /// its last successful roster pull said: a replacement is moving its
     /// clients elsewhere and it will be stopped for good. See
@@ -165,6 +168,7 @@ impl Ctx {
                 .as_ref()
                 .map(|r| Mutex::new(Reflector::new(r.advertised()))),
             usage_observer: RwLock::new(None),
+            control_session: tokio::sync::Mutex::new(()),
             retiring,
         })
     }
@@ -308,6 +312,17 @@ impl Ctx {
         }
     }
 
+    /// See [`Hub::collect_node_usage`].
+    pub(crate) fn collect_node_usage(&self) {
+        self.with_hub(Hub::collect_node_usage);
+    }
+
+    /// See [`Hub::drain_node_usage`].
+    pub(crate) fn drain_node_usage(&self) -> Vec<crate::hub::NodeUsage> {
+        let roster = self.roster();
+        self.with_hub(|hub| hub.drain_node_usage(&roster))
+    }
+
     fn with_hub<T>(&self, f: impl FnOnce(&mut Hub) -> T) -> T {
         let mut g = match self.shared.lock() {
             Ok(g) => g,
@@ -426,6 +441,13 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
     } else {
         None
     };
+    let audit_runtime = cfg
+        .traffic_audit
+        .as_ref()
+        .map(|audit| {
+            crate::traffic_audit::Runtime::start(audit, cfg.telemetry.as_ref(), Arc::clone(&ctx))
+        })
+        .transpose()?;
     tokio::spawn(roster_loop(roster_source, Arc::clone(&ctx)));
 
     if let Some(r) = &cfg.reflect {
@@ -541,6 +563,9 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
         if let Ok(mut observer) = ctx.usage_observer.write() {
             *observer = None;
         }
+        runtime.finish().await?;
+    }
+    if let Some(runtime) = audit_runtime {
         runtime.finish().await?;
     }
     result
@@ -1089,12 +1114,14 @@ pub(crate) async fn drive(
     let notify = Arc::new(Notify::new());
 
     let replaced = {
+        let roster = ctx.roster();
         let mut g = match ctx.shared.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         g.wakers.insert(id, Arc::clone(&notify));
-        g.hub.admit(id, admitted.clone(), ctx.now_ms())
+        g.hub
+            .admit_attributed(id, admitted.clone(), &roster, ctx.now_ms())
     };
     // §7.6: newest wins. The old connection is told why and drains.
     if let Some(old) = replaced {

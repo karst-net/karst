@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright the Karst contributors.
+
+package api
+
+import (
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/gorilla/mux"
+	log "github.com/sirupsen/logrus"
+
+	"github.com/netbirdio/netbird/management/internals/karst/estavellereg"
+	"github.com/netbirdio/netbird/management/internals/karst/trafficaudit"
+	nbcontext "github.com/netbirdio/netbird/management/server/context"
+	"github.com/netbirdio/netbird/management/server/permissions"
+	"github.com/netbirdio/netbird/management/server/permissions/modules"
+	"github.com/netbirdio/netbird/management/server/permissions/operations"
+	"github.com/netbirdio/netbird/shared/management/http/util"
+	"github.com/netbirdio/netbird/shared/management/status"
+)
+
+const defaultTrafficAuditPage = 200
+
+type trafficAuditReader interface {
+	Normalize(trafficaudit.Query) (trafficaudit.Query, error)
+	List(context.Context, trafficaudit.Query) ([]trafficaudit.Sample, string, error)
+	Coverage(context.Context, trafficaudit.Query, []string) ([]trafficaudit.Reporter, error)
+}
+
+type registeredEstavelles interface {
+	List(context.Context) ([]estavellereg.StoredEstavelle, error)
+}
+
+type trafficAuditGap struct {
+	Start   time.Time `json:"start"`
+	End     time.Time `json:"end"`
+	Reasons []string  `json:"reasons"`
+}
+
+type trafficAuditReporter struct {
+	EstavelleID      string            `json:"estavelle_id"`
+	FirstWindowStart *time.Time        `json:"first_window_start"`
+	LastWindowEnd    *time.Time        `json:"last_window_end"`
+	Gaps             []trafficAuditGap `json:"gaps"`
+	GapsTruncated    bool              `json:"gaps_truncated"`
+}
+
+// Byte counts are decimal strings, as in the usage reports: a JSON number
+// loses precision in a browser above 2^53.
+type trafficAuditRecord struct {
+	Kind        string    `json:"kind"`
+	EstavelleID string    `json:"estavelle_id"`
+	NodeID      string    `json:"node_id"`
+	WindowStart time.Time `json:"window_start"`
+	WindowEnd   time.Time `json:"window_end"`
+	ReceivedAt  time.Time `json:"received_at"`
+	BytesIn     string    `json:"bytes_in"`
+	BytesOut    string    `json:"bytes_out"`
+}
+
+type trafficAuditHeader struct {
+	Start     time.Time              `json:"start"`
+	End       time.Time              `json:"end"`
+	Reporters []trafficAuditReporter `json:"reporters"`
+}
+
+type trafficAuditPage struct {
+	trafficAuditHeader
+	Records    []trafficAuditRecord `json:"records"`
+	NextCursor string               `json:"next_cursor"`
+}
+
+type trafficAuditHandler struct {
+	store  trafficAuditReader
+	relays registeredEstavelles
+	log    auditReader
+}
+
+// RegisterTrafficAuditEndpoints mounts reads of traffic audit data (ADR-0082
+// §6). It must precede RegisterEndpoints' broad /karst/v1 route, whose
+// KarstControl check would admit roles that may not see this data.
+func RegisterTrafficAuditEndpoints(router *mux.Router, manager permissions.Manager, store trafficAuditReader, relays registeredEstavelles, auditLog auditReader) {
+	h := &trafficAuditHandler{store: store, relays: relays, log: auditLog}
+	routes := router.PathPrefix("/karst/v1/traffic-audit").Subrouter()
+	routes.Use(trafficAuditAuthorization(manager))
+	routes.HandleFunc("", h.list).Methods(http.MethodGet, http.MethodOptions)
+	routes.HandleFunc("/export", h.export).Methods(http.MethodGet, http.MethodOptions)
+}
+
+func trafficAuditAuthorization(manager permissions.Manager) mux.MiddlewareFunc {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			if manager == nil {
+				util.WriteError(r.Context(), status.Errorf(status.PermissionDenied, "traffic audit authorization is not configured"), w)
+				return
+			}
+			user, err := nbcontext.GetUserAuthFromContext(r.Context())
+			if err != nil {
+				util.WriteError(r.Context(), err, w)
+				return
+			}
+			allowed, ctx, err := manager.ValidateUserPermissions(r.Context(), user.AccountId, user.UserId, modules.TrafficAudit, operations.Read)
+			if err != nil {
+				util.WriteError(r.Context(), err, w)
+				return
+			}
+			if !allowed {
+				util.WriteError(r.Context(), status.Errorf(status.PermissionDenied, "traffic audit permission denied"), w)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(scopeToAccount(ctx, user.AccountId)))
+		})
+	}
+}
+
+// begin parses a request, loads its coverage and records the read. The audit
+// entry is written before any data leaves, and a read that cannot be recorded
+// is refused.
+func (h *trafficAuditHandler) begin(ctx context.Context, r *http.Request, action, extra string) (trafficaudit.Query, trafficAuditHeader, error) {
+	var head trafficAuditHeader
+	user, err := nbcontext.GetUserAuthFromContext(ctx)
+	if err != nil {
+		return trafficaudit.Query{}, head, err
+	}
+	if h.store == nil || h.relays == nil || h.log == nil {
+		return trafficaudit.Query{}, head, status.Errorf(status.PreconditionFailed, "traffic audit or audit storage is not configured")
+	}
+	values := r.URL.Query()
+	start, startErr := time.Parse(time.RFC3339Nano, values.Get("start"))
+	end, endErr := time.Parse(time.RFC3339Nano, values.Get("end"))
+	if startErr != nil || endErr != nil {
+		return trafficaudit.Query{}, head, status.Errorf(status.InvalidArgument, "start and end must each be an RFC3339 timestamp")
+	}
+	q, err := h.store.Normalize(trafficaudit.Query{
+		AccountID: user.AccountId, Start: start, End: end,
+		NodeID: values.Get("node_id"), ReporterID: values.Get("estavelle_id"),
+	})
+	if err != nil {
+		return q, head, trafficAuditError(ctx, err)
+	}
+	relays, err := h.relays.List(ctx)
+	if err != nil {
+		return q, head, trafficAuditError(ctx, err)
+	}
+	registered := make([]string, len(relays))
+	for i, relay := range relays {
+		registered[i] = relay.ID
+	}
+	reporters, err := h.store.Coverage(ctx, q, registered)
+	if err != nil {
+		return q, head, trafficAuditError(ctx, err)
+	}
+	head = trafficAuditHeader{Start: q.Start, End: q.End, Reporters: make([]trafficAuditReporter, len(reporters))}
+	for i, reporter := range reporters {
+		gaps := make([]trafficAuditGap, len(reporter.Gaps))
+		for j, gap := range reporter.Gaps {
+			gaps[j] = trafficAuditGap(gap)
+		}
+		head.Reporters[i] = trafficAuditReporter{
+			EstavelleID: reporter.ID, FirstWindowStart: reporter.FirstWindowStart, LastWindowEnd: reporter.LastWindowEnd,
+			Gaps: gaps, GapsTruncated: reporter.GapsTruncated,
+		}
+	}
+	detail := fmt.Sprintf("start=%s end=%s node_id=%q estavelle_id=%q%s",
+		q.Start.Format(time.RFC3339Nano), q.End.Format(time.RFC3339Nano), q.NodeID, q.ReporterID, extra)
+	if _, err := h.log.Append(ctx, user.UserId, action, "traffic-audit", detail); err != nil {
+		log.WithContext(ctx).WithError(err).Error("karst: recording a traffic audit read")
+		return q, head, status.Errorf(status.Internal, "could not record the traffic audit read")
+	}
+	return q, head, nil
+}
+
+func trafficAuditError(ctx context.Context, err error) error {
+	if errors.Is(err, trafficaudit.ErrQuery) {
+		return status.Errorf(status.InvalidArgument, "request a nonempty period of at most %d days, with a limit of at most %d and an unmodified cursor", int(trafficaudit.MaxQuerySpan/(24*time.Hour)), trafficaudit.MaxPageSize)
+	}
+	log.WithContext(ctx).WithError(err).Error("karst: reading traffic audit data")
+	return status.Errorf(status.Internal, "could not read traffic audit data")
+}
+
+func trafficAuditRecords(samples []trafficaudit.Sample) []trafficAuditRecord {
+	records := make([]trafficAuditRecord, len(samples))
+	for i, sample := range samples {
+		records[i] = trafficAuditRecord{
+			Kind: sample.Kind, EstavelleID: sample.ReporterID, NodeID: sample.SourceNodeID,
+			WindowStart: sample.WindowStart.UTC(), WindowEnd: sample.WindowEnd.UTC(), ReceivedAt: sample.ReceivedAt.UTC(),
+			BytesIn: strconv.FormatInt(sample.BytesIn, 10), BytesOut: strconv.FormatInt(sample.BytesOut, 10),
+		}
+	}
+	return records
+}
+
+func (h *trafficAuditHandler) list(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	limit := defaultTrafficAuditPage
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		var err error
+		if limit, err = strconv.Atoi(raw); err != nil || limit < 1 || limit > trafficaudit.MaxPageSize {
+			util.WriteError(ctx, trafficAuditError(ctx, trafficaudit.ErrQuery), w)
+			return
+		}
+	}
+	q, head, err := h.begin(ctx, r, "traffic_audit.query", "")
+	if err != nil {
+		util.WriteError(ctx, err, w)
+		return
+	}
+	q.Limit, q.Cursor = limit, r.URL.Query().Get("cursor")
+	samples, next, err := h.store.List(ctx, q)
+	if err != nil {
+		util.WriteError(ctx, trafficAuditError(ctx, err), w)
+		return
+	}
+	util.WriteJSONObject(ctx, w, trafficAuditPage{trafficAuditHeader: head, Records: trafficAuditRecords(samples), NextCursor: next})
+}
+
+func (h *trafficAuditHandler) export(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	format := r.URL.Query().Get("format")
+	if format != "json" && format != "csv" {
+		util.WriteError(ctx, status.Errorf(status.InvalidArgument, "format must be json or csv"), w)
+		return
+	}
+	q, head, err := h.begin(ctx, r, "traffic_audit.export", " format="+format)
+	if err != nil {
+		util.WriteError(ctx, err, w)
+		return
+	}
+	q.Limit = trafficaudit.MaxPageSize
+	// Read before the headers are sent, so that the likeliest failure is
+	// still a proper error response.
+	samples, next, err := h.store.List(ctx, q)
+	if err != nil {
+		util.WriteError(ctx, trafficAuditError(ctx, err), w)
+		return
+	}
+	w.Header().Set("Content-Disposition", "attachment; filename=karst-traffic-audit."+format)
+	write, finish := trafficAuditJSON(w, head)
+	if format == "csv" {
+		write, finish = trafficAuditCSV(w)
+	}
+	for {
+		if err = write(trafficAuditRecords(samples)); err != nil || next == "" {
+			break
+		}
+		q.Cursor = next
+		if samples, next, err = h.store.List(ctx, q); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = finish()
+	}
+	if err != nil {
+		log.WithContext(ctx).WithError(err).Error("karst: traffic audit export stopped part way")
+		// Break the connection: ending the response normally would pass a
+		// partial file off as a complete one.
+		panic(http.ErrAbortHandler)
+	}
+}
+
+type trafficAuditWriter func([]trafficAuditRecord) error
+
+func trafficAuditCSV(w http.ResponseWriter) (trafficAuditWriter, func() error) {
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	out := csv.NewWriter(w)
+	headerErr := out.Write([]string{"kind", "estavelle_id", "node_id", "window_start", "window_end", "received_at", "bytes_in", "bytes_out"})
+	write := func(records []trafficAuditRecord) error {
+		if headerErr != nil {
+			return headerErr
+		}
+		for _, record := range records {
+			// Not csvSafe: these are all server-formatted, and quoting an ID
+			// that starts with "+" would stop it matching the node's.
+			if err := out.Write([]string{
+				record.Kind, record.EstavelleID, record.NodeID,
+				record.WindowStart.Format(time.RFC3339Nano), record.WindowEnd.Format(time.RFC3339Nano), record.ReceivedAt.Format(time.RFC3339Nano),
+				record.BytesIn, record.BytesOut,
+			}); err != nil {
+				return err
+			}
+		}
+		out.Flush()
+		return out.Error()
+	}
+	return write, func() error { return nil }
+}
+
+func trafficAuditJSON(w http.ResponseWriter, head trafficAuditHeader) (trafficAuditWriter, func() error) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	prefix, headerErr := json.Marshal(head)
+	separator := string(prefix[:max(len(prefix)-1, 0)]) + `,"records":[`
+	write := func(records []trafficAuditRecord) error {
+		if headerErr != nil {
+			return headerErr
+		}
+		for _, record := range records {
+			encoded, err := json.Marshal(record)
+			if err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintf(w, "%s%s", separator, encoded); err != nil {
+				return err
+			}
+			separator = ","
+		}
+		return nil
+	}
+	return write, func() error {
+		if separator != "," {
+			if _, err := fmt.Fprint(w, separator); err != nil {
+				return err
+			}
+		}
+		_, err := fmt.Fprint(w, "]}")
+		return err
+	}
+}
