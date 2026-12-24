@@ -43,11 +43,11 @@ func newDB(t *testing.T) *gorm.DB {
 func TestServerKeysSurviveRestart(t *testing.T) {
 	db := newDB(t)
 
-	first, err := loadOrCreateKeys(db)
+	first, err := loadOrCreateKeys(db, nil)
 	if err != nil {
 		t.Fatalf("first start: %v", err)
 	}
-	second, err := loadOrCreateKeys(db)
+	second, err := loadOrCreateKeys(db, nil)
 	if err != nil {
 		t.Fatalf("restart: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestServerKeysSurviveRestart(t *testing.T) {
 }
 
 func TestGeneratedKeysAreTheRightSizeAndNotEmpty(t *testing.T) {
-	keys, err := loadOrCreateKeys(newDB(t))
+	keys, err := loadOrCreateKeys(newDB(t), nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestGeneratedKeysAreTheRightSizeAndNotEmpty(t *testing.T) {
 
 // Two fresh databases must not produce the same keys.
 func TestSeparateDeploymentsGetSeparateKeys(t *testing.T) {
-	a, err := loadOrCreateKeys(newDB(t))
+	a, err := loadOrCreateKeys(newDB(t), nil)
 	if err != nil {
 		t.Fatalf("a: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestSeparateDeploymentsGetSeparateKeys(t *testing.T) {
 	if err := db.Exec("DROP TABLE IF EXISTS karst_server_keys").Error; err != nil {
 		t.Fatalf("reset: %v", err)
 	}
-	b, err := loadOrCreateKeys(db)
+	b, err := loadOrCreateKeys(db, nil)
 	if err != nil {
 		t.Fatalf("b: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestConcurrentFirstStartConverges(t *testing.T) {
 	results := make(chan result, n)
 	for i := 0; i < n; i++ {
 		go func() {
-			k, err := loadOrCreateKeys(db)
+			k, err := loadOrCreateKeys(db, nil)
 			results <- result{k, err}
 		}()
 	}

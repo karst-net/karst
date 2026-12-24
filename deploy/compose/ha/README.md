@@ -22,7 +22,9 @@ before `docker compose up`, and use the identical file on every host — do not
 let each host generate its own. It carries `DataStoreEncryptionKey`, which
 `boot.go` also uses as an HMAC key "to ensure all management instances are
 using the same key"; replicas that generated their own would silently diverge
-on it. Editing the copy is also required, not just copying it:
+on it. It also seals the server keys in `karst_server_keys`, so a replica
+with a different key refuses to start rather than diverging. Editing the copy
+is also required, not just copying it:
 `../bootstrap.sh` writes `"StoreConfig": {"Engine": "sqlite"}` for the
 co-located single-host deployment, and that value wins over this overlay's
 `NETBIRD_STORE_ENGINE: postgres` — `store.go`'s own comment says the env var
