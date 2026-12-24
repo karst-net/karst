@@ -2117,10 +2117,11 @@ impl Engine {
         }
         if current_epoch.checked_sub(1) == Some(offered_epoch) {
             let previous = peer.psk_previous?;
-            return Some(PeerPublic {
-                psk: previous,
-                ..(*peer.public).clone()
-            });
+            // Clone, then overwrite: `PeerPublic` wipes its PSK on drop, so
+            // struct-update syntax (which moves fields out) is not allowed.
+            let mut at_previous = (*peer.public).clone();
+            at_previous.psk = previous;
+            return Some(at_previous);
         }
         None
     }
