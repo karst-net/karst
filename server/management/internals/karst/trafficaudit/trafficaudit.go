@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -50,7 +51,19 @@ const (
 const (
 	KindEstavelleUsage = "estavelle_usage"
 	KindAvenUsage      = "aven_usage"
+	// KindAvenSubnetFlow is one node's bytes to one destination through an
+	// Aven's subnet route.
+	KindAvenSubnetFlow = "aven_subnet_flow"
 )
+
+// sampleKinds names what each type of reporter may send.
+var sampleKinds = map[ReporterType]map[proto.KarstTrafficAuditKind]string{
+	Estavelle: {proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_ESTAVELLE_USAGE: KindEstavelleUsage},
+	Aven: {
+		proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_AVEN_USAGE:       KindAvenUsage,
+		proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_AVEN_SUBNET_FLOW: KindAvenSubnetFlow,
+	},
+}
 
 // ReporterType is what kind of infrastructure sent a batch.
 type ReporterType string
@@ -62,10 +75,10 @@ const (
 
 // ReporterType is who reports samples of this kind.
 func (s Sample) ReporterType() ReporterType {
-	if s.Kind == KindAvenUsage {
-		return Aven
+	if s.Kind == KindEstavelleUsage {
+		return Estavelle
 	}
-	return Estavelle
+	return Aven
 }
 
 // offerInterval is how often a continuing Aven's record is refreshed.
@@ -100,6 +113,14 @@ type Sample struct {
 	BytesOut     int64     `gorm:"not null"`
 	WindowStart  time.Time `gorm:"not null"`
 	WindowEnd    time.Time `gorm:"not null"`
+
+	// Set on KindAvenSubnetFlow only. The address is stored as the node used
+	// it: names are mutable and belong to whoever displays this.
+	DestinationIP   string `gorm:"size:45;not null;default:''"`
+	DestinationPort uint16 `gorm:"not null;default:0"`
+	Protocol        uint8  `gorm:"not null;default:0"`
+	FirstSeen       *time.Time
+	LastSeen        *time.Time
 }
 
 func (Sample) TableName() string { return "karst_traffic_audit_samples" }
@@ -311,10 +332,6 @@ func (s *Store) alreadyStored(db *gorm.DB, want batch) (bool, error) {
 }
 
 func validate(from ReporterType, in *proto.KarstTrafficAuditBatch) error {
-	kind := proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_ESTAVELLE_USAGE
-	if from == Aven {
-		kind = proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_AVEN_USAGE
-	}
 	// The window bounds are the reporter's claim and only displayed, but they
 	// must at least be representable in every supported database.
 	latest := time.Date(9000, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()
@@ -329,13 +346,23 @@ func validate(from ReporterType, in *proto.KarstTrafficAuditBatch) error {
 		return fmt.Errorf("%w: more than %d rows", ErrInvalid, MaxRows)
 	}
 	for _, row := range in.GetRows() {
+		kind, ok := sampleKinds[from][row.GetKind()]
 		switch {
-		case row.GetKind() != kind:
+		case !ok:
 			return fmt.Errorf("%w: row kind %d from an %s", ErrInvalid, row.GetKind(), from)
 		case len(row.GetSourceNodeId()) != sha256.Size:
 			return fmt.Errorf("%w: source node is not 32 bytes", ErrInvalid)
 		case row.GetBytesIn() > math.MaxInt64 || row.GetBytesOut() > math.MaxInt64:
 			return fmt.Errorf("%w: byte count out of range", ErrInvalid)
+		case kind != KindAvenSubnetFlow && (len(row.GetDstIp()) != 0 || row.GetDstPort() != 0 || row.GetProtocol() != 0 || row.GetFirstSeenUs() != 0 || row.GetLastSeenUs() != 0):
+			return fmt.Errorf("%w: usage row with a destination", ErrInvalid)
+		case kind != KindAvenSubnetFlow:
+		case len(row.GetDstIp()) != 4 && len(row.GetDstIp()) != 16:
+			return fmt.Errorf("%w: destination is not an address", ErrInvalid)
+		case row.GetDstPort() > math.MaxUint16 || row.GetProtocol() > math.MaxUint8:
+			return fmt.Errorf("%w: destination port or protocol out of range", ErrInvalid)
+		case row.GetFirstSeenUs() <= 0 || row.GetLastSeenUs() < row.GetFirstSeenUs() || row.GetLastSeenUs() > latest:
+			return fmt.Errorf("%w: first and last seen", ErrInvalid)
 		}
 	}
 	return nil
@@ -352,6 +379,8 @@ func gapNames(gaps []proto.KarstTrafficAuditGap) string {
 			name = "clock"
 		case proto.KarstTrafficAuditGap_KARST_TRAFFIC_AUDIT_GAP_REJECTED_BATCH:
 			name = "rejected_batch"
+		case proto.KarstTrafficAuditGap_KARST_TRAFFIC_AUDIT_GAP_DESTINATIONS_OMITTED:
+			name = "destinations_omitted"
 		}
 		seen[name] = struct{}{}
 	}
@@ -387,10 +416,6 @@ func (s *Store) attribute(ctx context.Context, from Reporter, record batch, rows
 	type owner struct{ account, quarantine string }
 	owners := make(map[string]owner)
 	samples := make([]Sample, len(rows))
-	kind := KindEstavelleUsage
-	if from.Type == Aven {
-		kind = KindAvenUsage
-	}
 	for i, row := range rows {
 		version := row.GetAccountMapping()
 		own, ok := owners[version]
@@ -419,9 +444,15 @@ func (s *Store) attribute(ctx context.Context, from Reporter, record batch, rows
 		}
 		samples[i] = Sample{
 			AccountID: own.account, Quarantine: own.quarantine, ReceivedAt: record.ReceivedAt,
-			Kind: kind, ReporterID: record.ReporterID, SourceNodeID: handles[i],
+			Kind: sampleKinds[from.Type][row.GetKind()], ReporterID: record.ReporterID, SourceNodeID: handles[i],
 			BytesIn: int64(row.GetBytesIn()), BytesOut: int64(row.GetBytesOut()),
 			WindowStart: record.WindowStart, WindowEnd: record.WindowEnd,
+		}
+		if address, ok := netip.AddrFromSlice(row.GetDstIp()); ok {
+			first, last := time.UnixMicro(row.GetFirstSeenUs()).UTC(), time.UnixMicro(row.GetLastSeenUs()).UTC()
+			samples[i].DestinationIP = address.Unmap().String()
+			samples[i].DestinationPort, samples[i].Protocol = uint16(row.GetDstPort()), uint8(row.GetProtocol())
+			samples[i].FirstSeen, samples[i].LastSeen = &first, &last
 		}
 	}
 	return samples, nil

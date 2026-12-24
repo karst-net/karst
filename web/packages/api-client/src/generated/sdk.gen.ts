@@ -1478,8 +1478,8 @@ export const exportAudit = <ThrowOnError extends boolean = false>(options: Optio
 });
 
 /**
- * Which nodes used which Estavelles and Avens, how much and when (ADR-0082), newest
- * first. Owners and administrators only; every read is recorded in the
+ * Which nodes used which Estavelles and Avens, how much and when, and the
+ * destinations reached under grants with audit set (ADR-0082), newest first. Owners and administrators only; every read is recorded in the
  * audit log. The period selects by when the server received a record and
  * may span at most 31 days. Check reporters before treating missing
  * records as no traffic.

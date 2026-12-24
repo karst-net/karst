@@ -55,14 +55,16 @@ func (s *trafficAuditStub) List(_ context.Context, q trafficaudit.Query) ([]traf
 	if s.failFrom != 0 && s.queries >= s.failFrom {
 		return nil, "", errors.New("database is down")
 	}
-	next := ""
-	if q.Cursor == "" {
-		next = "1.1"
-	}
-	return []trafficaudit.Sample{{
+	sample := trafficaudit.Sample{
 		ID: 987654, Kind: trafficaudit.KindEstavelleUsage, ReporterID: "relay", SourceNodeID: "+node=",
 		BytesIn: 1 << 60, BytesOut: 2, WindowStart: q.Start, WindowEnd: q.End, ReceivedAt: q.End,
-	}}, next, nil
+	}
+	if q.Cursor == "" {
+		return []trafficaudit.Sample{sample}, "1.1", nil
+	}
+	sample.Kind, sample.DestinationIP, sample.DestinationPort, sample.Protocol = trafficaudit.KindAvenSubnetFlow, "10.0.0.5", 443, 6
+	sample.FirstSeen, sample.LastSeen = &q.Start, &q.End
+	return []trafficaudit.Sample{sample}, "", nil
 }
 
 func (s *trafficAuditStub) Coverage(_ context.Context, q trafficaudit.Query, registered []string) ([]trafficaudit.Coverage, error) {
@@ -140,14 +142,26 @@ func TestTrafficAuditListIsDescribedByTheSpecAndRecorded(t *testing.T) {
 	require.Equal(t, "aven", body["reporters"].([]any)[1].(map[string]any)["reporter_type"])
 	require.Equal(t, "1152921504606846976", records[0].(map[string]any)["bytes_in"])
 	require.Equal(t, "1.1", body["next_cursor"])
-	require.Equal(t, []string{`viewer traffic_audit.query start=2026-10-01T00:00:00Z end=2026-10-02T00:00:00Z node_id="" reporter_id="relay"`}, auditLog.entries)
+	require.Equal(t, []string{`viewer traffic_audit.query start=2026-10-01T00:00:00Z end=2026-10-02T00:00:00Z node_id="" reporter_id="relay" kind="" destination_ip="" destination_port=0`}, auditLog.entries)
+	require.NotContains(t, records[0], "destination_ip", "a usage record has no destination")
+
+	response = getTrafficAudit(types.UserRoleOwner, &trafficAuditStub{}, auditLog, "?cursor=1.1&kind=aven_subnet_flow&destination_ip=::ffff:10.0.0.5&destination_port=443&"+trafficAuditPeriod)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	body = nil
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	assertDeclaredResponseFields(t, spec, schema, body, "traffic audit")
+	record := body["records"].([]any)[0].(map[string]any)
+	require.Equal(t, "10.0.0.5", record["destination_ip"])
+	require.EqualValues(t, 443, record["destination_port"])
+	require.Equal(t, "2026-10-01T00:00:00Z", record["first_seen"])
+	require.Contains(t, auditLog.entries[1], `kind="aven_subnet_flow" destination_ip="10.0.0.5" destination_port=443`)
 }
 
 func TestTrafficAuditExportsEveryPage(t *testing.T) {
 	auditLog := &trafficAuditLog{}
 	response := getTrafficAudit(types.UserRoleOwner, &trafficAuditStub{}, auditLog, "/export?format=json&"+trafficAuditPeriod)
 	require.Equal(t, http.StatusOK, response.Code)
-	var body trafficAuditPage
+	var body struct{ Records, Reporters []map[string]any }
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body), response.Body.String())
 	require.Len(t, body.Records, 2)
 	require.Len(t, body.Reporters, 2)
@@ -158,6 +172,8 @@ func TestTrafficAuditExportsEveryPage(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
 	require.Equal(t, "+node=", rows[1][3])
+	require.Equal(t, []string{"", "", "", "", ""}, rows[1][9:])
+	require.Equal(t, []string{"10.0.0.5", "443", "6", "2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z"}, rows[2][9:])
 	require.Len(t, auditLog.entries, 2)
 	require.True(t, strings.HasSuffix(auditLog.entries[1], "format=csv"))
 }
@@ -179,7 +195,7 @@ func TestATrafficAuditReadThatCannotBeRecordedIsRefused(t *testing.T) {
 }
 
 func TestTrafficAuditRejectsBadQueries(t *testing.T) {
-	for _, path := range []string{"", "?start=x&end=y", "?start=2026-10-02T00:00:00Z&end=2026-10-01T00:00:00Z", "?limit=0&" + trafficAuditPeriod, "?limit=1001&" + trafficAuditPeriod, "/export?" + trafficAuditPeriod} {
+	for _, path := range []string{"", "?start=x&end=y", "?start=2026-10-02T00:00:00Z&end=2026-10-01T00:00:00Z", "?limit=0&" + trafficAuditPeriod, "?limit=1001&" + trafficAuditPeriod, "/export?" + trafficAuditPeriod, "?kind=dns&" + trafficAuditPeriod, "?destination_ip=10.0.0.0/8&" + trafficAuditPeriod, "?destination_port=0&" + trafficAuditPeriod, "?destination_port=65536&" + trafficAuditPeriod} {
 		response := getTrafficAudit(types.UserRoleOwner, &trafficAuditStub{}, &trafficAuditLog{}, path)
 		require.Equal(t, http.StatusUnprocessableEntity, response.Code, path)
 	}
