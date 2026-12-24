@@ -9,7 +9,7 @@
 //! for an Estavelle and an Aven alike.
 //!
 //! Nothing here opens a connection or logs. The spool needs a Unix
-//! filesystem, so on other systems only [`NodeUsage`] exists.
+//! filesystem, so on other systems only the types in this module exist.
 
 #[cfg(unix)]
 mod collector;
@@ -31,4 +31,22 @@ pub struct NodeUsage {
     pub account: Option<String>,
     pub bytes_in: u64,
     pub bytes_out: u64,
+}
+
+/// Where a node's traffic went, as the node addressed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Destination {
+    pub ip: std::net::IpAddr,
+    /// 0 for a protocol without ports.
+    pub port: u16,
+    pub protocol: u8,
+}
+
+/// What one node exchanged with one destination, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowUsage {
+    pub usage: NodeUsage,
+    pub destination: Destination,
+    pub first_seen: std::time::SystemTime,
+    pub last_seen: std::time::SystemTime,
 }

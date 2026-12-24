@@ -1240,6 +1240,8 @@ impl Netmap {
             compliance_policy_revision: String::new(),
             traffic_audit_schema: 0,
             traffic_audit_mapping: String::new(),
+            traffic_audit_scopes: Vec::new(),
+            traffic_audit_recorded_cidrs: Vec::new(),
             aven_ingress_schema: u32::from(
                 self.packet_filter.iter().any(|r| !r.dst_cidrs.is_empty()),
             ),
