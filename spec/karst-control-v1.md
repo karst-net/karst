@@ -560,7 +560,7 @@ request, the plaintext is the kind byte followed by the protobuf body. The
 reporter is the channel's authenticated identity; the batch does not name one.
 It MUST be a registered Estavelle, or a node to which the server has offered
 reporting (below). An Estavelle reports only `ESTAVELLE_USAGE` rows and an Aven
-only `AVEN_USAGE` and `AVEN_SUBNET_FLOW` rows; the server rejects a batch with
+only `AVEN_USAGE`, `AVEN_SUBNET_FLOW` and `AVEN_EXIT_FLOW` rows; the server rejects a batch with
 any other.
 
 A batch is identified by reporter, `epoch` (16 random bytes per reporter run)
@@ -590,6 +590,14 @@ the first and last packet in the window. `dst_port` is 0 for a protocol without
 ports. The server rejects a batch in which another kind of row sets these
 fields. The same bytes are part of the node's `AVEN_USAGE` row.
 
+An `AVEN_EXIT_FLOW` row is the same for an exit route. It MAY also set
+`sni_host`, the `server_name` of the TLS `ClientHello` at the start of the
+connection, in lower case and without a trailing dot. It is at most 253
+characters from `a`–`z`, `0`–`9`, `-`, `_` and `.`, and begins with a letter,
+digit or `_`; a reporter MUST leave out any other name, because the server
+rejects the batch. It is empty when there is no such name, and only this kind of
+row may set it.
+
 Two `KarstNetmapResponse` fields offer reporting to a node:
 
 | `traffic_audit_schema` | `traffic_audit_mapping` | Meaning |
@@ -602,15 +610,17 @@ Both are sent even when `unchanged` is set and are excluded from the netmap
 version. A node MUST take them only from a live response, never from its cache,
 and MUST NOT upload on a connection that has not carried schema 1.
 
-Two more fields concern destinations, and follow the same rules:
+Three more fields concern destinations, and follow the same rules:
 
 - `traffic_audit_scopes` tells an Aven which traffic an administrator asked to
   have recorded, as source nodes, destination prefixes and ports. An Aven MUST
-  NOT send an `AVEN_SUBNET_FLOW` row for traffic outside them, for an exit
-  route, or for a destination the node did not itself send to. An Aven that did
+  NOT send an `AVEN_SUBNET_FLOW` or `AVEN_EXIT_FLOW` row for traffic outside
+  them, or for a destination the node did not itself send to. An Aven that did
   not opt in to reporting ignores them.
 - `traffic_audit_recorded_cidrs` tells any node in which networks an Aven may
   be recording its destinations. A node SHOULD make them visible to its user.
+- `traffic_audit_recorded_route_ids` names the offered routes that lead there. A
+  node SHOULD tell its user before accepting consent to such an exit route.
 
 ## 6. Key schedule
 

@@ -157,22 +157,27 @@ and received through the aven and when, readable by the account's owners and
 administrators. It is off by default and names no destinations. See
 [traffic audit](operations/traffic-audit.md).
 
-**For a subnet, the destinations you reach can be recorded too.** This takes
-both an aven whose operator has it report, and an administrator who asks for it
-on a policy grant for that subnet. The control plane then stores each address,
-port and protocol a device reached there, with byte counts and times, for 90
-days unless the operator chose another period up to 365. The account's owners
+**The destinations you reach can be recorded too, in a subnet and on the
+Internet.** This takes both an aven whose operator has it report, and an
+administrator who asks for it on the policy grant for that subnet or for
+Internet access. The control plane then stores each address, port and protocol a
+device reached there, with byte counts and times. Through an exit it also stores
+the host names in the device's TLS connections (SNI), which show many of the
+sites and services it used. It keeps them for 90 days unless the operator chose another period up to 365. The account's owners
 and administrators can read them, and each read is itself logged. That is a
 different privacy posture from an intermediary seeing traffic as it passes,
-even though the aven already sees the same data. No host names or content are
-stored, and a device that does not route through such an aven produces no
-record. `karst status` lists the subnets where this may apply to the device as
-`destinations_may_be_recorded_in`.
+even though the aven already sees the same data. No content, page addresses or
+DNS queries are stored, and a device that does not route through such an aven produces no
+record.
 
-**Internet destinations through an exit are not recorded by Karst today.**
-[ADR-0082](adr/0082-aven-estavelle-traffic-and-usage-audit-logging.md) accepts
-adding that, off by default and per grant, including the TLS SNI hostname where
-one is visible. This section will change when it ships.
+**Check before you consent to an exit.** `karst aven exit list` shows
+`destinations_may_be_recorded = true` for each exit where this may apply to the
+device, and `karst status` lists the networks as
+`destinations_may_be_recorded_in`. An administrator can also ask for it after
+you consented, so look again from time to time. The Karst apps do not show it
+yet. An exit that does not say so can still be observed by whoever operates the
+aven, with other tools. See
+[ADR-0082](adr/0082-aven-estavelle-traffic-and-usage-audit-logging.md).
 
 On macOS (ADR-0036, revised 2026-11-02), a self-service install has two
 front doors that no longer require the same credential: `sudo karst aven
