@@ -153,7 +153,7 @@ pub struct TransportSession {
     recv_cipher: Cipher,
     /// Nonce counter. Atomic rather than behind the session lock: allocating a
     /// counter is the only part of sealing that must be serial, and it costs
-    /// one instruction. Holding a lock across the AEAD instead — which is what
+    /// one atomic (see [`Self::next_counter`] for why it is checked). Holding a lock across the AEAD instead — which is what
     /// a `&mut self` API forces a caller to do — serializes every flow to a
     /// peer behind every other, and measured as a hard ~500 Mbps ceiling
     /// regardless of flow count (PLAN.md §3.4).
@@ -212,6 +212,29 @@ impl TransportSession {
         }
     }
 
+    /// Allocate the next send counter, or refuse once the space is spent.
+    ///
+    /// A checked add, not `fetch_add`: `AtomicU64::fetch_add` wraps silently,
+    /// so the old "refuse at `u64::MAX`" check stored 0 on its way out and the
+    /// very next seal reused counter 0 — and with it nonce 0 — under the same
+    /// key (§8: never reused). `try_update` with `checked_add` leaves the
+    /// counter parked at `u64::MAX` instead, so every later call is refused
+    /// too, however many threads race for it. `u64::MAX` itself is never
+    /// handed out; it is the "spent" marker.
+    ///
+    /// Rekeying at [`REKEY_AFTER_MESSAGES`] (2⁶⁰) is still what keeps a live
+    /// session far away from this limit; this is the backstop that holds even
+    /// if a rekey never completes.
+    ///
+    /// The CAS loop costs a retry under contention where `fetch_add` did not,
+    /// but it is still one atomic per packet and no lock, which is what the
+    /// datapath note on `send_counter` is about.
+    fn next_counter(&self) -> Result<u64, TransportError> {
+        self.send_counter
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1))
+            .map_err(|_| TransportError::Expired)
+    }
+
     /// Whether a rekey is due — §2.4.
     #[must_use]
     pub fn needs_rekey(&self, now_ms: u64) -> bool {
@@ -260,10 +283,7 @@ impl TransportSession {
         // The only serial step. `Relaxed` suffices: nothing is ordered against
         // this, and uniqueness — which is all nonce safety requires — comes from
         // the atomicity of the exchange itself.
-        let counter = self.send_counter.fetch_add(1, Ordering::Relaxed);
-        if counter == u64::MAX {
-            return Err(TransportError::Expired);
-        }
+        let counter = self.next_counter()?;
 
         let pad = (PAD_TO - plaintext.len() % PAD_TO) % PAD_TO;
         let padded_len = plaintext
@@ -462,6 +482,68 @@ mod tests {
         let (i2, _) = pair();
         let early = i2.seal(b"early", 0).unwrap();
         assert_eq!(r.open(&early, 0), Err(TransportError::Replay));
+    }
+
+    fn counter_of(msg: &[u8]) -> u64 {
+        u64::from_le_bytes(msg.get(8..16).unwrap().try_into().unwrap())
+    }
+
+    /// At the end of the counter space `seal` must refuse, and keep refusing.
+    /// `fetch_add` wrapped to 0 on the refusal at `u64::MAX`, so the next seal
+    /// went out under counter 0 again — a nonce reused under the same key.
+    #[test]
+    fn the_counter_refuses_to_wrap_at_the_limit() {
+        let (i, r) = pair();
+        i.send_counter.store(u64::MAX - 2, Ordering::Relaxed);
+
+        let a = i.seal(b"second to last", 0).unwrap();
+        let b = i.seal(b"last", 0).unwrap();
+        assert_eq!(counter_of(&a), u64::MAX - 2);
+        assert_eq!(counter_of(&b), u64::MAX - 1);
+        assert!(r.open(&a, 0).is_ok());
+        assert!(r.open(&b, 0).is_ok());
+
+        // Spent: every later attempt is refused, none goes out as counter 0.
+        for _ in 0..4 {
+            assert_eq!(i.seal(b"one more", 0), Err(TransportError::Expired));
+        }
+        assert_eq!(i.send_counter.load(Ordering::Relaxed), u64::MAX);
+        assert!(
+            i.needs_rekey(0),
+            "a spent session must still ask for a rekey"
+        );
+    }
+
+    /// Racing senders at the limit get each remaining counter exactly once,
+    /// and nothing past it.
+    #[test]
+    fn racing_senders_at_the_limit_never_reuse_a_counter() {
+        const LEFT: u64 = 64;
+        const THREADS: usize = 8;
+        const TRIES: usize = 32;
+        let (i, _) = pair();
+        i.send_counter.store(u64::MAX - LEFT, Ordering::Relaxed);
+
+        let mut counters: Vec<u64> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..TRIES)
+                            .filter_map(|_| i.seal(b"x", 0).ok())
+                            .map(|m| counter_of(&m))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        });
+        counters.sort_unstable();
+        let expected: Vec<u64> = ((u64::MAX - LEFT)..u64::MAX).collect();
+        assert_eq!(counters, expected);
+        assert_eq!(i.send_counter.load(Ordering::Relaxed), u64::MAX);
     }
 
     // ── authentication ──────────────────────────────────────────────────────
