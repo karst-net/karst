@@ -1511,26 +1511,37 @@ fn heard_since(session: &TransportSession, since_ms: u64) -> bool {
 /// Every retry must use fresh ephemerals — reusing them across attempts would
 /// reuse the KEM encapsulation randomness, which is a real key-recovery risk,
 /// not merely untidy.
+///
+/// Each output is a domain-separated SHA-512 of `(seed, attempt)` under its
+/// own label, so the outputs are independent of each other and none reveals
+/// `seed`. That independence is what forward secrecy rests on:
+/// `encap_rand` is the ML-KEM message `m` for `ct_s`, and anyone holding the
+/// responder's static decapsulation key — including an adversary who steals
+/// it long after the handshake — recovers `m` from a recorded
+/// `HandshakeInit`. An earlier version built both outputs from `seed` by
+/// byte-wise XOR and addition with the attempt counter, so `m` gave back
+/// `seed`, `seed` gave back `e_kem_seed`, and `e_kem_seed` gave back the
+/// ephemeral secret key that decapsulates `ct_e` — the whole session, from one
+/// static-key compromise. With a one-way derivation, learning `m` yields
+/// nothing about `e_kem_seed`.
+///
+/// The full 32-bit attempt counter is bound, not just its low byte, so
+/// attempts 256 apart under a reused seed cannot collide either.
 fn derive_initiator_randomness(seed: &[u8; 32], attempt: u32) -> InitiatorRandomness {
-    // Truncating the attempt counter is intentional and safe: it only needs to
-    // differ between consecutive attempts, and the give-up window bounds the
-    // count far below 256. The seed supplies the entropy.
     let att = attempt.to_le_bytes();
-    let a0 = att.first().copied().unwrap_or(0);
 
     let mut e_kem_seed = [0u8; 64];
-    for (i, b) in e_kem_seed.iter_mut().enumerate() {
-        let s = seed.get(i % 32).copied().unwrap_or(0);
-        *b = s ^ a0.wrapping_add(u8::try_from(i % 251).unwrap_or(0));
+    let d = hash::Algorithm::Sha512.digest(&[b"Karst initiator e_kem_seed v1", seed, &att]);
+    if let Some(all) = d.as_bytes().get(..64) {
+        e_kem_seed.copy_from_slice(all);
     }
 
     let mut encap_rand = [0u8; 32];
-    for i in 0..32 {
-        let s = seed.get(i).copied().unwrap_or(0);
-        if let Some(b) = encap_rand.get_mut(i) {
-            *b = s.wrapping_add(a0).wrapping_add(0x22);
-        }
+    let d = hash::Algorithm::Sha512.digest(&[b"Karst initiator encap_rand v1", seed, &att]);
+    if let Some(head) = d.as_bytes().get(..32) {
+        encap_rand.copy_from_slice(head);
     }
+
     InitiatorRandomness {
         e_kem_seed,
 
@@ -1586,3 +1597,155 @@ fn seed_from_responder_randomness(rand: &ResponderRandomness) -> [u8; 32] {
 pub use karst_noise::transport::REJECT_AFTER_MS as SESSION_LIFETIME_MS;
 
 const _: () = assert!(REJECT_AFTER_MS > HANDSHAKE_GIVE_UP_MS);
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::panic,
+        clippy::expect_used,
+        clippy::unwrap_used,
+        clippy::indexing_slicing
+    )]
+
+    use super::derive_initiator_randomness;
+    use karst_crypto::kem::{keypair_from_seed, KemKind};
+
+    fn seed() -> [u8; 32] {
+        let mut s = [0u8; 32];
+        for (i, b) in s.iter_mut().enumerate() {
+            *b = u8::try_from(i).unwrap();
+        }
+        s
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(s.get(i..i + 2).unwrap(), 16).unwrap())
+            .collect()
+    }
+
+    /// Known-answer vectors, computed independently of this crate
+    /// (Python `hashlib.sha512(label + seed + attempt.to_bytes(4, "little"))`
+    /// with `seed = bytes(range(32))`). They pin the derivation so a change
+    /// to it is deliberate, and they cover attempt 257, which the old
+    /// low-byte-only derivation could not tell apart from attempt 1.
+    #[test]
+    fn known_answer_vectors() {
+        let r1 = derive_initiator_randomness(&seed(), 1);
+        assert_eq!(
+            r1.e_kem_seed.to_vec(),
+            hex(
+                "f3ae63d52df032aaf4557f7a290542598148703cfbaef7118726a81ed326ac2f\
+                 bd39d65f295eeb0c878b4376dabc088ef98b5da04bdb0e138cc1f467fbc77965"
+            )
+        );
+        assert_eq!(
+            r1.encap_rand.to_vec(),
+            hex("80861f67c6528b2dea13906c472a8af6454ac3f1275331c53d7ca7969da0860d")
+        );
+
+        let r257 = derive_initiator_randomness(&seed(), 257);
+        assert_eq!(
+            r257.e_kem_seed.to_vec(),
+            hex(
+                "853036d8a01056137d4e6cc4a75f71f4ef8c06998687753d18fac12ee81cec79\
+                 ff2a67345fdd0bb97b34beb04ee22e6d30e0a0274eabb8cf27497dc3416a9ff7"
+            )
+        );
+        assert_eq!(
+            r257.encap_rand.to_vec(),
+            hex("a09c8f77f1d8121b6a7b1febc99d0888034551a98f25399c2b83e469af11762f")
+        );
+    }
+
+    /// Forward secrecy regression. `encap_rand` is the ML-KEM message `m` for
+    /// `ct_s`, so a later compromise of the responder's static key reveals
+    /// it. Run the attack the old derivation allowed — invert `encap_rand`
+    /// back to the seed for every possible attempt byte, rebuild
+    /// `e_kem_seed`, and compare the resulting ephemeral public key with the
+    /// real one — and require that no guess succeeds.
+    #[test]
+    fn encap_rand_does_not_reveal_the_ephemeral_key() {
+        for attempt in [1u32, 2, 7, 300] {
+            let real = derive_initiator_randomness(&seed(), attempt);
+            let (_, real_pk) = keypair_from_seed(KemKind::MlKem1024, &real.e_kem_seed);
+            let real_pk = real_pk.to_bytes();
+
+            for a0 in 0..=u8::MAX {
+                let mut guessed_seed = [0u8; 32];
+                for (g, m) in guessed_seed.iter_mut().zip(real.encap_rand.iter()) {
+                    *g = m.wrapping_sub(a0).wrapping_sub(0x22);
+                }
+                let mut guessed_e = [0u8; 64];
+                for (i, b) in guessed_e.iter_mut().enumerate() {
+                    let s = guessed_seed[i % 32];
+                    *b = s ^ a0.wrapping_add(u8::try_from(i % 251).unwrap());
+                }
+                assert_ne!(guessed_e, real.e_kem_seed, "attempt {attempt}, a0 {a0}");
+                let (_, pk) = keypair_from_seed(KemKind::MlKem1024, &guessed_e);
+                assert_ne!(pk.to_bytes(), real_pk, "attempt {attempt}, a0 {a0}");
+            }
+        }
+    }
+
+    /// Neither output is a simple function of the seed: no constant byte
+    /// offset (the old `encap_rand`) and no position-indexed XOR mask (the
+    /// old `e_kem_seed`) maps the seed onto it.
+    #[test]
+    fn outputs_are_not_linear_in_the_seed() {
+        let s = seed();
+        let r = derive_initiator_randomness(&s, 1);
+
+        let offsets: Vec<u8> = r
+            .encap_rand
+            .iter()
+            .zip(s.iter())
+            .map(|(m, s)| m.wrapping_sub(*s))
+            .collect();
+        assert!(offsets.windows(2).any(|w| w[0] != w[1]));
+
+        let masks: Vec<u8> = r
+            .e_kem_seed
+            .iter()
+            .enumerate()
+            .map(|(i, e)| e ^ s[i % 32] ^ u8::try_from(i % 251).unwrap())
+            .collect();
+        assert!(masks.windows(2).any(|w| w[0] != w[1]));
+
+        assert_ne!(r.e_kem_seed.get(..32).unwrap(), &r.encap_rand[..]);
+        assert_ne!(r.e_kem_seed.get(32..).unwrap(), &r.encap_rand[..]);
+    }
+
+    /// Every attempt gets distinct ephemerals, including attempts whose
+    /// counters share a low byte.
+    #[test]
+    fn attempts_never_share_randomness() {
+        let s = seed();
+        let mut seen_e = std::collections::HashSet::new();
+        let mut seen_m = std::collections::HashSet::new();
+        for attempt in (0u32..600).chain([u32::MAX - 1, u32::MAX]) {
+            let r = derive_initiator_randomness(&s, attempt);
+            assert!(
+                seen_e.insert(r.e_kem_seed),
+                "e_kem_seed repeated at {attempt}"
+            );
+            assert!(
+                seen_m.insert(r.encap_rand),
+                "encap_rand repeated at {attempt}"
+            );
+        }
+    }
+
+    /// A different seed changes every output, so the caller's fresh
+    /// per-handshake seed still carries all the entropy.
+    #[test]
+    fn different_seeds_differ() {
+        let mut other = seed();
+        other[0] ^= 1;
+        let a = derive_initiator_randomness(&seed(), 1);
+        let b = derive_initiator_randomness(&other, 1);
+        assert_ne!(a.e_kem_seed, b.e_kem_seed);
+        assert_ne!(a.encap_rand, b.encap_rand);
+    }
+}
