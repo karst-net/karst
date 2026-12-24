@@ -2,7 +2,8 @@
 # Traffic audit: who used your Estavelles and Avens
 
 An account's owners and administrators can see which nodes used an Estavelle or
-an Aven, how many bytes each one sent and received, and when. It is off until
+an Aven, how many bytes each one sent and received, and when. For subnets they
+choose, they can also see which destinations each node reached. It is off until
 the operator of that Estavelle or Aven turns it on. The design is
 [ADR-0082](../adr/0082-aven-estavelle-traffic-and-usage-audit-logging.md); this
 page covers the part of it that exists.
@@ -11,11 +12,13 @@ page covers the part of it that exists.
 | --- | --- |
 | Per-node Estavelle usage | Yes |
 | Per-node Aven usage | Yes |
-| Destinations through a subnet-router or exit Aven | No |
+| Destinations through a subnet-router Aven | Yes, where a grant asks for it |
+| Destinations through an exit Aven | No |
 
-**No destinations, names or content are recorded.** An Estavelle does see which
-node each packet is for, and an Aven sees every destination, but neither is
-reported.
+**Usage records name no destinations, and nothing records content or host
+names.** An Estavelle sees which node each packet is for, but never reports it.
+An Aven sees every destination, but reports only those a policy grant
+[asks for](#record-destinations-in-a-subnet).
 
 This is not billing data. It is separate from
 [managed usage](relay-usage.md), can be used without it, and never affects what
@@ -73,6 +76,50 @@ one route to serve, so it can be put in place before the first route is. When
 the last route is removed, the Aven reports what it had counted and stops. The
 log says `reporting per-node usage` and `no longer an aven` at those points.
 
+## Record destinations in a subnet
+
+Two people have to agree: the Aven's operator, by configuring
+`[traffic_audit]` as above, and an administrator, by setting `audit` on a grant
+in the account's policy:
+
+```json
+{
+  "grants": [
+    {
+      "id": "payroll",
+      "name": "Payroll servers",
+      "source_groups": ["<group ID>"],
+      "networks": ["10.20.0.0/24"],
+      "ports": "443",
+      "audit": true
+    }
+  ]
+}
+```
+
+Every Aven that reports then records the addresses and ports the group's nodes
+reach in `10.20.0.0/24` on port 443. Add `aven` to limit the grant, and so the
+recording, to one Aven. The console has no control for this yet, but keeps the
+setting when it edits such a grant.
+
+- `audit` needs `networks`, and cannot be used with `0.0.0.0/0` or `::/0`:
+  Internet destinations cannot be recorded yet.
+- It selects traffic and permits nothing by itself, but the grant it is on
+  does. Traffic that matches the group, network and port is recorded even if
+  another rule permitted it.
+- Upgrade the control server before setting it: an older one refuses a policy
+  with `audit`. An older Aven or device ignores it. The Aven then records no
+  destinations, and the device shows its user nothing.
+- **Tell your users.** `karst status` on each affected device lists the networks
+  as `destinations_may_be_recorded_in`, whether or not an Aven there is
+  configured to report. The Karst apps do not show it yet. A device does not
+  know it again after a restart until it has reached the control server.
+
+Each address, port and protocol a node uses during a window adds one row. 100
+nodes that each use 20 destinations in every window add 576,000 rows a day at
+the default window. A longer `window_secs` stores fewer rows if nodes keep
+using the same destinations.
+
 ## Retention
 
 The control server deletes records 90 days after receiving them. Set
@@ -96,6 +143,9 @@ curl -H "Authorization: Token $TOKEN" \
   reporter's clock.
 - `node_id` and `reporter_id` narrow the result. Percent-encode both: an Aven's
   `reporter_id` is its node ID, which can contain `+` and `/`.
+- `kind` selects `estavelle_usage`, `aven_usage` or `aven_subnet_flow`, the
+  records with a destination. `destination_ip` (one address) and
+  `destination_port` narrow those.
 - `reporter_type` in each record is `estavelle` or `aven`.
 - `limit` and `cursor` page through it.
 - `/traffic-audit/export` takes `format=json` or `format=csv` and returns the
@@ -116,12 +166,18 @@ and last report of each Estavelle and Aven in the period, and every gap:
 | `unclean_restart` | It stopped without saving its last counts, so up to one window of usage before this is lost. |
 | `clock` | Its clock was changed, so times are approximate. |
 | `rejected_batch` | The server refused an earlier report, so its records are missing. The server log says why. |
+| `destinations_omitted` | There were more destinations than the Aven keeps, so some are missing. Its usage records are complete. |
 
 A reporter whose `last_window_end` is well before `end` has stopped reporting.
 The CSV export has records only, so use JSON when completeness matters.
 
 **Do not add an Estavelle's numbers to an Aven's.** Traffic to an Aven that
 travels through an Estavelle is counted by both.
+
+**Do not add `aven_subnet_flow` to `aven_usage`.** The same bytes are in both.
+Subtracting does not give the traffic of other subnets either: `aven_usage`
+also counts packets without a destination record, such as those described
+below.
 
 **From an Estavelle, the numbers are its view of a node.** `bytes_in` is what it
 received from the node and `bytes_out` is what it queued for it. Both include
@@ -139,6 +195,22 @@ back. Tunnel overhead is left out, and so is traffic with the Aven itself. The
 Aven counts a node's packets once Karst's own policy has allowed them, so
 `bytes_in` includes packets that the host's firewall or routing then dropped.
 
+**A destination record says that a node sent packets there, not that anything
+answered.** `bytes_out` of zero usually means that nothing did. Connections to
+the same address, port and protocol in one window are one record, from
+`first_seen` to `last_seen`. The address is the one the node used, so look up
+names yourself, and remember that they change.
+
+These have no destination record:
+
+- Connections opened from the subnet towards a node. If one was already open
+  when recording began, or had been silent for over two minutes, what the node
+  sends is recorded as if it had contacted the other end.
+- Data the subnet sends on a connection that was silent for over two minutes,
+  until the node sends something.
+- Destinations beyond 4,096 for one node, or 65,536 for the Aven, in a window.
+  A port scan can reach that; the window then has a `destinations_omitted` gap.
+
 ## When the control server is unreachable
 
 Forwarding continues, and reports stay on disk until the server is back. The
@@ -149,6 +221,10 @@ long window that is written once there is room.
 A stopping Estavelle or Aven saves its last report and spends a few seconds
 delivering it. With temporary storage, such as a container without a volume,
 whatever it could not deliver by then is lost.
+
+An Aven that is waiting for a very slow control server when it is stopped may
+exit after five seconds without saving its last window. That shows as an
+`unclean_restart` gap once it runs again.
 
 An Aven that starts while the server is unreachable forwards on its cached
 netmap, but does not know yet which account to report for. It keeps the counts

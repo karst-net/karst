@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -65,6 +67,16 @@ type trafficAuditRecord struct {
 	ReceivedAt   time.Time `json:"received_at"`
 	BytesIn      string    `json:"bytes_in"`
 	BytesOut     string    `json:"bytes_out"`
+	// Absent on usage records, which have no destination.
+	*trafficAuditDestination
+}
+
+type trafficAuditDestination struct {
+	IP        string    `json:"destination_ip"`
+	Port      uint16    `json:"destination_port"`
+	Protocol  uint8     `json:"protocol"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
 }
 
 type trafficAuditHeader struct {
@@ -141,9 +153,14 @@ func (h *trafficAuditHandler) begin(ctx context.Context, r *http.Request, action
 	if startErr != nil || endErr != nil {
 		return trafficaudit.Query{}, head, status.Errorf(status.InvalidArgument, "start and end must each be an RFC3339 timestamp")
 	}
+	destination, port, err := trafficAuditDestinationFilter(values)
+	if err != nil {
+		return trafficaudit.Query{}, head, err
+	}
 	q, err := h.store.Normalize(trafficaudit.Query{
 		AccountID: user.AccountId, Start: start, End: end,
 		NodeID: values.Get("node_id"), ReporterID: values.Get("reporter_id"),
+		Kind: values.Get("kind"), DestinationIP: destination, DestinationPort: port,
 	})
 	if err != nil {
 		return q, head, trafficAuditError(ctx, err)
@@ -171,13 +188,39 @@ func (h *trafficAuditHandler) begin(ctx context.Context, r *http.Request, action
 			Gaps: gaps, GapsTruncated: reporter.GapsTruncated,
 		}
 	}
-	detail := fmt.Sprintf("start=%s end=%s node_id=%q reporter_id=%q%s",
-		q.Start.Format(time.RFC3339Nano), q.End.Format(time.RFC3339Nano), q.NodeID, q.ReporterID, extra)
+	detail := fmt.Sprintf("start=%s end=%s node_id=%q reporter_id=%q kind=%q destination_ip=%q destination_port=%d%s",
+		q.Start.Format(time.RFC3339Nano), q.End.Format(time.RFC3339Nano), q.NodeID, q.ReporterID, q.Kind, q.DestinationIP, q.DestinationPort, extra)
 	if _, err := h.log.Append(ctx, user.UserId, action, "traffic-audit", detail); err != nil {
 		log.WithContext(ctx).WithError(err).Error("karst: recording a traffic audit read")
 		return q, head, status.Errorf(status.Internal, "could not record the traffic audit read")
 	}
 	return q, head, nil
+}
+
+// trafficAuditDestinationFilter reads the filters that would otherwise match
+// nothing when written differently from how the store writes them.
+func trafficAuditDestinationFilter(values url.Values) (string, uint16, error) {
+	switch values.Get("kind") {
+	case "", trafficaudit.KindEstavelleUsage, trafficaudit.KindAvenUsage, trafficaudit.KindAvenSubnetFlow:
+	default:
+		return "", 0, status.Errorf(status.InvalidArgument, "kind must be estavelle_usage, aven_usage or aven_subnet_flow")
+	}
+	var destination string
+	if raw := values.Get("destination_ip"); raw != "" {
+		address, err := netip.ParseAddr(raw)
+		if err != nil || address.Zone() != "" {
+			return "", 0, status.Errorf(status.InvalidArgument, "destination_ip must be one IP address")
+		}
+		destination = address.Unmap().String()
+	}
+	var port uint64
+	if raw := values.Get("destination_port"); raw != "" {
+		var err error
+		if port, err = strconv.ParseUint(raw, 10, 16); err != nil || port == 0 {
+			return "", 0, status.Errorf(status.InvalidArgument, "destination_port must be from 1 to 65535")
+		}
+	}
+	return destination, uint16(port), nil
 }
 
 func trafficAuditError(ctx context.Context, err error) error {
@@ -195,6 +238,12 @@ func trafficAuditRecords(samples []trafficaudit.Sample) []trafficAuditRecord {
 			Kind: sample.Kind, ReporterType: string(sample.ReporterType()), ReporterID: sample.ReporterID, NodeID: sample.SourceNodeID,
 			WindowStart: sample.WindowStart.UTC(), WindowEnd: sample.WindowEnd.UTC(), ReceivedAt: sample.ReceivedAt.UTC(),
 			BytesIn: strconv.FormatInt(sample.BytesIn, 10), BytesOut: strconv.FormatInt(sample.BytesOut, 10),
+		}
+		if sample.FirstSeen != nil && sample.LastSeen != nil {
+			records[i].trafficAuditDestination = &trafficAuditDestination{
+				IP: sample.DestinationIP, Port: sample.DestinationPort, Protocol: sample.Protocol,
+				FirstSeen: sample.FirstSeen.UTC(), LastSeen: sample.LastSeen.UTC(),
+			}
 		}
 	}
 	return records
@@ -275,7 +324,8 @@ type trafficAuditWriter func([]trafficAuditRecord) error
 func trafficAuditCSV(w http.ResponseWriter) (trafficAuditWriter, func() error) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	out := csv.NewWriter(w)
-	headerErr := out.Write([]string{"kind", "reporter_type", "reporter_id", "node_id", "window_start", "window_end", "received_at", "bytes_in", "bytes_out"})
+	headerErr := out.Write([]string{"kind", "reporter_type", "reporter_id", "node_id", "window_start", "window_end", "received_at", "bytes_in", "bytes_out",
+		"destination_ip", "destination_port", "protocol", "first_seen", "last_seen"})
 	write := func(records []trafficAuditRecord) error {
 		if headerErr != nil {
 			return headerErr
@@ -283,11 +333,15 @@ func trafficAuditCSV(w http.ResponseWriter) (trafficAuditWriter, func() error) {
 		for _, record := range records {
 			// Not csvSafe: these are all server-formatted, and quoting an ID
 			// that starts with "+" would stop it matching the node's.
-			if err := out.Write([]string{
+			destination := make([]string, 5)
+			if d := record.trafficAuditDestination; d != nil {
+				destination = []string{d.IP, strconv.Itoa(int(d.Port)), strconv.Itoa(int(d.Protocol)), d.FirstSeen.Format(time.RFC3339Nano), d.LastSeen.Format(time.RFC3339Nano)}
+			}
+			if err := out.Write(append([]string{
 				record.Kind, record.ReporterType, record.ReporterID, record.NodeID,
 				record.WindowStart.Format(time.RFC3339Nano), record.WindowEnd.Format(time.RFC3339Nano), record.ReceivedAt.Format(time.RFC3339Nano),
 				record.BytesIn, record.BytesOut,
-			}); err != nil {
+			}, destination...)); err != nil {
 				return err
 			}
 		}

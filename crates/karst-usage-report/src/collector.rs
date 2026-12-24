@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,10 +14,12 @@ use prost::Message as _;
 use sha2::{Digest as _, Sha256};
 
 use crate::spool::{BatchId, Spool};
-use crate::NodeUsage;
+use crate::{Destination, FlowUsage, NodeUsage};
 
 /// Must not exceed the Go server's `trafficaudit.MaxRows`.
 const MAX_ROWS: usize = 4096;
+/// How many destinations are held while the disk cannot be written.
+const MAX_FLOWS: usize = 131_072;
 /// How far the wall clock may drift from the monotonic one in a window
 /// before its bounds are declared approximate.
 const CLOCK_TOLERANCE: Duration = Duration::from_secs(2);
@@ -54,6 +57,29 @@ pub fn request(body: &[u8]) -> Vec<u8> {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    /// `None` sorts first, so that a window's usage rows lead its batches.
+    destination: Option<Destination>,
+    node_id: [u8; 32],
+    account: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct Total {
+    bytes_in: u64,
+    bytes_out: u64,
+    /// First and last packet in UTC microseconds, for a destination.
+    seen: Option<(i64, i64)>,
+}
+
+impl Total {
+    fn add(&mut self, usage: &NodeUsage) {
+        self.bytes_in = self.bytes_in.saturating_add(usage.bytes_in);
+        self.bytes_out = self.bytes_out.saturating_add(usage.bytes_out);
+    }
+}
+
 /// Counts of the current window, and the sealed windows awaiting delivery.
 /// Synchronous, and it waits for the disk: never call it from a forwarding
 /// path or an async thread.
@@ -62,14 +88,16 @@ pub struct Collector {
     spool: Spool,
     kind: pb::KarstTrafficAuditKind,
     window_start: Now,
-    rows: BTreeMap<([u8; 32], Option<String>), (u64, u64)>,
+    rows: BTreeMap<Key, Total>,
+    /// How many of `rows` have a destination.
+    flows: usize,
     gaps: BTreeSet<i32>,
     /// Unreadable batches, already reported and no longer attempted.
     unreadable: BTreeSet<BatchId>,
 }
 
 impl Collector {
-    /// Open the spool and start a window at `now`. Every row will be of `kind`.
+    /// Open the spool and start a window at `now`. `kind` is that of usage rows.
     ///
     /// # Errors
     /// If the directory cannot be used, or another process holds it.
@@ -84,6 +112,7 @@ impl Collector {
             kind,
             window_start: now,
             rows: BTreeMap::new(),
+            flows: 0,
             gaps,
             unreadable: BTreeSet::new(),
         })
@@ -92,10 +121,42 @@ impl Collector {
     /// Count towards the current window.
     pub fn add(&mut self, usage: impl IntoIterator<Item = NodeUsage>) {
         for node in usage {
-            let total = self.rows.entry((node.node_id, node.account)).or_default();
-            total.0 = total.0.saturating_add(node.bytes_in);
-            total.1 = total.1.saturating_add(node.bytes_out);
+            let key = Key {
+                destination: None,
+                node_id: node.node_id,
+                account: node.account.clone(),
+            };
+            self.rows.entry(key).or_default().add(&node);
         }
+    }
+
+    /// Record destinations in the current window, which the node's own usage
+    /// must cover too.
+    pub fn add_flows(&mut self, flows: impl IntoIterator<Item = FlowUsage>) {
+        for flow in flows {
+            let key = Key {
+                destination: Some(flow.destination),
+                node_id: flow.usage.node_id,
+                account: flow.usage.account.clone(),
+            };
+            if !self.rows.contains_key(&key) {
+                if self.flows >= MAX_FLOWS {
+                    self.destinations_omitted();
+                    continue;
+                }
+                self.flows += 1;
+            }
+            let (first, last) = (micros(flow.first_seen), micros(flow.last_seen));
+            let total = self.rows.entry(key).or_default();
+            total.add(&flow.usage);
+            let (start, end) = total.seen.unwrap_or((first, last));
+            total.seen = Some((start.min(first), end.max(last)));
+        }
+    }
+
+    /// Declare that this window lacks some destinations.
+    pub fn destinations_omitted(&mut self) {
+        self.gaps.insert(Gap::DestinationsOmitted as i32);
     }
 
     /// Begin the current window at `now` instead, leaving the time since the
@@ -137,14 +198,30 @@ impl Collector {
                 rows: keys
                     .iter()
                     .filter_map(|key| {
-                        let (bytes_in, bytes_out) = *self.rows.get(key)?;
-                        Some(pb::KarstTrafficAuditRow {
+                        let total = self.rows.get(key)?;
+                        let mut row = pb::KarstTrafficAuditRow {
                             kind: self.kind as i32,
-                            source_node_id: key.0.to_vec(),
-                            account_mapping: key.1.clone().unwrap_or_default(),
-                            bytes_in,
-                            bytes_out,
-                        })
+                            source_node_id: key.node_id.to_vec(),
+                            account_mapping: key.account.clone().unwrap_or_default(),
+                            bytes_in: total.bytes_in,
+                            bytes_out: total.bytes_out,
+                            ..Default::default()
+                        };
+                        if let Some(to) = key.destination {
+                            row.kind = pb::KarstTrafficAuditKind::AvenSubnetFlow as i32;
+                            row.dst_ip = match to.ip {
+                                IpAddr::V4(ip) => ip.octets().to_vec(),
+                                IpAddr::V6(ip) => ip.octets().to_vec(),
+                            };
+                            row.dst_port = to.port.into();
+                            row.protocol = to.protocol.into();
+                            // The server refuses a time of zero, which only a
+                            // clock before 1970 could produce.
+                            let (first, last) = total.seen.unwrap_or_default();
+                            row.first_seen_us = first.max(1);
+                            row.last_seen_us = last.max(row.first_seen_us);
+                        }
+                        Some(row)
                     })
                     .collect(),
             };
@@ -152,6 +229,7 @@ impl Collector {
             self.gaps.clear();
             for key in &keys {
                 self.rows.remove(key);
+                self.flows -= usize::from(key.destination.is_some());
             }
             if self.rows.is_empty() {
                 break;
@@ -276,6 +354,59 @@ mod tests {
     fn seal(c: &mut Collector, usage: Vec<NodeUsage>, now: Now) -> io::Result<()> {
         c.add(usage);
         c.seal(now)
+    }
+
+    fn flow(node: u16, port: u16, start: Now, first: u64, last: u64) -> FlowUsage {
+        FlowUsage {
+            usage: self::node(node, 10),
+            destination: Destination {
+                ip: "10.0.0.5".parse().unwrap(),
+                port,
+                protocol: 6,
+            },
+            first_seen: at(start, first).wall,
+            last_seen: at(start, last).wall,
+        }
+    }
+
+    #[test]
+    fn a_destination_is_one_row_per_window_spanning_all_its_packets() {
+        let dir = Temp::new();
+        let start = Now::read();
+        let mut c = Collector::open(&dir.0, KIND, start).unwrap();
+        c.add_flows([flow(1, 443, start, 5, 9), flow(1, 22, start, 1, 1)]);
+        c.add_flows([flow(1, 443, start, 2, 7)]);
+        c.add([node(1, 30)]);
+        c.seal(at(start, 60)).unwrap();
+        let rows = stored(&mut c).remove(0).2.rows;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].kind, KIND as i32, "usage first");
+        assert!(rows[0].dst_ip.is_empty() && rows[0].first_seen_us == 0);
+        assert_eq!((rows[1].dst_port, rows[2].dst_port), (22, 443));
+        assert_eq!(
+            rows[2].kind,
+            pb::KarstTrafficAuditKind::AvenSubnetFlow as i32
+        );
+        assert_eq!(rows[2].dst_ip, [10, 0, 0, 5]);
+        assert_eq!((rows[2].bytes_in, rows[2].bytes_out), (20, 40));
+        assert_eq!(rows[2].first_seen_us, micros(at(start, 2).wall));
+        assert_eq!(rows[2].last_seen_us, micros(at(start, 9).wall));
+    }
+
+    #[test]
+    fn destinations_beyond_the_limit_are_declared_missing() {
+        let dir = Temp::new();
+        let start = Now::read();
+        let mut c = Collector::open(&dir.0, KIND, start).unwrap();
+        c.flows = MAX_FLOWS - 1;
+        c.add_flows([flow(1, 1, start, 0, 0), flow(1, 2, start, 0, 0)]);
+        c.add_flows([flow(1, 1, start, 0, 0)]);
+        c.seal(at(start, 60)).unwrap();
+        let batch = stored(&mut c).remove(0).2;
+        assert_eq!(batch.rows.len(), 1);
+        assert_eq!(batch.rows[0].bytes_in, 20, "a known one still counts");
+        assert_eq!(batch.gaps, [Gap::DestinationsOmitted as i32]);
+        assert_eq!(c.flows, MAX_FLOWS - 1);
     }
 
     fn stored(c: &mut Collector) -> Vec<(BatchId, Vec<u8>, pb::KarstTrafficAuditBatch)> {

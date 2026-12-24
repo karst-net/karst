@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -26,6 +28,10 @@ type Grant struct {
 	// grants access to the Aven machine itself. Older controllers reject
 	// this unknown persisted field rather than compiling a broader grant.
 	Aven string `json:"aven,omitempty"`
+	// Audit asks the Avens serving Networks to record which destinations in
+	// them each source reaches (ADR-0082). It grants nothing. Recording also
+	// needs the Aven operator's own opt-in.
+	Audit bool `json:"audit,omitempty"`
 }
 
 func contains(values []string, value string) bool {
@@ -87,6 +93,16 @@ func (d *Document) validateGrants() error {
 		for _, network := range g.Networks {
 			if _, err := netip.ParsePrefix(network); err != nil {
 				return fmt.Errorf("%w: invalid destination network", ErrInvalid)
+			}
+		}
+		if g.Audit {
+			if len(g.Networks) == 0 {
+				return fmt.Errorf("%w: only access to networks can be audited", ErrInvalid)
+			}
+			for _, network := range g.Networks {
+				if prefix, _ := netip.ParsePrefix(network); prefix.Bits() == 0 {
+					return fmt.Errorf("%w: internet destinations cannot be audited yet, only subnets", ErrInvalid)
+				}
 			}
 		}
 		if _, err := parsePorts(g.Ports); err != nil {
@@ -159,4 +175,58 @@ func (d Document) MarshalJSON() ([]byte, error) {
 		documentAlias
 		SSH []SshRule `json:"ssh"`
 	}{documentAlias(d), d.Ssh})
+}
+
+// AuditScope is traffic whose destinations are to be recorded.
+type AuditScope struct {
+	Srcs     []string
+	DstCidrs []string
+	Ports    []PortRange
+}
+
+// CompileAudit returns what target must record if it is an Aven, and the
+// networks in which target's own traffic is recorded by some Aven. The second
+// exists to tell the device's user.
+func (d *Document) CompileAudit(target Node, all []Node) (record []AuditScope, recorded []string, err error) {
+	if target.Inactive {
+		return nil, nil, nil
+	}
+	for _, grant := range d.Grants {
+		if !grant.Audit {
+			continue
+		}
+		selectors := make([]string, len(grant.SourceGroups))
+		for i, id := range grant.SourceGroups {
+			selectors[i] = "group-id:" + id
+		}
+		cidrs := make([]string, len(grant.Networks))
+		for i, network := range grant.Networks {
+			prefix, err := netip.ParsePrefix(network)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: invalid destination network", ErrInvalid)
+			}
+			cidrs[i] = prefix.Masked().String()
+		}
+		sort.Strings(cidrs)
+		for _, selector := range selectors {
+			if d.matches(selector, target) {
+				recorded = append(recorded, cidrs...)
+				break
+			}
+		}
+		if grant.Aven != "" && grant.Aven != target.Handle {
+			continue
+		}
+		srcs := d.resolveSources(selectors, all)
+		if len(srcs) == 0 {
+			continue
+		}
+		ports, err := parsePorts(grant.Ports)
+		if err != nil {
+			return nil, nil, err
+		}
+		record = append(record, AuditScope{Srcs: srcs, DstCidrs: cidrs, Ports: ports})
+	}
+	sort.Strings(recorded)
+	return record, slices.Compact(recorded), nil
 }

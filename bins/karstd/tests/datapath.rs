@@ -1530,11 +1530,11 @@ fn an_aven_counts_what_each_node_sends_and_receives_through_it() {
     pair.up([10, 99, 0, 8], 13);
     pair.down([10, 99, 0, 9], 500);
     assert_eq!(
-        pair.hub.drain_forwarded_usage(),
+        pair.hub.drain_forwarded(pair.now).usage,
         [([7; 32], 100 + 13 + 40, 520)],
         "IP packet lengths, without the tunnel's padding or overhead"
     );
-    assert_eq!(pair.hub.drain_forwarded_usage(), [], "drained");
+    assert_eq!(pair.hub.drain_forwarded(pair.now).usage, [], "drained");
 }
 
 #[test]
@@ -1545,22 +1545,25 @@ fn traffic_with_the_aven_itself_is_not_forwarded_traffic() {
     let mut pair = AvenPair::new("aven2", config, true);
     pair.up([10, 77, 0, 1], 100);
     pair.down([10, 77, 0, 1], 100);
-    assert_eq!(pair.hub.drain_forwarded_usage(), []);
+    assert_eq!(pair.hub.drain_forwarded(pair.now).usage, []);
     pair.up([10, 99, 0, 9], 100);
-    assert_eq!(pair.hub.drain_forwarded_usage(), [([7; 32], 120, 0)]);
+    assert_eq!(
+        pair.hub.drain_forwarded(pair.now).usage,
+        [([7; 32], 120, 0)]
+    );
 }
 
 #[test]
 fn nothing_is_counted_unless_asked_for_and_only_on_an_aven() {
     let mut off = AvenPair::new("aven3", aven_config("aven3"), false);
     off.up([10, 99, 0, 9], 100);
-    assert_eq!(off.hub.drain_forwarded_usage(), []);
+    assert_eq!(off.hub.drain_forwarded(off.now).usage, []);
 
     let mut config = aven_config("aven4");
     config.route_offers.clear();
     let mut plain = AvenPair::new("aven4", config, true);
     plain.down([10, 99, 0, 9], 100);
-    assert_eq!(plain.hub.drain_forwarded_usage(), []);
+    assert_eq!(plain.hub.drain_forwarded(plain.now).usage, []);
 }
 
 #[test]
@@ -1572,8 +1575,11 @@ fn a_node_removed_from_the_netmap_keeps_its_last_bytes() {
     without.routes = karstd::routing::AllowedIps::build(vec![(without.peers[0].allowed_ips[0], 0)])
         .expect("no conflicts");
     pair.hub.reconfigure(&Arc::new(without));
-    assert_eq!(pair.hub.drain_forwarded_usage(), [([7; 32], 120, 0)]);
-    assert_eq!(pair.hub.drain_forwarded_usage(), []);
+    assert_eq!(
+        pair.hub.drain_forwarded(pair.now).usage,
+        [([7; 32], 120, 0)]
+    );
+    assert_eq!(pair.hub.drain_forwarded(pair.now).usage, []);
 }
 
 #[test]
@@ -1582,5 +1588,194 @@ fn a_netmap_change_does_not_disturb_the_counts() {
     pair.up([10, 99, 0, 9], 100);
     pair.hub.reconfigure(&Arc::new(aven_config("aven6b")));
     pair.up([10, 99, 0, 9], 100);
-    assert_eq!(pair.hub.drain_forwarded_usage(), [([7; 32], 240, 0)]);
+    assert_eq!(
+        pair.hub.drain_forwarded(pair.now).usage,
+        [([7; 32], 240, 0)]
+    );
+}
+
+/// Destinations in 10.99.0.0/25 are recorded for the node `[7; 32]`.
+fn audit_scope() -> karst_control_client::transport::pb::KarstTrafficAuditScope {
+    use karst_control_client::transport::pb;
+    pb::KarstTrafficAuditScope {
+        srcs: vec![handle_of(&[7; 32])],
+        dst_cidrs: vec!["10.99.0.0/25".to_owned()],
+        ports: vec![pb::KarstPortRange {
+            first: 0,
+            last: 65535,
+        }],
+    }
+}
+
+/// (last byte of the address, from the node, to it, ms since first and last).
+fn destinations(pair: &AvenPair) -> Vec<(u8, u64, u64, u64, u64)> {
+    let mut out: Vec<_> = pair
+        .hub
+        .drain_forwarded(pair.now)
+        .destinations
+        .into_iter()
+        .map(|(node, to)| {
+            assert_eq!(node, [7; 32]);
+            let std::net::IpAddr::V4(ip) = to.destination.ip else {
+                panic!("{to:?}");
+            };
+            let ago = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap();
+            let (first, last) = (ago(to.first_ago), ago(to.last_ago));
+            (ip.octets()[3], to.from_node, to.to_node, first, last)
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+#[test]
+fn an_aven_records_destinations_only_where_it_is_asked_to() {
+    let mut pair = AvenPair::new("dest1", aven_config("dest1"), true);
+    pair.up([10, 99, 0, 9], 100);
+    assert_eq!(destinations(&pair), [], "not asked");
+
+    pair.hub.set_audit_scopes(&[audit_scope()]);
+    pair.up([10, 99, 0, 9], 100);
+    pair.down([10, 99, 0, 9], 500);
+    pair.up([10, 99, 0, 200], 100);
+    pair.up([10, 99, 0, 8], 0);
+    assert_eq!(
+        destinations(&pair),
+        [(8, 20, 0, 0, 0), (9, 120, 520, 3, 2)],
+        "10.99.0.200 is outside the audited half"
+    );
+    assert_eq!(destinations(&pair), [], "drained");
+
+    // Another node's destinations are not this grant's business.
+    let mut other = audit_scope();
+    other.srcs = vec![handle_of(&[8; 32])];
+    pair.hub.set_audit_scopes(&[other]);
+    pair.up([10, 99, 0, 9], 100);
+    assert_eq!(destinations(&pair), []);
+}
+
+#[test]
+fn a_download_is_recorded_even_while_the_node_sends_nothing() {
+    let mut pair = AvenPair::new("dest2", aven_config("dest2"), true);
+    pair.hub.set_audit_scopes(&[audit_scope()]);
+    pair.up([10, 99, 0, 9], 0);
+    assert_eq!(destinations(&pair), [(9, 20, 0, 0, 0)]);
+    pair.down([10, 99, 0, 9], 500);
+    assert_eq!(destinations(&pair), [(9, 0, 520, 0, 0)]);
+}
+
+/// Without this, an answer to a host in the subnet would be reported as the
+/// node having contacted that host.
+#[test]
+fn a_connection_opened_from_the_subnet_is_not_a_destination() {
+    const SYN: u8 = 0x02;
+    const ACK: u8 = 0x10;
+    let mut pair = AvenPair::new("dest6", aven_config("dest6"), true);
+    pair.hub.set_audit_scopes(&[audit_scope()]);
+    // Portless, then TCP. The packet of the node's own to .8 is recorded.
+    pair.down([10, 99, 0, 9], 500);
+    pair.up([10, 99, 0, 9], 100);
+    pair.up([10, 99, 0, 8], 0);
+    assert_eq!(destinations(&pair), [(8, 20, 0, 0, 0)]);
+
+    let (node, server) = ([10, 77, 0, 3], [10, 99, 0, 7]);
+    let segment = |src, dst, flags| {
+        let mut p = packet(src, dst, &[0; 20]);
+        p[9] = 6;
+        // The same port at both ends, so that one helper serves both ways.
+        p[20..22].copy_from_slice(&7000u16.to_be_bytes());
+        p[22..24].copy_from_slice(&7000u16.to_be_bytes());
+        p[33] = flags;
+        p
+    };
+    let pass = |pair: &mut AvenPair, up: bool, flags: u8| {
+        pair.now += 1;
+        if up {
+            let out = pair.spoke.outbound(&segment(node, server, flags), pair.now);
+            let from = "127.0.0.1:51823".parse().unwrap();
+            deliver(&pair.hub, &mut pair.reasm_hub, from, out, pair.now);
+        } else {
+            let _ = pair.hub.outbound(&segment(server, node, flags), pair.now);
+        }
+    };
+    pass(&mut pair, false, SYN);
+    pass(&mut pair, true, SYN | ACK);
+    pass(&mut pair, false, ACK);
+    assert_eq!(destinations(&pair), []);
+
+    // The same exchange without having seen a SYN from the subnet: it is not
+    // known who opened it, and what the node sends is recorded.
+    let mut pair = AvenPair::new("dest7", aven_config("dest7"), true);
+    pair.hub.set_audit_scopes(&[audit_scope()]);
+    pass(&mut pair, false, ACK);
+    pass(&mut pair, true, ACK);
+    assert_eq!(destinations(&pair), [(7, 40, 0, 0, 0)]);
+}
+
+#[test]
+fn a_reply_belongs_to_the_service_it_comes_from() {
+    let mut pair = AvenPair::new("dest5", aven_config("dest5"), true);
+    pair.hub.set_audit_scopes(&[audit_scope()]);
+    let (node, server) = ([10, 77, 0, 3], [10, 99, 0, 9]);
+    // `tcp_packet` always sends from port 40000, so that is the service here.
+    for (up, port) in [(true, 40000), (false, 5), (true, 22)] {
+        pair.now += 1;
+        if up {
+            let out = pair
+                .spoke
+                .outbound(&tcp_packet(node, server, port), pair.now);
+            let from = "127.0.0.1:51823".parse().unwrap();
+            deliver(&pair.hub, &mut pair.reasm_hub, from, out, pair.now);
+        } else {
+            let _ = pair.hub.outbound(&tcp_packet(server, node, port), pair.now);
+        }
+    }
+    let mut got: Vec<_> = pair
+        .hub
+        .drain_forwarded(pair.now)
+        .destinations
+        .into_iter()
+        .map(|(_, to)| {
+            assert_eq!(to.destination.protocol, 6);
+            (to.destination.port, to.from_node, to.to_node)
+        })
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, [(22, 24, 0), (40000, 24, 24)]);
+}
+
+#[test]
+fn destinations_behind_an_exit_are_not_recorded() {
+    let mut config = aven_config("dest3");
+    config.route_offers[0].kind = karstd::route_offer::Kind::Exit;
+    let mut pair = AvenPair::new("dest3", config, true);
+    pair.hub.set_audit_scopes(&[audit_scope()]);
+    pair.up([10, 99, 0, 9], 100);
+    assert_eq!(destinations(&pair), []);
+}
+
+#[test]
+fn one_node_cannot_use_up_the_room_for_destinations() {
+    let mut pair = AvenPair::new("dest4", aven_config("dest4"), true);
+    pair.hub.set_audit_scopes(&[audit_scope()]);
+    // One address, many ports: a port scan.
+    for port in 1..=4097u16 {
+        pair.now += 1;
+        let p = tcp_packet([10, 77, 0, 3], [10, 99, 0, 9], port);
+        let out = pair.spoke.outbound(&p, pair.now);
+        let from = "127.0.0.1:51823".parse().unwrap();
+        deliver(&pair.hub, &mut pair.reasm_hub, from, out, pair.now);
+    }
+    let drained = pair.hub.drain_forwarded(pair.now);
+    assert_eq!(drained.destinations.len(), 4096);
+    assert!(drained.destinations_omitted);
+    assert_eq!(drained.usage.len(), 1, "usage is complete regardless");
+
+    // Silent for two minutes, they make room again.
+    let later = pair.hub.drain_forwarded(pair.now + 121_000);
+    assert!(later.destinations.is_empty());
+    pair.up([10, 99, 0, 8], 0);
+    let drained = pair.hub.drain_forwarded(pair.now);
+    assert_eq!(drained.destinations.len(), 1);
+    assert!(!drained.destinations_omitted);
 }

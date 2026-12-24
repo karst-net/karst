@@ -1691,17 +1691,20 @@ func (e SessionPostureStatus) Valid() bool {
 
 // Defines values for TrafficAuditGapReasons.
 const (
-	TrafficAuditGapReasonsClock          TrafficAuditGapReasons = "clock"
-	TrafficAuditGapReasonsNotReceived    TrafficAuditGapReasons = "not_received"
-	TrafficAuditGapReasonsRejectedBatch  TrafficAuditGapReasons = "rejected_batch"
-	TrafficAuditGapReasonsUncleanRestart TrafficAuditGapReasons = "unclean_restart"
-	TrafficAuditGapReasonsUnknown        TrafficAuditGapReasons = "unknown"
+	TrafficAuditGapReasonsClock               TrafficAuditGapReasons = "clock"
+	TrafficAuditGapReasonsDestinationsOmitted TrafficAuditGapReasons = "destinations_omitted"
+	TrafficAuditGapReasonsNotReceived         TrafficAuditGapReasons = "not_received"
+	TrafficAuditGapReasonsRejectedBatch       TrafficAuditGapReasons = "rejected_batch"
+	TrafficAuditGapReasonsUncleanRestart      TrafficAuditGapReasons = "unclean_restart"
+	TrafficAuditGapReasonsUnknown             TrafficAuditGapReasons = "unknown"
 )
 
 // Valid indicates whether the value is a known member of the TrafficAuditGapReasons enum.
 func (e TrafficAuditGapReasons) Valid() bool {
 	switch e {
 	case TrafficAuditGapReasonsClock:
+		return true
+	case TrafficAuditGapReasonsDestinationsOmitted:
 		return true
 	case TrafficAuditGapReasonsNotReceived:
 		return true
@@ -1718,6 +1721,7 @@ func (e TrafficAuditGapReasons) Valid() bool {
 
 // Defines values for TrafficAuditRecordKind.
 const (
+	TrafficAuditRecordKindAvenSubnetFlow TrafficAuditRecordKind = "aven_subnet_flow"
 	TrafficAuditRecordKindAvenUsage      TrafficAuditRecordKind = "aven_usage"
 	TrafficAuditRecordKindEstavelleUsage TrafficAuditRecordKind = "estavelle_usage"
 )
@@ -1725,6 +1729,8 @@ const (
 // Valid indicates whether the value is a known member of the TrafficAuditRecordKind enum.
 func (e TrafficAuditRecordKind) Valid() bool {
 	switch e {
+	case TrafficAuditRecordKindAvenSubnetFlow:
+		return true
 	case TrafficAuditRecordKindAvenUsage:
 		return true
 	case TrafficAuditRecordKindEstavelleUsage:
@@ -2088,6 +2094,27 @@ func (e StartRolloutJSONBodyAcknowledge) Valid() bool {
 	}
 }
 
+// Defines values for ListTrafficAuditParamsKind.
+const (
+	ListTrafficAuditParamsKindAvenSubnetFlow ListTrafficAuditParamsKind = "aven_subnet_flow"
+	ListTrafficAuditParamsKindAvenUsage      ListTrafficAuditParamsKind = "aven_usage"
+	ListTrafficAuditParamsKindEstavelleUsage ListTrafficAuditParamsKind = "estavelle_usage"
+)
+
+// Valid indicates whether the value is a known member of the ListTrafficAuditParamsKind enum.
+func (e ListTrafficAuditParamsKind) Valid() bool {
+	switch e {
+	case ListTrafficAuditParamsKindAvenSubnetFlow:
+		return true
+	case ListTrafficAuditParamsKindAvenUsage:
+		return true
+	case ListTrafficAuditParamsKindEstavelleUsage:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ExportTrafficAuditParamsFormat.
 const (
 	ExportTrafficAuditParamsFormatCsv  ExportTrafficAuditParamsFormat = "csv"
@@ -2100,6 +2127,27 @@ func (e ExportTrafficAuditParamsFormat) Valid() bool {
 	case ExportTrafficAuditParamsFormatCsv:
 		return true
 	case ExportTrafficAuditParamsFormatJson:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ExportTrafficAuditParamsKind.
+const (
+	ExportTrafficAuditParamsKindAvenSubnetFlow ExportTrafficAuditParamsKind = "aven_subnet_flow"
+	ExportTrafficAuditParamsKindAvenUsage      ExportTrafficAuditParamsKind = "aven_usage"
+	ExportTrafficAuditParamsKindEstavelleUsage ExportTrafficAuditParamsKind = "estavelle_usage"
+)
+
+// Valid indicates whether the value is a known member of the ExportTrafficAuditParamsKind enum.
+func (e ExportTrafficAuditParamsKind) Valid() bool {
+	switch e {
+	case ExportTrafficAuditParamsKindAvenSubnetFlow:
+		return true
+	case ExportTrafficAuditParamsKindAvenUsage:
+		return true
+	case ExportTrafficAuditParamsKindEstavelleUsage:
 		return true
 	default:
 		return false
@@ -3952,7 +4000,7 @@ type TrafficAuditExport struct {
 type TrafficAuditGap struct {
 	End time.Time `json:"end"`
 
-	// Reasons not_received: no report covers this period. unclean_restart: the reporter stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing.
+	// Reasons not_received: no report covers this period. unclean_restart: the reporter stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing. destinations_omitted: there were too many destinations to keep, so some aven_subnet_flow records are missing.
 	Reasons []TrafficAuditGapReasons `json:"reasons"`
 	Start   time.Time                `json:"start"`
 }
@@ -3979,9 +4027,26 @@ type TrafficAuditRecord struct {
 	BytesIn string `json:"bytes_in"`
 
 	// BytesOut Exact decimal bytes the reporter sent to the node
-	BytesOut string                 `json:"bytes_out"`
-	Kind     TrafficAuditRecordKind `json:"kind"`
-	NodeId   string                 `json:"node_id"`
+	BytesOut string `json:"bytes_out"`
+
+	// DestinationIp The address as the node used it. This and the fields below are present on aven_subnet_flow records only.
+	DestinationIp *string `json:"destination_ip,omitempty"`
+
+	// DestinationPort 0 for a protocol without ports.
+	DestinationPort *int `json:"destination_port,omitempty"`
+
+	// FirstSeen First packet within the window
+	FirstSeen *time.Time `json:"first_seen,omitempty"`
+
+	// Kind Bytes in an aven_subnet_flow record are also part of the same node's aven_usage record.
+	Kind TrafficAuditRecordKind `json:"kind"`
+
+	// LastSeen Last packet within the window
+	LastSeen *time.Time `json:"last_seen,omitempty"`
+	NodeId   string     `json:"node_id"`
+
+	// Protocol IP protocol number, such as 6 for TCP and 17 for UDP.
+	Protocol *int `json:"protocol,omitempty"`
 
 	// ReceivedAt By the server's clock.
 	ReceivedAt time.Time `json:"received_at"`
@@ -3997,7 +4062,7 @@ type TrafficAuditRecord struct {
 	WindowStart time.Time `json:"window_start"`
 }
 
-// TrafficAuditRecordKind defines model for TrafficAuditRecord.Kind.
+// TrafficAuditRecordKind Bytes in an aven_subnet_flow record are also part of the same node's aven_usage record.
 type TrafficAuditRecordKind string
 
 // TrafficAuditRecordReporterType defines model for TrafficAuditRecord.ReporterType.
@@ -4418,12 +4483,20 @@ type ListTrafficAuditParams struct {
 	NodeId *string   `form:"node_id,omitempty" json:"node_id,omitempty"`
 
 	// ReporterId One Estavelle or Aven.
-	ReporterId *string `form:"reporter_id,omitempty" json:"reporter_id,omitempty"`
-	Limit      *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	ReporterId *string                     `form:"reporter_id,omitempty" json:"reporter_id,omitempty"`
+	Kind       *ListTrafficAuditParamsKind `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// DestinationIp One exact address. Only aven_subnet_flow records have destinations.
+	DestinationIp   *string `form:"destination_ip,omitempty" json:"destination_ip,omitempty"`
+	DestinationPort *int    `form:"destination_port,omitempty" json:"destination_port,omitempty"`
+	Limit           *int    `form:"limit,omitempty" json:"limit,omitempty"`
 
 	// Cursor The next_cursor of the previous page.
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
+
+// ListTrafficAuditParamsKind defines parameters for ListTrafficAudit.
+type ListTrafficAuditParamsKind string
 
 // ExportTrafficAuditParams defines parameters for ExportTrafficAudit.
 type ExportTrafficAuditParams struct {
@@ -4433,11 +4506,19 @@ type ExportTrafficAuditParams struct {
 	NodeId *string                        `form:"node_id,omitempty" json:"node_id,omitempty"`
 
 	// ReporterId One Estavelle or Aven.
-	ReporterId *string `form:"reporter_id,omitempty" json:"reporter_id,omitempty"`
+	ReporterId *string                       `form:"reporter_id,omitempty" json:"reporter_id,omitempty"`
+	Kind       *ExportTrafficAuditParamsKind `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// DestinationIp One exact address. Only aven_subnet_flow records have destinations.
+	DestinationIp   *string `form:"destination_ip,omitempty" json:"destination_ip,omitempty"`
+	DestinationPort *int    `form:"destination_port,omitempty" json:"destination_port,omitempty"`
 }
 
 // ExportTrafficAuditParamsFormat defines parameters for ExportTrafficAudit.
 type ExportTrafficAuditParamsFormat string
+
+// ExportTrafficAuditParamsKind defines parameters for ExportTrafficAudit.
+type ExportTrafficAuditParamsKind string
 
 // GetDeviceUsageParams defines parameters for GetDeviceUsage.
 type GetDeviceUsageParams struct {

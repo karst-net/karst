@@ -4349,6 +4349,7 @@ fn a_recipient_reaches_a_subnet_entirely_through_its_peers_gateway_forwarding() 
 /// when SIGTERM arrives.
 #[test]
 #[ignore = "needs root, network namespaces and a Go toolchain"]
+#[allow(clippy::too_many_lines)]
 fn an_aven_reports_what_each_node_sent_through_it() {
     const SIZE: u64 = 200_000;
     if !have_prerequisites() {
@@ -4357,7 +4358,7 @@ fn an_aven_reports_what_each_node_sent_through_it() {
     let (mut net, _pins, _ca) = start_routing_topology_with(
         "usage",
         "\n[traffic_audit]\nspool_dir = \"audit\"\nwindow_secs = 10\n",
-        &["--usage-audit".to_owned()],
+        &["--usage-audit", "--audit", DEST_PREFIX].map(str::to_owned),
     );
     let aven_handle = fixture_handle_for(&overlay_peer_address(&net, "b", NS_B));
     let node_handle = fixture_handle_for(&overlay_peer_address(&net, "a", NS_A));
@@ -4399,11 +4400,14 @@ fn an_aven_reports_what_each_node_sent_through_it() {
         Duration::from_secs(30),
         &fetch,
     );
-    let to_node = |usage: &serde_json::Value| -> u64 {
-        usage["samples"].as_array().map_or(0, |samples| {
-            samples.iter().filter_map(|s| s["BytesOut"].as_u64()).sum()
-        })
+    let of_kind = |usage: &serde_json::Value, kind: &str| -> Vec<serde_json::Value> {
+        let samples = usage["samples"].as_array().cloned().unwrap_or_default();
+        samples.into_iter().filter(|s| s["Kind"] == kind).collect()
     };
+    let sum = |samples: &[serde_json::Value], field: &str| -> u64 {
+        samples.iter().filter_map(|s| s[field].as_u64()).sum()
+    };
+    let to_node = |usage: &serde_json::Value| sum(&of_kind(usage, "aven_usage"), "BytesOut");
     wait_for(
         &net,
         "the first transfer to be reported",
@@ -4412,19 +4416,39 @@ fn an_aven_reports_what_each_node_sent_through_it() {
     );
     let first = fixture_usage();
     for sample in first["samples"].as_array().expect("samples") {
-        assert_eq!(sample["Kind"], "aven_usage", "{first}");
         assert_eq!(sample["ReporterID"], aven_handle.as_str(), "{first}");
         assert_eq!(sample["SourceNodeID"], node_handle.as_str(), "{first}");
         assert_eq!(sample["Quarantine"], "", "{first}");
     }
-    let from_node: u64 = first["samples"]
-        .as_array()
-        .expect("samples")
-        .iter()
-        .filter_map(|s| s["BytesIn"].as_u64())
-        .sum();
+    let from_node = sum(&of_kind(&first, "aven_usage"), "BytesIn");
     assert!(from_node > 0 && from_node < SIZE, "{first}");
     assert!(to_node(&first) < SIZE * 3 / 2, "{first}");
+
+    // The grant names the subnet, so its destinations are recorded too, and
+    // node B can tell its user.
+    let flows = of_kind(&first, "aven_subnet_flow");
+    assert!(!flows.is_empty(), "{first}");
+    for flow in &flows {
+        assert_eq!(flow["DestinationIP"], DEST_HOST, "{first}");
+        assert_eq!(flow["DestinationPort"], 22, "{first}");
+        assert_eq!(flow["Protocol"], 6, "{first}");
+        assert!(flow["FirstSeen"].is_string(), "{first}");
+    }
+    assert_eq!(
+        sum(&flows, "BytesOut"),
+        to_node(&first),
+        "all of this traffic went there: {first}"
+    );
+    let disclosed = format!("[\"{DEST_PREFIX}\"]");
+    wait_for(
+        &net,
+        "node B to say that its destinations may be recorded",
+        Duration::from_secs(10),
+        || {
+            field(&status(&net, "b", NS_B), "destinations_may_be_recorded_in")
+                .is_some_and(|networks| networks == disclosed)
+        },
+    );
 
     assert!(fetch(), "the second transfer");
     let pid = net.pid("a").expect("node A runs").to_string();

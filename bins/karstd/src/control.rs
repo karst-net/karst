@@ -423,6 +423,10 @@ pub struct Client {
     traffic_audit_accepted: bool,
     /// Kept across reconnects, and while a server cannot say.
     traffic_audit_role: crate::traffic_audit::Role,
+    /// What to record destinations of. Kept like the role, never cached.
+    traffic_audit_scopes: Vec<pb::KarstTrafficAuditScope>,
+    /// Networks where Avens may record this node's own destinations.
+    traffic_audit_recorded: Vec<String>,
     /// Notified whenever the held connection's reader task decodes a push
     /// envelope. Outlives any one `Connection` — created once here and handed
     /// to every `Connection::open` call — so a caller `select!`ing on it does
@@ -651,6 +655,8 @@ impl Client {
             traffic_audit: None,
             traffic_audit_accepted: false,
             traffic_audit_role: crate::traffic_audit::Role::Unknown,
+            traffic_audit_scopes: Vec::new(),
+            traffic_audit_recorded: Vec::new(),
             pushed: Arc::new(tokio::sync::Notify::new()),
             push_telemetry: Arc::new(karst_control_client::transport::PushTelemetry::default()),
             sync_timeout: SYNC_TIMEOUT,
@@ -698,6 +704,18 @@ impl Client {
     #[must_use]
     pub fn traffic_audit_role(&self) -> &crate::traffic_audit::Role {
         &self.traffic_audit_role
+    }
+
+    /// The traffic whose destinations this node is to record as an Aven.
+    #[must_use]
+    pub fn traffic_audit_scopes(&self) -> &[pb::KarstTrafficAuditScope] {
+        &self.traffic_audit_scopes
+    }
+
+    /// Networks where this node's own destinations may be recorded.
+    #[must_use]
+    pub fn traffic_audit_recorded(&self) -> &[String] {
+        &self.traffic_audit_recorded
     }
 
     /// Whether [`Self::upload_traffic_audit`] can be called now.
@@ -1493,6 +1511,8 @@ impl Client {
                 crate::traffic_audit::Role::Aven(resp.traffic_audit_mapping.clone())
             }
         });
+        let audit_scopes = resp.traffic_audit_scopes.clone();
+        let audit_recorded = resp.traffic_audit_recorded_cidrs.clone();
         // Extracted before `resp` is consumed below, the same way
         // `compliance_schema` is -- `Netmap` never tracks live compliance
         // state itself; `to_wire_full`'s own hardcoded zeros are why ("never
@@ -1513,7 +1533,9 @@ impl Client {
                 self.traffic_audit_accepted = audit_role.is_some();
                 if let Some(role) = audit_role {
                     self.traffic_audit_role = role;
+                    self.traffic_audit_scopes = audit_scopes;
                 }
+                self.traffic_audit_recorded = audit_recorded;
                 self.compliance_ingestion_schema = compliance_schema;
                 self.compliance_permit_schema = permit_schema;
                 self.permit_context = permit_context;

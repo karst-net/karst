@@ -28,8 +28,10 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/estavelleservice"
 	"github.com/netbirdio/netbird/management/internals/karst/identity"
 	"github.com/netbirdio/netbird/management/internals/karst/node"
+	"github.com/netbirdio/netbird/management/internals/karst/policy"
 	"github.com/netbirdio/netbird/management/internals/karst/roster"
 	"github.com/netbirdio/netbird/management/internals/karst/trafficaudit"
+	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
 
@@ -206,6 +208,39 @@ type usageAudit struct {
 }
 
 func usageAuditMode() bool { return slices.Contains(os.Args[1:], "--usage-audit") }
+
+// everyone is the group that holds every fixture node.
+const everyone = "everyone"
+
+// auditedGrants reads `--audit CIDR` for `--usage-audit`: a policy grant that
+// asks for the destinations every node reaches in CIDR on port 22, as the
+// policy member that follows "acls".
+func auditedGrants() (string, error) {
+	args := os.Args[1:]
+	i := slices.Index(args, "--audit")
+	if i < 0 || i+1 >= len(args) {
+		return "", nil
+	}
+	if !usageAuditMode() {
+		return "", fmt.Errorf("--audit needs --usage-audit")
+	}
+	grants, err := json.Marshal([]policy.Grant{{
+		ID: "audited", Name: "Audited", SourceGroups: []string{everyone}, Networks: []string{args[i+1]}, Ports: "22", Audit: true,
+	}})
+	if err != nil {
+		return "", fmt.Errorf("--audit: %w", err)
+	}
+	return `, "grants": ` + string(grants), nil
+}
+
+// GetAccount lets the policy above name a group.
+func (m *memoryAccount) GetAccount(context.Context, string) (*types.Account, error) {
+	return &types.Account{
+		Id:     fixtureAccountID,
+		Users:  map[string]*types.User{"fixture-user": {Id: "fixture-user"}},
+		Groups: map[string]*types.Group{everyone: {ID: everyone, Name: everyone, Peers: m.allPeerIDs()}},
+	}, nil
+}
 
 func newUsageAudit(db *gorm.DB, nodes *node.Store) (*usageAudit, error) {
 	relays, err := estavellereg.NewStore(db)

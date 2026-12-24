@@ -112,7 +112,7 @@ func TestTrafficAuditIsOfferedToAvensOnly(t *testing.T) {
 	offer := func(store *fakeTrafficAudit, routes ...*proto.KarstRouteOffer) (uint32, string) {
 		resp := &proto.KarstNetmapResponse{Routes: routes}
 		before := NetmapVersion(resp)
-		(&NetmapHandler{TrafficAudit: store}).offerTrafficAudit(context.Background(), "self", "acct", resp)
+		(&NetmapHandler{TrafficAudit: store}).offerTrafficAudit(context.Background(), "self", "acct", resp, compiledPolicy{})
 		require.Equal(t, before, NetmapVersion(resp), "an offer is not network map content")
 		return resp.GetTrafficAuditSchema(), resp.GetTrafficAuditMapping()
 	}
@@ -129,4 +129,34 @@ func TestTrafficAuditIsOfferedToAvensOnly(t *testing.T) {
 	schema, mapping = offer(&fakeTrafficAudit{err: errors.New("database is down")}, &proto.KarstRouteOffer{Role: aven, AvenId: []byte("self")})
 	require.Zero(t, schema, "an unknown answer must not look like a withdrawn role")
 	require.Empty(t, mapping)
+}
+
+func TestDestinationsAreRecordedOnlyByAvensAndDisclosedToTheirUsers(t *testing.T) {
+	const aven, client = proto.KarstRouteRole_KARST_ROUTE_ROLE_AVEN, proto.KarstRouteRole_KARST_ROUTE_ROLE_RECIPIENT
+	const subnet, exit = proto.KarstRouteKind_KARST_ROUTE_KIND_SUBNET, proto.KarstRouteKind_KARST_ROUTE_KIND_EXIT
+	compiled := compiledPolicy{
+		scopes:   []*proto.KarstTrafficAuditScope{{Srcs: []string{"n"}, DstCidrs: []string{"10.0.0.0/24"}}},
+		recorded: []string{"10.0.0.0/24", "10.9.0.0/24"},
+	}
+	offer := func(store *fakeTrafficAudit, route *proto.KarstRouteOffer) *proto.KarstNetmapResponse {
+		resp := &proto.KarstNetmapResponse{Routes: []*proto.KarstRouteOffer{route}}
+		before := NetmapVersion(resp)
+		(&NetmapHandler{TrafficAudit: store}).offerTrafficAudit(context.Background(), "self", "acct", resp, compiled)
+		require.Equal(t, before, NetmapVersion(resp))
+		return resp
+	}
+
+	got := offer(&fakeTrafficAudit{}, &proto.KarstRouteOffer{Role: aven, Kind: subnet, AvenId: []byte("self"), Prefix: "10.0.0.0/16"})
+	require.Equal(t, compiled.scopes, got.GetTrafficAuditScopes())
+	require.Empty(t, got.GetTrafficAuditRecordedCidrs(), "it does not record itself")
+
+	got = offer(&fakeTrafficAudit{err: errors.New("database is down")}, &proto.KarstRouteOffer{Role: client, Kind: subnet, AvenId: []byte("other"), Prefix: "10.0.0.0/8"})
+	require.Empty(t, got.GetTrafficAuditScopes())
+	require.Equal(t, []string{"10.0.0.0/24", "10.9.0.0/24"}, got.GetTrafficAuditRecordedCidrs())
+
+	got = offer(&fakeTrafficAudit{}, &proto.KarstRouteOffer{Role: client, Kind: subnet, AvenId: []byte("other"), Prefix: "10.0.0.128/25"})
+	require.Equal(t, []string{"10.0.0.0/24"}, got.GetTrafficAuditRecordedCidrs(), "only networks with a route")
+
+	got = offer(&fakeTrafficAudit{}, &proto.KarstRouteOffer{Role: client, Kind: exit, AvenId: []byte("other"), Prefix: "0.0.0.0/0"})
+	require.Empty(t, got.GetTrafficAuditRecordedCidrs(), "exits are not recorded")
 }

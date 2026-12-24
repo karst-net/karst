@@ -486,8 +486,12 @@ func buildNetmapServer(preload int, dnsZone string, sshPolicy string, gatewayVer
 		}
 		destinations += ", " + string(quoted)
 	}
+	grantsBlock, err := auditedGrants()
+	if err != nil {
+		return nil, err
+	}
 	doc, err := policy.Parse([]byte(`{
-      "acls": [ { "action": "accept", "src": ["*"], "dst": [` + destinations + `] } ]` + sshBlock + `
+      "acls": [ { "action": "accept", "src": ["*"], "dst": [` + destinations + `] } ]` + sshBlock + grantsBlock + `
     }`))
 	if err != nil {
 		return nil, fmt.Errorf("policy: %w", err)
@@ -526,6 +530,7 @@ func buildNetmapServer(preload int, dnsZone string, sshPolicy string, gatewayVer
 			return nil, fmt.Errorf("usage audit: %w", err)
 		}
 		r.netmap.TrafficAudit = r.usage.store
+		r.netmap.DNS = account
 	}
 
 	// A prebuilt Bedrock log is the cross-implementation path: Rust produces

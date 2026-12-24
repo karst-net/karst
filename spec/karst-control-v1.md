@@ -560,7 +560,8 @@ request, the plaintext is the kind byte followed by the protobuf body. The
 reporter is the channel's authenticated identity; the batch does not name one.
 It MUST be a registered Estavelle, or a node to which the server has offered
 reporting (below). An Estavelle reports only `ESTAVELLE_USAGE` rows and an Aven
-only `AVEN_USAGE` rows; the server rejects a batch with any other.
+only `AVEN_USAGE` and `AVEN_SUBNET_FLOW` rows; the server rejects a batch with
+any other.
 
 A batch is identified by reporter, `epoch` (16 random bytes per reporter run)
 and `sequence`. A reporter MUST resend a batch byte for byte until it is
@@ -583,6 +584,12 @@ published for that client in the roster; for an Aven it is
 `traffic_audit_mapping`. A reporter never learns the account it stands for.
 A batch without rows is valid, and shows that the reporter was running.
 
+An `AVEN_SUBNET_FLOW` row adds the destination a node reached through a subnet
+route: `dst_ip` (4 or 16 bytes), `dst_port` and `protocol`, with the times of
+the first and last packet in the window. `dst_port` is 0 for a protocol without
+ports. The server rejects a batch in which another kind of row sets these
+fields. The same bytes are part of the node's `AVEN_USAGE` row.
+
 Two `KarstNetmapResponse` fields offer reporting to a node:
 
 | `traffic_audit_schema` | `traffic_audit_mapping` | Meaning |
@@ -594,6 +601,16 @@ Two `KarstNetmapResponse` fields offer reporting to a node:
 Both are sent even when `unchanged` is set and are excluded from the netmap
 version. A node MUST take them only from a live response, never from its cache,
 and MUST NOT upload on a connection that has not carried schema 1.
+
+Two more fields concern destinations, and follow the same rules:
+
+- `traffic_audit_scopes` tells an Aven which traffic an administrator asked to
+  have recorded, as source nodes, destination prefixes and ports. An Aven MUST
+  NOT send an `AVEN_SUBNET_FLOW` row for traffic outside them, for an exit
+  route, or for a destination the node did not itself send to. An Aven that did
+  not opt in to reporting ignores them.
+- `traffic_audit_recorded_cidrs` tells any node in which networks an Aven may
+  be recording its destinations. A node SHOULD make them visible to its user.
 
 ## 6. Key schedule
 

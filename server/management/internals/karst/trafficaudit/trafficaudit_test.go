@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -419,4 +420,71 @@ func TestCoverageIncludesTheAccountsAvensEvenWhenSilent(t *testing.T) {
 	known, err = e.IsAven(ctx, "aven-1")
 	require.NoError(t, err)
 	require.True(t, known)
+}
+
+func flowRow(seed byte, mapping string, ip netip.Addr, port uint32) *proto.KarstTrafficAuditRow {
+	r := row(seed, mapping, 100, 200)
+	r.Kind = proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_AVEN_SUBNET_FLOW
+	r.DstIp, r.DstPort, r.Protocol = ip.AsSlice(), port, 6
+	r.FirstSeenUs, r.LastSeenUs = epoch0.UnixMicro(), epoch0.Add(time.Second).UnixMicro()
+	return r
+}
+
+func TestDestinationsAreStoredAndFiltered(t *testing.T) {
+	e := newEnv(t)
+	account := e.mapping(t, "a")
+	_, err := e.OfferAven(context.Background(), "aven", "a")
+	require.NoError(t, err)
+	v4, v6 := netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("fd00::5")
+	in := window(1, epoch0, avenRow(1, account, 100, 200), flowRow(1, account, v4, 443), flowRow(1, account, v6, 53))
+	in.Gaps = []proto.KarstTrafficAuditGap{proto.KarstTrafficAuditGap_KARST_TRAFFIC_AUDIT_GAP_DESTINATIONS_OMITTED}
+	require.NoError(t, e.send(t, "aven", in))
+
+	find := func(narrow func(*Query)) []Sample {
+		q := e.lastDay("a")
+		narrow(&q)
+		samples, _, err := e.List(context.Background(), q)
+		require.NoError(t, err)
+		return samples
+	}
+	require.Len(t, find(func(*Query) {}), 3)
+	require.Len(t, find(func(q *Query) { q.Kind = KindAvenSubnetFlow }), 2)
+	require.Len(t, find(func(q *Query) { q.DestinationPort = 53 }), 1)
+	got := find(func(q *Query) { q.DestinationIP = "10.0.0.5" })
+	require.Len(t, got, 1)
+	require.Equal(t, KindAvenSubnetFlow, got[0].Kind)
+	require.Equal(t, Aven, got[0].ReporterType())
+	require.EqualValues(t, 443, got[0].DestinationPort)
+	require.EqualValues(t, 6, got[0].Protocol)
+	require.True(t, got[0].FirstSeen.Equal(epoch0))
+	require.True(t, got[0].LastSeen.Equal(epoch0.Add(time.Second)))
+	usage := find(func(q *Query) { q.Kind = KindAvenUsage })
+	require.Len(t, usage, 1)
+	require.Empty(t, usage[0].DestinationIP)
+	require.Nil(t, usage[0].FirstSeen)
+
+	coverage, err := e.Coverage(context.Background(), e.lastDay("a"), nil)
+	require.NoError(t, err)
+	require.Contains(t, coverage[0].Gaps[len(coverage[0].Gaps)-1].Reasons, "destinations_omitted")
+}
+
+func TestDestinationsAreAcceptedOnlyWhereTheyBelong(t *testing.T) {
+	e := newEnv(t)
+	good := func() *proto.KarstTrafficAuditRow { return flowRow(1, "", netip.MustParseAddr("10.0.0.5"), 443) }
+	require.ErrorIs(t, e.send(t, "relay", window(1, epoch0, good())), ErrInvalid)
+	usage := avenRow(1, "", 1, 1)
+	usage.DstIp = []byte{10, 0, 0, 5}
+	require.ErrorIs(t, e.send(t, "aven", window(1, epoch0, usage)), ErrInvalid)
+	for name, spoil := range map[string]func(*proto.KarstTrafficAuditRow){
+		"no address":  func(r *proto.KarstTrafficAuditRow) { r.DstIp = nil },
+		"bad address": func(r *proto.KarstTrafficAuditRow) { r.DstIp = []byte{1, 2, 3} },
+		"port":        func(r *proto.KarstTrafficAuditRow) { r.DstPort = 65536 },
+		"protocol":    func(r *proto.KarstTrafficAuditRow) { r.Protocol = 256 },
+		"no times":    func(r *proto.KarstTrafficAuditRow) { r.FirstSeenUs = 0 },
+		"backwards":   func(r *proto.KarstTrafficAuditRow) { r.LastSeenUs = r.FirstSeenUs - 1 },
+	} {
+		r := good()
+		spoil(r)
+		require.ErrorIs(t, e.send(t, "aven", window(1, epoch0, r)), ErrInvalid, name)
+	}
 }

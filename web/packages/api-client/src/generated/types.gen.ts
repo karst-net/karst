@@ -185,9 +185,9 @@ export type TrafficAuditGap = {
     start: string;
     end: string;
     /**
-     * not_received: no report covers this period. unclean_restart: the reporter stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing.
+     * not_received: no report covers this period. unclean_restart: the reporter stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing. destinations_omitted: there were too many destinations to keep, so some aven_subnet_flow records are missing.
      */
-    reasons: Array<'not_received' | 'unclean_restart' | 'clock' | 'rejected_batch' | 'unknown'>;
+    reasons: Array<'not_received' | 'unclean_restart' | 'clock' | 'rejected_batch' | 'destinations_omitted' | 'unknown'>;
 };
 
 export type TrafficAuditReporter = {
@@ -209,7 +209,10 @@ export type TrafficAuditReporter = {
 };
 
 export type TrafficAuditRecord = {
-    kind: 'estavelle_usage' | 'aven_usage';
+    /**
+     * Bytes in an aven_subnet_flow record are also part of the same node's aven_usage record.
+     */
+    kind: 'estavelle_usage' | 'aven_usage' | 'aven_subnet_flow';
     reporter_type: 'estavelle' | 'aven';
     /**
      * An Estavelle's registry ID, or an Aven's node ID.
@@ -236,6 +239,26 @@ export type TrafficAuditRecord = {
      * Exact decimal bytes the reporter sent to the node
      */
     bytes_out: string;
+    /**
+     * The address as the node used it. This and the fields below are present on aven_subnet_flow records only.
+     */
+    destination_ip?: string;
+    /**
+     * 0 for a protocol without ports.
+     */
+    destination_port?: number;
+    /**
+     * IP protocol number, such as 6 for TCP and 17 for UDP.
+     */
+    protocol?: number;
+    /**
+     * First packet within the window
+     */
+    first_seen?: string;
+    /**
+     * Last packet within the window
+     */
+    last_seen?: string;
 };
 
 export type TrafficAuditExport = {
@@ -6398,6 +6421,12 @@ export type ListTrafficAuditData = {
          * One Estavelle or Aven.
          */
         reporter_id?: string;
+        kind?: 'estavelle_usage' | 'aven_usage' | 'aven_subnet_flow';
+        /**
+         * One exact address. Only aven_subnet_flow records have destinations.
+         */
+        destination_ip?: string;
+        destination_port?: number;
         limit?: number;
         /**
          * The next_cursor of the previous page.
@@ -6437,6 +6466,12 @@ export type ExportTrafficAuditData = {
          * One Estavelle or Aven.
          */
         reporter_id?: string;
+        kind?: 'estavelle_usage' | 'aven_usage' | 'aven_subnet_flow';
+        /**
+         * One exact address. Only aven_subnet_flow records have destinations.
+         */
+        destination_ip?: string;
+        destination_port?: number;
     };
     url: '/traffic-audit/export';
 };

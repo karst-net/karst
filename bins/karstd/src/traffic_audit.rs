@@ -2,11 +2,12 @@
 // Copyright the Karst contributors.
 
 //! Report which nodes sent traffic through this Aven, how much and when —
-//! ADR-0082. No destinations.
+//! ADR-0082. Destinations only where an administrator asked for them, on a
+//! policy grant, and only behind subnet routes.
 //!
 //! Off unless `[traffic_audit]` is configured, and then only while the control
 //! plane says this node is an Aven. The datapath only adds to counters
-//! ([`crate::engine::Engine::drain_forwarded_usage`]); everything here runs on
+//! ([`crate::engine::Engine::drain_forwarded`]); everything here runs on
 //! the netmap refresh thread, which owns the control session. If the control
 //! plane or the disk fails, forwarding continues and the counts wait.
 
@@ -42,6 +43,27 @@ pub enum Role {
 
 /// One node's bytes: its 32-byte handle, received from it, sent to it.
 pub type Forwarded = ([u8; 32], u64, u64);
+
+/// What a node exchanged with one destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForwardedTo {
+    pub destination: karst_usage_report::Destination,
+    pub from_node: u64,
+    pub to_node: u64,
+    /// How long before the drain the first and last packet passed.
+    pub first_ago: Duration,
+    pub last_ago: Duration,
+}
+
+/// What was forwarded since the last drain.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Drained {
+    /// All traffic, including that in `destinations`.
+    pub usage: Vec<Forwarded>,
+    pub destinations: Vec<([u8; 32], ForwardedTo)>,
+    /// There were too many destinations to keep them all.
+    pub destinations_omitted: bool,
+}
 
 /// Lets the daemon, which otherwise exits on the spot, wait for the refresh
 /// thread to save the last window.
@@ -91,7 +113,7 @@ impl Auditor {
         ))
     }
 
-    pub fn collect(&mut self, _role: &Role, _drain: impl FnOnce() -> Vec<Forwarded>) {}
+    pub fn collect(&mut self, _role: &Role, _drain: impl FnOnce() -> Drained) {}
 
     /// # Errors
     /// Never.
@@ -102,12 +124,7 @@ impl Auditor {
         Ok(())
     }
 
-    pub async fn finish(
-        self,
-        _client: &mut crate::control::Client,
-        _drain: impl Fn() -> Vec<Forwarded>,
-    ) {
-    }
+    pub async fn finish(self, _client: &mut crate::control::Client, _drain: impl Fn() -> Drained) {}
 }
 
 #[cfg(unix)]
@@ -116,9 +133,9 @@ mod collecting {
     use std::time::{Duration, Instant};
 
     use karst_control_client::transport::pb::KarstTrafficAuditKind;
-    use karst_usage_report::{Collector, NodeUsage, Now};
+    use karst_usage_report::{Collector, FlowUsage, NodeUsage, Now};
 
-    use super::{Forwarded, Role, Settings};
+    use super::{Drained, Role, Settings};
     use crate::control::{Client, Error};
 
     /// The longest a failed upload waits; a shorter window retries sooner.
@@ -151,7 +168,10 @@ mod collecting {
         /// operator who asked for an audit trail must not run without one
         /// unawares.
         pub fn open(settings: &Settings) -> io::Result<Self> {
-            let now = Now::read();
+            Self::open_at(settings, Now::read())
+        }
+
+        fn open_at(settings: &Settings, now: Now) -> io::Result<Self> {
             let kind = KarstTrafficAuditKind::AvenUsage;
             let collector = Collector::open(&settings.spool_dir, kind, now)
                 .map_err(|e| io::Error::new(e.kind(), format!("traffic_audit.spool_dir: {e}")))?;
@@ -169,18 +189,18 @@ mod collecting {
 
         /// Follow the node's role, and save the window if it is over. `drain`
         /// takes what was forwarded since it was last called.
-        pub fn collect(&mut self, role: &Role, drain: impl FnOnce() -> Vec<Forwarded>) {
+        pub fn collect(&mut self, role: &Role, drain: impl FnOnce() -> Drained) {
             self.collect_at(role, drain, Now::read());
         }
 
-        fn collect_at(&mut self, role: &Role, drain: impl FnOnce() -> Vec<Forwarded>, now: Now) {
+        fn collect_at(&mut self, role: &Role, drain: impl FnOnce() -> Drained, now: Now) {
             let mut drain = Some(drain);
-            let mut take = || drain.take().map_or_else(Vec::new, |drain| drain());
+            let mut take = || drain.take().map_or_else(Drained::default, |drain| drain());
             match role {
                 Role::Aven(account) if self.account.as_ref() == Some(account) => {}
                 Role::Aven(account) => {
                     if self.account.is_some() {
-                        self.add(take());
+                        self.add(take(), now);
                     } else if self.idle {
                         self.collector.restart(now);
                         self.idle = false;
@@ -194,7 +214,7 @@ mod collecting {
                 }
                 Role::NotAven if self.account.is_some() => {
                     tracing::info!("karstd: traffic audit: no longer an aven; reporting stops");
-                    self.add(take());
+                    self.add(take(), now);
                     self.account = None;
                     self.closing = true;
                     self.next_seal = now.mono;
@@ -210,7 +230,7 @@ mod collecting {
                 Role::Unknown | Role::NotAven => {}
             }
             if (self.account.is_some() || self.closing) && now.mono >= self.next_seal {
-                self.add(take());
+                self.add(take(), now);
                 if self.seal(now) && self.closing {
                     self.closing = false;
                     self.idle = true;
@@ -218,19 +238,35 @@ mod collecting {
             }
         }
 
-        fn add(&mut self, forwarded: Vec<Forwarded>) {
-            let account = &self.account;
+        fn add(&mut self, drained: Drained, now: Now) {
+            let usage = |node_id, bytes_in, bytes_out| NodeUsage {
+                node_id,
+                account: self.account.clone(),
+                bytes_in,
+                bytes_out,
+            };
+            self.collector.add(
+                drained
+                    .usage
+                    .into_iter()
+                    .map(|(node_id, from, to)| usage(node_id, from, to)),
+            );
+            let before = |ago| now.wall.checked_sub(ago).unwrap_or(now.wall);
             self.collector
-                .add(
-                    forwarded
+                .add_flows(
+                    drained
+                        .destinations
                         .into_iter()
-                        .map(|(node_id, bytes_in, bytes_out)| NodeUsage {
-                            node_id,
-                            account: account.clone(),
-                            bytes_in,
-                            bytes_out,
+                        .map(|(node_id, to)| FlowUsage {
+                            usage: usage(node_id, to.from_node, to.to_node),
+                            destination: to.destination,
+                            first_seen: before(to.first_ago),
+                            last_seen: before(to.last_ago),
                         }),
                 );
+            if drained.destinations_omitted {
+                self.collector.destinations_omitted();
+            }
         }
 
         fn seal(&mut self, now: Now) -> bool {
@@ -304,7 +340,7 @@ mod collecting {
 
         /// Save the last window, try briefly to deliver it, and record a clean
         /// stop. `drain` is as for [`Self::collect`].
-        pub async fn finish(mut self, client: &mut Client, drain: impl Fn() -> Vec<Forwarded>) {
+        pub async fn finish(mut self, client: &mut Client, drain: impl Fn() -> Drained) {
             if !self.close(&drain, true) {
                 return;
             }
@@ -326,23 +362,26 @@ mod collecting {
         }
 
         /// Returns whether everything counted so far is on disk.
-        fn close(&mut self, drain: impl Fn() -> Vec<Forwarded>, even_if_empty: bool) -> bool {
+        fn close(&mut self, drain: impl Fn() -> Drained, even_if_empty: bool) -> bool {
             let rest = drain();
             if self.account.is_none() && !self.closing {
-                return rest.is_empty();
+                return rest.usage.is_empty();
             }
-            let empty = rest.is_empty();
-            self.add(rest);
-            (empty && !even_if_empty) || self.seal(Now::read())
+            let empty = rest.usage.is_empty();
+            let now = Now::read();
+            self.add(rest, now);
+            (empty && !even_if_empty) || self.seal(now)
         }
     }
 
     #[cfg(test)]
-    #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
     mod tests {
+        use super::super::ForwardedTo;
         use super::*;
         use crate::scratch::Scratch;
         use karst_control_client::transport::pb;
+        use karst_usage_report::Destination;
         use prost::Message as _;
 
         const WINDOW: Duration = Duration::from_secs(60);
@@ -356,14 +395,17 @@ mod collecting {
         impl Fixture {
             fn new(name: &str) -> Self {
                 let dir = Scratch::new(name);
-                let auditor = Auditor::open(&Settings {
+                let start = Now::read();
+                // Opening writes to disk, which can take a while on a busy
+                // host. The windows checked below must not include that.
+                let settings = Settings {
                     spool_dir: dir.join("spool"),
                     window: WINDOW,
-                })
-                .unwrap();
+                };
+                let auditor = Auditor::open_at(&settings, start).unwrap();
                 Self {
                     auditor,
-                    start: Now::read(),
+                    start,
                     _dir: dir,
                 }
             }
@@ -380,7 +422,7 @@ mod collecting {
                     role,
                     || {
                         taken = true;
-                        vec![([1; 32], bytes, 0)]
+                        drained(bytes)
                     },
                     now,
                 );
@@ -404,6 +446,13 @@ mod collecting {
                     }
                 }
                 out
+            }
+        }
+
+        fn drained(bytes: u64) -> Drained {
+            Drained {
+                usage: vec![([1; 32], bytes, 0)],
+                ..Drained::default()
             }
         }
 
@@ -470,21 +519,66 @@ mod collecting {
         }
 
         #[test]
+        fn destinations_are_reported_with_their_times_beside_the_usage() {
+            let mut f = Fixture::new("audit-destinations");
+            f.tick(&aven("a"), 0, 0);
+            let now = Now {
+                wall: f.start.wall + WINDOW,
+                mono: f.start.mono + WINDOW,
+            };
+            let with_destination = || Drained {
+                destinations: vec![(
+                    [1; 32],
+                    ForwardedTo {
+                        destination: Destination {
+                            ip: "10.0.0.5".parse().unwrap(),
+                            port: 443,
+                            protocol: 6,
+                        },
+                        from_node: 3,
+                        to_node: 4,
+                        first_ago: Duration::from_secs(20),
+                        last_ago: Duration::from_secs(5),
+                    },
+                )],
+                destinations_omitted: true,
+                ..drained(9)
+            };
+            f.auditor.collect_at(&aven("a"), with_destination, now);
+            let id = f.auditor.collector.pending().unwrap()[0];
+            let body = f.auditor.collector.read(id).unwrap();
+            let batch = pb::KarstTrafficAuditBatch::decode(body.as_slice()).unwrap();
+            assert_eq!(
+                batch.gaps,
+                [pb::KarstTrafficAuditGap::DestinationsOmitted as i32]
+            );
+            let [usage, flow] = batch.rows.as_slice() else {
+                panic!("{:?}", batch.rows);
+            };
+            assert_eq!((usage.bytes_in, usage.dst_ip.len()), (9, 0));
+            assert_eq!(flow.kind, KarstTrafficAuditKind::AvenSubnetFlow as i32);
+            assert_eq!(flow.account_mapping, "a");
+            assert_eq!((flow.bytes_in, flow.bytes_out), (3, 4));
+            assert_eq!(flow.last_seen_us - flow.first_seen_us, 15_000_000);
+            assert!(flow.last_seen_us <= batch.window_end_us);
+        }
+
+        #[test]
         fn a_final_window_is_saved_even_when_empty_but_only_once() {
             let mut f = Fixture::new("audit-close");
             f.tick(&aven("a"), 0, 0);
-            assert!(f.auditor.close(Vec::new, true));
-            assert!(f.auditor.close(Vec::new, false));
+            assert!(f.auditor.close(Drained::default, true));
+            assert!(f.auditor.close(Drained::default, false));
             assert_eq!(f.sealed().len(), 1);
-            assert!(f.auditor.close(|| vec![([1; 32], 8, 0)], false));
+            assert!(f.auditor.close(|| drained(8), false));
             assert!(f.sealed().iter().any(|(_, r)| *r == Some(row("a", 8))));
         }
 
         #[test]
         fn counts_without_an_account_are_not_called_a_clean_stop() {
             let mut f = Fixture::new("audit-unknown");
-            assert!(f.auditor.close(Vec::new, true));
-            assert!(!f.auditor.close(|| vec![([1; 32], 8, 0)], true));
+            assert!(f.auditor.close(Drained::default, true));
+            assert!(!f.auditor.close(|| drained(8), true));
             assert_eq!(f.sealed(), []);
         }
     }

@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"net/netip"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -654,7 +656,6 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 	// gateway role for a route_id cannot have changed since four lines
 	// above computed it.
 	h.recordRouteObservations(ctx, self, accountID, req.GetRouteObservations(), resp.Routes, req.GetResourceObservation())
-	h.offerTrafficAudit(ctx, self, accountID, resp)
 
 	// `karst_control.proto`'s own comment on `KarstNetmapPeer.candidates`:
 	// a server MUST NOT send it to a node declaring less than schema 1,
@@ -753,11 +754,11 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 	// the nil-vs-empty distinction CompileSSH returns, since an absent "ssh"
 	// block and one that grants nothing must not compile to the same wire
 	// shape.
-	filter, egress, sshFilter, sshFilterPresent, err := h.compileFilter(policy.WithAccount(ctx, accountID), self, peers)
+	compiled, err := h.compileFilter(policy.WithAccount(ctx, accountID), self, peers)
 	if err != nil {
 		return nil, err
 	}
-	for _, rule := range filter {
+	for _, rule := range compiled.inbound {
 		if len(rule.DstCidrs) != 0 {
 			if req.GetAvenIngressSchema() != node.RequiredAvenIngressSchema {
 				h.recordControlCheck(ctx, self, node.ControlCheck{Status: "incompatible", Capability: compat.CapabilityAvenIngressSchema, RequiredSchema: node.RequiredAvenIngressSchema, ReportedSchema: req.GetAvenIngressSchema()})
@@ -766,10 +767,11 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 			resp.AvenIngressSchema = node.RequiredAvenIngressSchema
 		}
 	}
-	resp.PacketFilter = filter
-	resp.EgressFilter = egress
-	resp.SshFilter = sshFilter
-	resp.SshFilterPresent = sshFilterPresent
+	resp.PacketFilter = compiled.inbound
+	resp.EgressFilter = compiled.outbound
+	resp.SshFilter = compiled.ssh
+	resp.SshFilterPresent = compiled.sshPresent
+	h.offerTrafficAudit(ctx, self, accountID, resp, compiled)
 
 	// The Bedrock log tip, so a node can tell whether the log it has verified
 	// is the log the server is serving — bedrock-v1.md §5, layer 1. Absent when
@@ -862,10 +864,11 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 // and, if it is an Aven, which account reference they must carry (ADR-0082).
 // Whether it reports at all is its own operator's choice. A failure costs the
 // node only this response's offer, never its netmap.
-func (h *NetmapHandler) offerTrafficAudit(ctx context.Context, self, accountID string, resp *proto.KarstNetmapResponse) {
+func (h *NetmapHandler) offerTrafficAudit(ctx context.Context, self, accountID string, resp *proto.KarstNetmapResponse, compiled compiledPolicy) {
 	if h.TrafficAudit == nil {
 		return
 	}
+	resp.TrafficAuditRecordedCidrs = recordedForRecipient(self, compiled.recorded, resp.GetRoutes())
 	for _, offer := range resp.GetRoutes() {
 		if offer.GetRole() != proto.KarstRouteRole_KARST_ROUTE_ROLE_AVEN || string(offer.GetAvenId()) != self {
 			continue
@@ -876,9 +879,30 @@ func (h *NetmapHandler) offerTrafficAudit(ctx context.Context, self, accountID s
 			return
 		}
 		resp.TrafficAuditMapping = mapping
+		resp.TrafficAuditScopes = compiled.scopes
 		break
 	}
 	resp.TrafficAuditSchema = 1
+}
+
+// recordedForRecipient keeps the networks this node reaches through someone
+// else's subnet route: only there can its destinations be recorded.
+func recordedForRecipient(self string, recorded []string, routes []*proto.KarstRouteOffer) []string {
+	var out []string
+	for _, cidr := range recorded {
+		network, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			continue
+		}
+		if slices.ContainsFunc(routes, func(offer *proto.KarstRouteOffer) bool {
+			prefix, err := netip.ParsePrefix(offer.GetPrefix())
+			return err == nil && offer.GetKind() == proto.KarstRouteKind_KARST_ROUTE_KIND_SUBNET &&
+				string(offer.GetAvenId()) != self && prefix.Overlaps(network)
+		}) {
+			out = append(out, cidr)
+		}
+	}
+	return out
 }
 
 func (h *NetmapHandler) recordControlCheck(ctx context.Context, self string, check node.ControlCheck) {
@@ -891,13 +915,22 @@ func (h *NetmapHandler) recordControlCheck(ctx context.Context, self string, che
 	}
 }
 
+// compiledPolicy is one node's share of the account's policy document.
+type compiledPolicy struct {
+	inbound    []*proto.KarstFilterRule
+	outbound   []*proto.KarstEgressRule
+	ssh        []*proto.KarstFilterRule
+	sshPresent bool
+	// scopes is what this node records if it is an Aven, recorded the networks
+	// where its own destinations may be recorded.
+	scopes   []*proto.KarstTrafficAuditScope
+	recorded []string
+}
+
 // compileFilter turns the policy into this node's packet filters: inbound,
 // outbound, and the independent SSH admission gate. sshPresent carries
 // CompileSSH's nil-vs-empty distinction onto the wire (§3.2).
-func (h *NetmapHandler) compileFilter(ctx context.Context, self string, peers []*nbpeer.Peer) (
-	inbound []*proto.KarstFilterRule, outbound []*proto.KarstEgressRule,
-	ssh []*proto.KarstFilterRule, sshPresent bool, err error,
-) {
+func (h *NetmapHandler) compileFilter(ctx context.Context, self string, peers []*nbpeer.Peer) (compiledPolicy, error) {
 	doc := h.Policy
 	if h.PolicyStore != nil {
 		version, err := h.PolicyStore.Current(ctx)
@@ -907,29 +940,29 @@ func (h *NetmapHandler) compileFilter(ctx context.Context, self string, peers []
 			// above) rather than discarding it, per the fallback promised at
 			// bootstrap.go's policyStore construction.
 		} else if err != nil {
-			return nil, nil, nil, false, fmt.Errorf("load current policy: %w", err)
+			return compiledPolicy{}, fmt.Errorf("load current policy: %w", err)
 		} else if doc, err = h.parsedPolicy(version); err != nil {
-			return nil, nil, nil, false, err
+			return compiledPolicy{}, err
 		}
 	}
 	if doc == nil {
 		// No policy loaded: empty filters, which are default deny in both
 		// directions, and no SSH gate at all.
-		return nil, nil, nil, false, nil
+		return compiledPolicy{}, nil
 	}
 
 	var registry *types.Account
 	if doc.UsesRegistryGroups() {
 		if h.DNS == nil {
-			return nil, nil, nil, false, fmt.Errorf("registry group source unavailable")
+			return compiledPolicy{}, fmt.Errorf("registry group source unavailable")
 		}
 		account, accountErr := h.Peers.GetAccountIDForPeerKey(ctx, self)
 		if accountErr != nil {
-			return nil, nil, nil, false, accountErr
+			return compiledPolicy{}, accountErr
 		}
 		registry, accountErr = h.DNS.GetAccount(ctx, account)
 		if accountErr != nil || registry == nil || registry.Id != account {
-			return nil, nil, nil, false, fmt.Errorf("registry groups unavailable: %v", accountErr)
+			return compiledPolicy{}, fmt.Errorf("registry groups unavailable: %v", accountErr)
 		}
 	}
 	all := make([]policy.Node, 0, len(peers))
@@ -956,15 +989,15 @@ func (h *NetmapHandler) compileFilter(ctx context.Context, self string, peers []
 
 	compiled, err := doc.Compile(target, all)
 	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("compile policy: %w", err)
+		return compiledPolicy{}, fmt.Errorf("compile policy: %w", err)
 	}
 	compiledEgress, err := doc.CompileEgress(target, all)
 	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("compile egress policy: %w", err)
+		return compiledPolicy{}, fmt.Errorf("compile egress policy: %w", err)
 	}
 	compiledSSH, err := doc.CompileSSH(target, all)
 	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("compile ssh policy: %w", err)
+		return compiledPolicy{}, fmt.Errorf("compile ssh policy: %w", err)
 	}
 
 	out := make([]*proto.KarstFilterRule, 0, len(compiled.Rules))
@@ -982,7 +1015,15 @@ func (h *NetmapHandler) compileFilter(ctx context.Context, self string, peers []
 			sshRules = append(sshRules, &proto.KarstFilterRule{Srcs: r.Srcs, Ports: portRanges(r.Ports)})
 		}
 	}
-	return out, eg, sshRules, compiledSSH != nil, nil
+	scopes, recorded, err := doc.CompileAudit(target, all)
+	if err != nil {
+		return compiledPolicy{}, fmt.Errorf("compile traffic audit policy: %w", err)
+	}
+	result := compiledPolicy{inbound: out, outbound: eg, ssh: sshRules, sshPresent: compiledSSH != nil, recorded: recorded}
+	for _, scope := range scopes {
+		result.scopes = append(result.scopes, &proto.KarstTrafficAuditScope{Srcs: scope.Srcs, DstCidrs: scope.DstCidrs, Ports: portRanges(scope.Ports)})
+	}
+	return result, nil
 }
 
 func (h *NetmapHandler) parsedPolicy(version *policy.Version) (*policy.Document, error) {

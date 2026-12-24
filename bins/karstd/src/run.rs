@@ -4789,9 +4789,10 @@ fn finish_audit(
     audit: Option<(crate::traffic_audit::Auditor, &crate::traffic_audit::Flush)>,
     client: &mut crate::control::Client,
     engine: &Engine,
+    started: Instant,
 ) {
     if let Some((auditor, flush)) = audit {
-        runtime.block_on(auditor.finish(client, || engine.drain_forwarded_usage()));
+        runtime.block_on(auditor.finish(client, || engine.drain_forwarded(now_ms(started))));
         flush.finished();
     }
 }
@@ -5423,6 +5424,12 @@ fn report(
             // The engine's live config, not the startup `config`: a netmap
             // push can rotate the epoch while the daemon is running.
             let _ = writeln!(out, "psk_epoch = {}", engine.config().psk_epoch);
+            // ADR-0082: the device's user is told where an administrator may
+            // see which destinations they reach.
+            let recorded = engine.recorded_networks();
+            if !recorded.is_empty() {
+                let _ = writeln!(out, "destinations_may_be_recorded_in = {recorded:?}");
+            }
             if let Some(sockets) = device.sockets {
                 let _ = writeln!(out, "userspace_sockets = {sockets}");
             }
@@ -5640,6 +5647,10 @@ struct StatusJson {
     uptime_seconds: u64,
     addresses: Vec<String>,
     psk_epoch: u32,
+    /// Networks where an Aven may record which destinations this device
+    /// reaches (ADR-0082). Absent when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    destinations_may_be_recorded_in: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     userspace_sockets: Option<usize>,
     /// `Some(n)` only on an IPv4-only socket — see [`Attachment::unreachable_family`].
@@ -5937,6 +5948,7 @@ fn status_json(
         uptime_seconds: started.elapsed().as_secs(),
         addresses: live_addresses(engine),
         psk_epoch: engine.config().psk_epoch,
+        destinations_may_be_recorded_in: engine.recorded_networks(),
         userspace_sockets: device.sockets,
         ipv6_candidates_refused: device.unreachable_family,
         portmap: PortmapJson {
@@ -6760,7 +6772,7 @@ fn refresh_netmap(
             }
         });
         if audit.as_ref().is_some_and(|(_, flush)| flush.requested()) {
-            finish_audit(&runtime, audit.take(), &mut client, engine);
+            finish_audit(&runtime, audit.take(), &mut client, engine, started);
         }
         // Never 0: 0 means "not started" to the main loop's stall watchdog.
         netmap_progress.store(now_ms(started).max(1), Ordering::Relaxed);
@@ -6841,9 +6853,11 @@ fn refresh_netmap(
             }
             // ADR-0082, only while there is nothing else to do: the netmap
             // comes first, and one batch per quiet tick is plenty.
+            engine.set_recorded_networks(client.traffic_audit_recorded());
             if let Some((auditor, _)) = &mut audit {
+                engine.set_audit_scopes(client.traffic_audit_scopes());
                 auditor.collect(client.traffic_audit_role(), || {
-                    engine.drain_forwarded_usage()
+                    engine.drain_forwarded(now_ms(started))
                 });
                 if runtime.block_on(auditor.deliver(&mut client)).is_err() {
                     // The upload cost the connection, and with it the pushes.
@@ -7243,7 +7257,7 @@ fn refresh_netmap(
             }
         }
     }
-    finish_audit(&runtime, audit.take(), &mut client, engine);
+    finish_audit(&runtime, audit.take(), &mut client, engine, started);
 }
 
 /// Say what came up, and what is degraded about it.

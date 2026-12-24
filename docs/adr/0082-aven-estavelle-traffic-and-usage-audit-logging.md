@@ -166,7 +166,7 @@ that answer, not a reach for the first question through a side door.
 
 §1–§7 below are the accepted design. Use case 3 is implemented
 (`estavelle_usage` and `aven_usage`: per-node bytes and times, no destination
-data). Use cases 1 and 2 follow separately.
+data), and so is use case 1 (`aven_subnet_flow`). Use case 2 follows separately.
 
 These details were refined while implementing it:
 
@@ -192,6 +192,27 @@ These details were refined while implementing it:
   netmap.** The server records each such offer, and accepts batches from a node
   only for accounts it was offered. Ordinary nodes share that channel and are
   refused.
+- **`aven_subnet_flow` is recorded in `karstd`'s own datapath too, not from
+  conntrack as §2 recommends.** `/proc/net/nf_conntrack` exists only on kernels
+  built with `CONFIG_NF_CONNTRACK_PROCFS`, and Ubuntu's 6.8 kernel is not. The
+  datapath already sees every packet with its authenticated source, so this
+  needs no conntrack mark, no sysctl and no polling, and misses no short
+  connection. The cost is a table lookup per packet, for audited traffic only.
+- **An administrator asks for destinations on a policy grant** (`"audit": true`
+  with `networks`, ADR-0064). The Aven's operator must also have configured
+  `[traffic_audit]`; neither can turn it on alone. The policy refuses `audit` on
+  `0.0.0.0/0` and `::/0` until use case 2 exists. The Aven learns the audited
+  scopes from the netmap, never from its cache.
+- **Only destinations the node contacted are recorded.** A connection opened
+  from the subnet is counted in `aven_usage`, but its other end is not a
+  destination the node chose, and the node's replies must not make it look like
+  one. Who opened a connection is known only if its first packet was seen.
+- **The number of destinations is bounded, and the excess is declared.** An Aven
+  keeps 4,096 per node and 65,536 in all; beyond that the window carries a
+  `destinations_omitted` gap. Forwarding and `aven_usage` are unaffected.
+- **The device is told, not only the documentation (§7).** The netmap names the
+  networks where a node's destinations may be recorded, and `karst status`
+  shows them.
 
 ### 1. A separate, purpose-built audit store — not an extension of ADR-0050's ledger
 
