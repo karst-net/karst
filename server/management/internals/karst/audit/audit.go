@@ -43,6 +43,8 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
+	"github.com/netbirdio/netbird/management/internals/karst/egress"
 )
 
 const chainLabel = "karst-audit-v1"
@@ -121,8 +123,10 @@ func (l *Log) AddSink(ctx context.Context, kind, endpoint string) (*Sink, error)
 	if kind == "syslog" && u.Scheme != "tls" {
 		return nil, fmt.Errorf("audit: syslog endpoint must use tls")
 	}
-	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !ip.IsGlobalUnicast() {
-		return nil, fmt.Errorf("audit: sink endpoint must not use a non-global IP")
+	// A literal address is checked now for a clear error. A hostname is
+	// checked where it matters, when delivery connects (see Transport).
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !l.egress.Allowed(ip) {
+		return nil, fmt.Errorf("audit: sink endpoint must use a public address")
 	}
 	s := &Sink{AccountID: accountID, ID: fmt.Sprintf("sink-%x", sha256.Sum256([]byte(accountID+"\x00"+kind+"\x00"+endpoint))), Kind: kind, Endpoint: endpoint, CreatedAt: time.Now().UTC()}
 	if err := l.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(s).Error; err != nil {
@@ -238,7 +242,15 @@ func writeField(h hash.Hash, field []byte) {
 }
 
 // Log is the append-only store.
-type Log struct{ db *gorm.DB }
+type Log struct {
+	db     *gorm.DB
+	egress *egress.Policy
+}
+
+// SetEgressPolicy sets which addresses AddSink accepts as a literal sink
+// endpoint. It must match the policy given to the delivery Transport. The
+// default (nil) accepts public addresses only.
+func (l *Log) SetEgressPolicy(policy *egress.Policy) { l.egress = policy }
 
 // List returns a stable, newest-first page of append-only entries.
 func (l *Log) List(ctx context.Context, offset, limit int) ([]Entry, error) {

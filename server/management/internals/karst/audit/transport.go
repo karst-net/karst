@@ -14,19 +14,32 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/netbirdio/netbird/management/internals/karst/egress"
 )
 
 // Transport delivers the credential-free sink types accepted by AddSink.
-// Authentication material stays in a deployment's outbound proxy or secret
-// store; it is never accepted by, stored in, or returned from this package.
+// Authentication material stays in the deployment's secret store; it is never
+// accepted by, stored in, or returned from this package.
+//
+// A sink's endpoint is tenant-supplied, so every connection goes through
+// Egress (see package egress): the resolved address is checked when the
+// socket connects, webhook redirects are not followed, and proxy
+// environment variables are ignored. HTTPClient and DialTLS exist so tests
+// can substitute their own; production uses NewTransport.
 type Transport struct {
 	HTTPClient *http.Client
 	TLSConfig  *tls.Config
 	DialTLS    func(context.Context, string, string, *tls.Config) (net.Conn, error)
+	Egress     *egress.Policy
 }
 
-func NewTransport() *Transport {
-	return &Transport{HTTPClient: &http.Client{Timeout: 10 * time.Second}}
+const deliveryTimeout = 10 * time.Second
+
+// NewTransport returns a Transport whose connections are limited by policy.
+// A nil policy allows public addresses only.
+func NewTransport(policy *egress.Policy) *Transport {
+	return &Transport{HTTPClient: policy.HTTPClient(nil, deliveryTimeout), Egress: policy}
 }
 
 type deliveryPayload struct {
@@ -69,16 +82,19 @@ func (t *Transport) webhook(ctx context.Context, sink Sink, entry Entry) error {
 	req.Header.Set("X-Karst-Audit-Hash", entry.Hash)
 	client := t.HTTPClient
 	if client == nil {
-		client = NewTransport().HTTPClient
+		client = t.Egress.HTTPClient(nil, deliveryTimeout)
 	}
 	response, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("audit: webhook: %w", err)
 	}
 	defer response.Body.Close()
+	// Drain a little so the connection can be reused, but never put the
+	// receiver's body into the error: it is stored as the delivery's
+	// last error, and the receiver may not be the one the tenant meant.
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("audit: webhook returned %s: %s", response.Status, strings.TrimSpace(string(body)))
+		return fmt.Errorf("audit: webhook returned status %d", response.StatusCode)
 	}
 	return nil
 }
@@ -103,9 +119,20 @@ func (t *Transport) syslog(ctx context.Context, sink Sink, entry Entry) error {
 	}
 	dial := t.DialTLS
 	if dial == nil {
-		dialer := &tls.Dialer{Config: config}
-		dial = func(ctx context.Context, network, address string, _ *tls.Config) (net.Conn, error) {
-			return dialer.DialContext(ctx, network, address)
+		dialTCP := t.Egress.DialContext(deliveryTimeout)
+		dial = func(ctx context.Context, network, address string, config *tls.Config) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, deliveryTimeout)
+			defer cancel()
+			raw, err := dialTCP(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			conn := tls.Client(raw, config)
+			if err := conn.HandshakeContext(ctx); err != nil {
+				_ = raw.Close()
+				return nil, err
+			}
+			return conn, nil
 		}
 	}
 	connection, err := dial(ctx, "tcp", address, config)

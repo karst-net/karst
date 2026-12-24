@@ -11,8 +11,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"time"
 
 	"github.com/netbirdio/netbird/management/internals/karst/cloudcatalog"
+	"github.com/netbirdio/netbird/management/internals/karst/egress"
 )
 
 // lxdSecret is the admin-entered credential shape for Type "lxd" -- an LXD
@@ -51,19 +54,50 @@ func validateLXDSecret(raw []byte) error {
 	if s.Address == "" {
 		return fmt.Errorf("lxd secret: address is required")
 	}
+	if _, err := lxdBaseURL(s.Address); err != nil {
+		return err
+	}
 	if (s.ClientCert == "") != (s.ClientKey == "") {
 		return fmt.Errorf("lxd secret: client_cert and client_key must both be set or both omitted")
 	}
 	return nil
 }
 
+// lxdBaseURL checks a connection's address and returns it without a
+// trailing slash, ready for "/1.0" to be appended. The address is
+// tenant-supplied, so it must be https (LXD's API is only served over TLS
+// anyway), name a host, and carry nothing but a scheme, host and optional
+// port: no credentials, path, query or fragment that could change where
+// the request goes or what it asks for.
+func lxdBaseURL(address string) (string, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" {
+		return "", fmt.Errorf("lxd secret: address must be an https URL such as https://lxd.example:8443")
+	}
+	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return "", fmt.Errorf("lxd secret: address must be only https://host[:port], with no path, query or credentials")
+	}
+	return "https://" + u.Host, nil
+}
+
+// lxdTimeout bounds one discovery request. Discovery runs inside an API
+// call, so a server that accepts the connection and then says nothing must
+// not hold that call open indefinitely.
+const lxdTimeout = 30 * time.Second
+
+// lxdMaxResponse caps how much of a response is read. GET /1.0 and the
+// cluster member list are a few KiB even for a large cluster.
+const lxdMaxResponse = 4 << 20
+
 // lxdHTTPClient builds an *http.Client trusting ServerCert (if set, in
 // place of the system trust store -- see lxdSecret's own doc comment on why
 // that is the right trust anchor for a self-signed LXD server) and
 // presenting ClientCert/ClientKey for mutual TLS (if set -- most LXD
 // servers require this for anything beyond the unauthenticated subset of
-// GET /1.0).
-func lxdHTTPClient(s lxdSecret) (*http.Client, error) {
+// GET /1.0). The client is policy's guarded client (see package egress):
+// the address is tenant-supplied, so the resolved address is checked when
+// the connection is made, and redirects are not followed.
+func lxdHTTPClient(s lxdSecret, policy *egress.Policy) (*http.Client, error) {
 	tlsCfg := &tls.Config{}
 	if s.ServerCert != "" {
 		pool := x509.NewCertPool()
@@ -79,15 +113,19 @@ func lxdHTTPClient(s lxdSecret) (*http.Client, error) {
 		}
 		tlsCfg.Certificates = []tls.Certificate{cert}
 	}
-	return &http.Client{Transport: &http.Transport{TLSClientConfig: tlsCfg}}, nil
+	return policy.HTTPClient(tlsCfg, lxdTimeout), nil
 }
 
 // lxdGet issues an authenticated GET against the LXD server and decodes its
 // standard synchronous-response envelope's metadata field into out -- every
 // LXD REST call below is a plain `{"type":"sync","metadata":...}` response,
 // so this is the one request/decode path both callers in this file share.
-func lxdGet(ctx context.Context, client *http.Client, url string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+//
+// Errors carry the path and status only, never the response body: they are
+// stored as the connection's last_error and shown to the tenant, and the
+// server that answered may not be the one the tenant meant to reach.
+func lxdGet(ctx context.Context, client *http.Client, base, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 	if err != nil {
 		return fmt.Errorf("lxd: build request: %w", err)
 	}
@@ -96,21 +134,24 @@ func lxdGet(ctx context.Context, client *http.Client, url string, out any) error
 		return fmt.Errorf("lxd: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("lxd: read response: %w", err)
-	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("lxd: %s: unexpected status %d: %s", url, resp.StatusCode, string(body))
+		return fmt.Errorf("lxd: GET %s: unexpected status %d", path, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, lxdMaxResponse+1))
+	if err != nil {
+		return fmt.Errorf("lxd: GET %s: read response failed", path)
+	}
+	if len(body) > lxdMaxResponse {
+		return fmt.Errorf("lxd: GET %s: response larger than %d bytes", path, lxdMaxResponse)
 	}
 	var envelope struct {
 		Metadata json.RawMessage `json:"metadata"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return fmt.Errorf("lxd: %s: decode envelope: %w", url, err)
+		return fmt.Errorf("lxd: GET %s: response is not an LXD API envelope", path)
 	}
 	if err := json.Unmarshal(envelope.Metadata, out); err != nil {
-		return fmt.Errorf("lxd: %s: decode metadata: %w", url, err)
+		return fmt.Errorf("lxd: GET %s: response metadata has an unexpected shape", path)
 	}
 	return nil
 }
@@ -126,12 +167,20 @@ func lxdGet(ctx context.Context, client *http.Client, url string, out any) error
 // Kubernetes/Nomad connection whose discovered resources carry no
 // coordinates. This is discovery-only: no instance, volume, network, or
 // image access, and no event/websocket stream.
-func discoverLXD(ctx context.Context, rawSecret string) ([]DiscoveredResource, error) {
+//
+// The address is checked again here, not only at validation, because a
+// connection saved before that check existed may still hold a plain-http or
+// path-carrying address.
+func discoverLXD(ctx context.Context, rawSecret string, policy *egress.Policy) ([]DiscoveredResource, error) {
 	var s lxdSecret
 	if err := json.Unmarshal([]byte(rawSecret), &s); err != nil {
 		return nil, fmt.Errorf("lxd secret: %w", err)
 	}
-	client, err := lxdHTTPClient(s)
+	base, err := lxdBaseURL(s.Address)
+	if err != nil {
+		return nil, err
+	}
+	client, err := lxdHTTPClient(s, policy)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +189,7 @@ func discoverLXD(ctx context.Context, rawSecret string) ([]DiscoveredResource, e
 			ServerClustered bool `json:"server_clustered"`
 		} `json:"environment"`
 	}
-	if err := lxdGet(ctx, client, s.Address+"/1.0", &server); err != nil {
+	if err := lxdGet(ctx, client, base, "/1.0", &server); err != nil {
 		return nil, fmt.Errorf("lxd: server info (reachability check): %w", err)
 	}
 	if !server.Environment.ServerClustered {
@@ -149,7 +198,7 @@ func discoverLXD(ctx context.Context, rawSecret string) ([]DiscoveredResource, e
 	var members []struct {
 		ServerName string `json:"server_name"`
 	}
-	if err := lxdGet(ctx, client, s.Address+"/1.0/cluster/members?recursion=1", &members); err != nil {
+	if err := lxdGet(ctx, client, base, "/1.0/cluster/members?recursion=1", &members); err != nil {
 		return nil, fmt.Errorf("lxd: list cluster members: %w", err)
 	}
 	out := make([]DiscoveredResource, 0, len(members))

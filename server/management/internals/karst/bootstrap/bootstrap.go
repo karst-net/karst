@@ -38,6 +38,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/compliance"
 	"github.com/netbirdio/netbird/management/internals/karst/control"
 	"github.com/netbirdio/netbird/management/internals/karst/cplocation"
+	"github.com/netbirdio/netbird/management/internals/karst/egress"
 	"github.com/netbirdio/netbird/management/internals/karst/ephemeralanchor"
 	"github.com/netbirdio/netbird/management/internals/karst/estavellealloc"
 	"github.com/netbirdio/netbird/management/internals/karst/estavelleprobe"
@@ -320,14 +321,21 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		log.Infof("karst: device sessions: closed %d left open by a previous run, pruned %d past %s",
 			recovered, pruned, node.SessionRetention)
 	}
+	// Tenant-supplied audit sinks and LXD addresses may reach public
+	// addresses only, plus whatever private ranges the operator lists.
+	egressPolicy, err := egress.ParseAllowPrivate(os.Getenv(egress.AllowPrivateEnv))
+	if err != nil {
+		return nil, fmt.Errorf("karst: %w", err)
+	}
 	auditLog, err := audit.New(db)
 	if err != nil {
 		return nil, fmt.Errorf("karst: audit log: %w", err)
 	}
+	auditLog.SetEgressPolicy(egressPolicy)
 	// Delivery is outbox-backed: startup immediately retries events that were
 	// queued before a restart, while receiver failures never block a control
 	// mutation or alter the append-only chain.
-	auditLog.StartDeliveryWorker(context.Background(), audit.NewTransport(), 5*time.Second, 100)
+	auditLog.StartDeliveryWorker(context.Background(), audit.NewTransport(egressPolicy), 5*time.Second, 100)
 	complianceStore, err := compliance.NewStore(db)
 	if err != nil {
 		return nil, fmt.Errorf("karst: compliance store: %w", err)
@@ -554,6 +562,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	if err != nil {
 		return nil, fmt.Errorf("karst: infrastructure connection store: %w", err)
 	}
+	infraConnectionStore.SetEgressPolicy(egressPolicy)
 	// relayAllocationStore itself implements infraconnections.AllocationReferenceChecker
 	// (estavellealloc.Store.HasNonTerminalAllocations) -- wired here, the one
 	// place both stores already exist, rather than through NewStore's own

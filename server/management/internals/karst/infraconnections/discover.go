@@ -163,7 +163,7 @@ func (s *Store) Discover(ctx context.Context, id string) ([]DiscoveredResource, 
 	case TypeNomad:
 		out, discoverErr = discoverNomad(ctx, account.Secret)
 	case TypeLXD:
-		out, discoverErr = discoverLXD(ctx, account.Secret)
+		out, discoverErr = discoverLXD(ctx, account.Secret, s.egress)
 	default:
 		discoverErr = fmt.Errorf("infra connections: unknown type %q", account.Type)
 	}
