@@ -212,7 +212,10 @@ DF bit.
 | 3150 | 60 | `enc_ident` — AEAD over `peer_id_hint ‖ timestamp` (44 B plaintext + 16 B tag) |
 | **3210** | | **total** |
 
-`timestamp` is 12 bytes, TAI64N, for replay rejection. A responder MUST check
+`timestamp` is 12 bytes and carries **no replay protection** (§13.17). An
+initiator MUST send it as all zeros. A responder MUST ignore its value: it
+MUST NOT reject, order or rate-limit a `HandshakeInit` by it. The field is
+kept so that the wire format does not change. A responder MUST check
 `suite_id` against `0x0002` before processing the body. No DH field is present.
 
 ### 6.2 HandshakeResponse (`type = 0x02`) — 3164 bytes
@@ -728,9 +731,12 @@ an error.
 5. **HandshakeInit is unauthenticated by design.** `k2` derives from `ss_s` and
    `dh_es`, both computable by anyone holding the responder's *public* `S_r`
    and `D_r`. Any party can therefore fabricate a well-formed HandshakeInit.
-   This is inherited from Noise `IK` and is equally true of WireGuard.
-   Initiator authentication completes only after HandshakeResponse, when the
-   initiator must decapsulate `ct_ss` and compute `dh_se`.
+   This is **not** true of WireGuard, whose first message mixes the
+   static-static `DH(S_i, S_r)` before it encrypts its timestamp, so only a
+   holder of a static private key can produce one. PHREATIC has no initiator
+   contribution before `enc_ident`, which is why its timestamp cannot do the
+   job WireGuard's does (§13.17). Initiator authentication completes only
+   after HandshakeResponse, when the initiator must decapsulate `ct_ss`.
 
    The consequence is a denial-of-service requirement, not a secrecy one: a
    responder MUST NOT commit expensive state on HandshakeInit alone. This is
@@ -1305,6 +1311,36 @@ the transcript and the AEAD as received, and no receiver required a
 particular value. `bins/karstd/tests/datapath.rs`'s
 `receiver_index_names_the_receivers_slot_when_the_two_ends_differ` covers
 it with the slots deliberately different.
+
+### 13.17 `timestamp` carries no replay protection
+
+§6.1 said the 12-byte `timestamp` in `enc_ident` was TAI64N "for replay
+rejection", after WireGuard. No implementation ever sent a real value, and no
+responder checked one: initiators wrote zeros. The Dec 2026 review flagged the
+gap. Implementing the claim would not have helped, because §12.5 makes a
+`HandshakeInit` forgeable from public keys alone. `enc_ident` is keyed only by
+`ss_s`, which anyone holding `S_r` can produce, and the only identity inside it
+is `peer_id_hint`, a function of a public key.
+
+So a per-peer "reject a non-increasing timestamp" rule has two possible
+readings, and neither works:
+
+- **Raise the stored value when a `HandshakeInit` decrypts.** Anyone can then
+  send one forged `HandshakeInit` with a far-future value and lock that peer out
+  of every later handshake until the responder forgets its state.
+- **Raise it only when the session confirms (§12.6).** This is safe, but it
+  stops nothing. A replay of a captured `HandshakeInit` achieves no more than a
+  freshly forged one with any timestamp, and forging needs no capture.
+
+What a replayed or forged `HandshakeInit` can cost is already bounded
+elsewhere: under load, §9's cookies bound the decapsulation work, and §12.6 forbids a
+responder from tearing down a working session, or recording one as
+established, before a transport message authenticates. An attacker can
+complete neither the response (`ct_ss` needs `S_i`) nor the PSK. §6.1 now
+requires zeros on send and that the value be ignored on receipt. The field
+stays, so the wire format and every message size are unchanged. A future
+suite that authenticates the initiator inside its first message could give the
+field a real meaning; that would be a new suite, not a change to `0x0002`.
 
 ---
 

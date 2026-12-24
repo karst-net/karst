@@ -816,13 +816,16 @@ message KarstNetmapResponse {
   // not an Aven now. What it counted before that is still accepted.
   string traffic_audit_mapping = 31;
   // For an Aven: the traffic whose destinations an administrator asked to have
-  // recorded. Only what these list, and only for its subnet routes, may appear
-  // in AVEN_SUBNET_FLOW rows. Sent, like the two fields above, even on
+  // recorded. Only what these list may appear in AVEN_SUBNET_FLOW and
+  // AVEN_EXIT_FLOW rows. Sent, like the two fields above, even on
   // unchanged responses, and never read from a cache.
   repeated KarstTrafficAuditScope traffic_audit_scopes = 32;
   // For any node: networks in which an Aven may be recording the destinations
   // this node reaches, so that the node can tell its user. Same rules.
   repeated string traffic_audit_recorded_cidrs = 33;
+  // The offered routes among whose destinations are such networks, by route
+  // ID, so that a user can be told before consenting to an exit. Same rules.
+  repeated string traffic_audit_recorded_route_ids = 34;
 
   reserved 8;  // never assigned; reserved so the gap stops looking accidental.
   reserved 16; // was KarstTurnServer turn_servers; Karst dropped standalone TURN support in favor of Relay-only transport fallback.
@@ -1252,6 +1255,8 @@ enum KarstTrafficAuditKind {
   // Bytes one node exchanged with one destination through an Aven's subnet
   // route. Also counted in the node's AVEN_USAGE row.
   KARST_TRAFFIC_AUDIT_KIND_AVEN_SUBNET_FLOW = 3;
+  // The same through an exit route, with the host name where TLS shows one.
+  KARST_TRAFFIC_AUDIT_KIND_AVEN_EXIT_FLOW = 4;
 }
 
 // KarstTrafficAuditScope names traffic from any of `srcs` into any of
@@ -1278,7 +1283,7 @@ message KarstTrafficAuditRow {
   uint64 bytes_in = 4;
   uint64 bytes_out = 5;
 
-  // The rest is set on AVEN_SUBNET_FLOW rows only. Connections to the same
+  // The rest is set on *_FLOW rows only. Connections to the same
   // address, port and protocol within a window are one row.
 
   // 4 or 16 bytes, as the node addressed it.
@@ -1290,6 +1295,11 @@ message KarstTrafficAuditRow {
   // First and last packet within the window, in UTC microseconds.
   int64 first_seen_us = 9;
   int64 last_seen_us = 10;
+  // AVEN_EXIT_FLOW only: the server name in the TLS ClientHello, in lower case
+  // and without a trailing dot. It is what the client claimed. Empty for other
+  // protocols, including QUIC. Different names at one address are different
+  // rows.
+  string sni_host = 11;
 }
 
 message KarstTrafficAuditAck {

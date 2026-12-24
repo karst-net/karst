@@ -9,12 +9,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	pb "google.golang.org/protobuf/proto"
 
 	"github.com/netbirdio/netbird/management/internals/karst/node"
+	"github.com/netbirdio/netbird/management/internals/karst/policy"
 	"github.com/netbirdio/netbird/management/internals/karst/trafficaudit"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
@@ -133,30 +135,39 @@ func TestTrafficAuditIsOfferedToAvensOnly(t *testing.T) {
 
 func TestDestinationsAreRecordedOnlyByAvensAndDisclosedToTheirUsers(t *testing.T) {
 	const aven, client = proto.KarstRouteRole_KARST_ROUTE_ROLE_AVEN, proto.KarstRouteRole_KARST_ROUTE_ROLE_RECIPIENT
-	const subnet, exit = proto.KarstRouteKind_KARST_ROUTE_KIND_SUBNET, proto.KarstRouteKind_KARST_ROUTE_KIND_EXIT
-	compiled := compiledPolicy{
-		scopes:   []*proto.KarstTrafficAuditScope{{Srcs: []string{"n"}, DstCidrs: []string{"10.0.0.0/24"}}},
-		recorded: []string{"10.0.0.0/24", "10.9.0.0/24"},
+	audited := func(cidr, aven string) policy.AuditedNetwork {
+		return policy.AuditedNetwork{Prefix: netip.MustParsePrefix(cidr), Aven: aven}
 	}
-	offer := func(store *fakeTrafficAudit, route *proto.KarstRouteOffer) *proto.KarstNetmapResponse {
-		resp := &proto.KarstNetmapResponse{Routes: []*proto.KarstRouteOffer{route}}
+	scopes := []*proto.KarstTrafficAuditScope{{Srcs: []string{"n"}, DstCidrs: []string{"10.0.0.0/24"}}}
+	offer := func(store *fakeTrafficAudit, recorded []policy.AuditedNetwork, routes ...*proto.KarstRouteOffer) *proto.KarstNetmapResponse {
+		resp := &proto.KarstNetmapResponse{Routes: routes}
 		before := NetmapVersion(resp)
-		(&NetmapHandler{TrafficAudit: store}).offerTrafficAudit(context.Background(), "self", "acct", resp, compiled)
+		(&NetmapHandler{TrafficAudit: store}).offerTrafficAudit(context.Background(), "self", "acct", resp, compiledPolicy{scopes: scopes, recorded: recorded})
 		require.Equal(t, before, NetmapVersion(resp))
 		return resp
 	}
+	from := func(id, aven, prefix string) *proto.KarstRouteOffer {
+		return &proto.KarstRouteOffer{RouteId: id, Role: client, AvenId: []byte(aven), Prefix: prefix}
+	}
+	two := []policy.AuditedNetwork{audited("10.0.0.0/24", ""), audited("10.9.0.0/24", "")}
 
-	got := offer(&fakeTrafficAudit{}, &proto.KarstRouteOffer{Role: aven, Kind: subnet, AvenId: []byte("self"), Prefix: "10.0.0.0/16"})
-	require.Equal(t, compiled.scopes, got.GetTrafficAuditScopes())
+	got := offer(&fakeTrafficAudit{}, two, &proto.KarstRouteOffer{RouteId: "r", Role: aven, AvenId: []byte("self"), Prefix: "10.0.0.0/16"})
+	require.Equal(t, scopes, got.GetTrafficAuditScopes())
 	require.Empty(t, got.GetTrafficAuditRecordedCidrs(), "it does not record itself")
 
-	got = offer(&fakeTrafficAudit{err: errors.New("database is down")}, &proto.KarstRouteOffer{Role: client, Kind: subnet, AvenId: []byte("other"), Prefix: "10.0.0.0/8"})
+	got = offer(&fakeTrafficAudit{err: errors.New("database is down")}, two, from("r", "other", "10.0.0.0/8"))
 	require.Empty(t, got.GetTrafficAuditScopes())
 	require.Equal(t, []string{"10.0.0.0/24", "10.9.0.0/24"}, got.GetTrafficAuditRecordedCidrs())
+	require.Equal(t, []string{"r"}, got.GetTrafficAuditRecordedRouteIds())
 
-	got = offer(&fakeTrafficAudit{}, &proto.KarstRouteOffer{Role: client, Kind: subnet, AvenId: []byte("other"), Prefix: "10.0.0.128/25"})
-	require.Equal(t, []string{"10.0.0.0/24"}, got.GetTrafficAuditRecordedCidrs(), "only networks with a route")
+	got = offer(&fakeTrafficAudit{}, two, from("r", "other", "10.0.0.128/25"), from("elsewhere", "other", "10.1.0.0/24"))
+	require.Equal(t, []string{"10.0.0.128/25"}, got.GetTrafficAuditRecordedCidrs(), "only what the route reaches")
+	require.Equal(t, []string{"r"}, got.GetTrafficAuditRecordedRouteIds())
 
-	got = offer(&fakeTrafficAudit{}, &proto.KarstRouteOffer{Role: client, Kind: exit, AvenId: []byte("other"), Prefix: "0.0.0.0/0"})
-	require.Empty(t, got.GetTrafficAuditRecordedCidrs(), "exits are not recorded")
+	exits := []*proto.KarstRouteOffer{from("exit-1", "one", "0.0.0.0/0"), from("exit-2", "two", "0.0.0.0/0")}
+	got = offer(&fakeTrafficAudit{}, []policy.AuditedNetwork{audited("0.0.0.0/0", "two")}, exits...)
+	require.Equal(t, []string{"0.0.0.0/0"}, got.GetTrafficAuditRecordedCidrs())
+	require.Equal(t, []string{"exit-2"}, got.GetTrafficAuditRecordedRouteIds(), "the other exit does not record")
+	got = offer(&fakeTrafficAudit{}, nil, exits...)
+	require.Empty(t, got.GetTrafficAuditRecordedRouteIds())
 }

@@ -49,6 +49,9 @@ func (h *handler) validateRegistryGrants(ctx context.Context, accountID, documen
 				out := map[string]policy.Grant{}
 				for _, g := range grants {
 					if strings.HasPrefix(g.ID, "estavelle-exit-") {
+						// Whether to record destinations is no setting of the
+						// service, so it can only be edited here.
+						g.Audit = false
 						out[g.ID] = g
 					}
 				}

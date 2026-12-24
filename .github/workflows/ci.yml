@@ -639,7 +639,7 @@ jobs:
           # not by count — the slowest of the original 27 tests took 1000x longer
           # than the fastest. Each shard lands at roughly the same total.
           declare -A shards
-          shards[1]="one_gateway_serves_a_subnet_and_exit_without_combining_client_consent overlapping_pushes_under_control_plane_load_still_converge_to_the_final_state a_subscriber_behind_carrier_grade_nat_reaches_a_public_peer a_recipient_reaches_the_internet_only_after_locally_consenting_to_an_exit_offer an_aven_reports_what_each_node_sent_through_it"
+          shards[1]="one_gateway_serves_a_subnet_and_exit_without_combining_client_consent overlapping_pushes_under_control_plane_load_still_converge_to_the_final_state a_subscriber_behind_carrier_grade_nat_reaches_a_public_peer a_recipient_reaches_the_internet_only_after_locally_consenting_to_an_exit_offer an_aven_reports_what_each_node_sent_through_it an_exit_aven_reports_the_hosts_a_node_asked_for"
           shards[2]="a_node_resolves_its_peer_by_mesh_name_before_connecting a_symmetric_nat_reaches_a_port_restricted_peer_that_can_map_a_port exit_node_consent_survives_a_daemon_crash_and_restart an_ssh_policy_denies_what_the_acl_alone_would_permit a_recipients_route_follows_its_effective_gateway_to_a_standby route_changes_converge_through_push_not_restart two_nodes_on_one_home_network_go_direct_over_the_lan an_offline_ceremony_excludes_an_uncovered_peer_from_a_running_aquifer a_relayed_session_survives_its_relay_being_replaced"
           shards[3]="a_node_with_no_udp_at_all_still_carries_traffic_over_the_relay a_symmetric_nat_reaches_an_address_restricted_peer_directly a_symmetric_nat_reaches_a_reachable_peer_directly a_revoked_peer_loses_its_session_inside_the_deprovisioning_budget a_recipient_reaches_a_subnet_entirely_through_its_peers_gateway_forwarding a_gateway_reports_forwarding_that_another_tables_drop_policy_discards a_symmetric_nat_with_an_explicit_mapping_reaches_another_symmetric_nat_directly two_nodes_meet_on_the_relay_and_end_up_direct"
           shards[4]="an_ipv6_only_node_behind_nat64_reaches_an_ipv4_mesh an_exit_moves_to_its_avens_replacement_without_leaving_the_tunnel selecting_one_ip_familys_exit_route_does_not_activate_the_other a_selected_exit_fails_closed_until_its_session_is_up two_nodes_on_two_relays_reach_each_other two_symmetric_nats_stay_on_the_relay_until_port_prediction_lands ipv6_gateway_forwards_specific_and_default_prefixes_with_independent_consent"
@@ -837,6 +837,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with: { command: check }
+
+  # cargo-deny and govulncheck cover the Rust and Go dependencies. Nothing
+  # checked the web workspace's npm packages until this job. osv-scanner
+  # matches web/pnpm-lock.yaml against the OSV database and fails on any known
+  # advisory, dev-only packages included, since those run on every build.
+  #
+  # Only the pnpm lockfile. Cargo.lock and the go.sum files already have
+  # stricter gates with their own reviewed exceptions, and govulncheck.sh
+  # deliberately fails only on vulnerabilities our code calls. A second
+  # scanner over them would fail on exactly the findings those gates accept.
+  #
+  # Installed with `go install` at a fixed version, so the Go checksum
+  # database verifies what runs. Exit 1 is a finding; any other non-zero
+  # status (the OSV API unreachable, nothing scanned) fails the job too.
+  npm-vulns:
+    name: Web dependency vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Install osv-scanner
+        run: |
+          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.8.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: No known vulnerabilities in the web lockfile
+        run: osv-scanner scan source --lockfile web/pnpm-lock.yaml
 
   # The control plane is a vendored fork plus Karst's own packages under
   # management/internals/karst. Without this job none of it runs in CI — which
@@ -1347,6 +1376,7 @@ jobs:
       - run: cargo fuzz run fragment_header    -- -max_total_time=60
       - run: cargo fuzz run reassembly         -- -max_total_time=120
       - run: cargo fuzz run handshake_respond  -- -max_total_time=180 -max_len=4096
+      - run: cargo fuzz run client_hello       -- -max_total_time=60
 
   # The fuzz job above pins RUSTUP_TOOLCHAIN to nightly-2026-10-31 because
   # nightly-2026-11-01 broke zbus with E0391, and nothing was otherwise

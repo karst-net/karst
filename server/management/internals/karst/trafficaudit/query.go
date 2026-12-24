@@ -29,8 +29,8 @@ type Query struct {
 	// NodeID and ReporterID are optional exact filters.
 	NodeID, ReporterID string
 	// Kind, DestinationIP and DestinationPort (0 for any) are too.
-	Kind, DestinationIP string
-	DestinationPort     uint16
+	Kind, DestinationIP, SNIHost string
+	DestinationPort              uint16
 	// Cursor continues a listing; it is the value List returned.
 	Cursor string
 	Limit  int
@@ -85,6 +85,9 @@ func (s *Store) List(ctx context.Context, q Query) ([]Sample, string, error) {
 	}
 	if q.DestinationIP != "" {
 		db = db.Where("destination_ip = ?", q.DestinationIP)
+	}
+	if q.SNIHost != "" {
+		db = db.Where("sni_host = ?", q.SNIHost)
 	}
 	if q.DestinationPort != 0 {
 		db = db.Where("destination_port = ?", q.DestinationPort)

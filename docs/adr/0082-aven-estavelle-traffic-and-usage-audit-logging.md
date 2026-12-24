@@ -166,7 +166,8 @@ that answer, not a reach for the first question through a side door.
 
 §1–§7 below are the accepted design. Use case 3 is implemented
 (`estavelle_usage` and `aven_usage`: per-node bytes and times, no destination
-data), and so is use case 1 (`aven_subnet_flow`). Use case 2 follows separately.
+data), use case 1 (`aven_subnet_flow`) and use case 2 (`aven_exit_flow`), the
+last without §2's optional DNS query names.
 
 These details were refined while implementing it:
 
@@ -200,9 +201,22 @@ These details were refined while implementing it:
   connection. The cost is a table lookup per packet, for audited traffic only.
 - **An administrator asks for destinations on a policy grant** (`"audit": true`
   with `networks`, ADR-0064). The Aven's operator must also have configured
-  `[traffic_audit]`; neither can turn it on alone. The policy refuses `audit` on
-  `0.0.0.0/0` and `::/0` until use case 2 exists. The Aven learns the audited
+  `[traffic_audit]`; neither can turn it on alone. The Aven learns the audited
   scopes from the netmap, never from its cache.
+- **An exit is audited through the grant that permits it, not through its route
+  offer.** One mechanism then serves both use cases, and an administrator can
+  limit it to some groups or ports. A grant for `0.0.0.0/0` covers subnets too.
+  The kind of route decides the kind of record.
+- **The host name is read in the same datapath, from TLS over TCP on any port.**
+  The Aven puts the start of each audited connection back together until the
+  `ClientHello` is complete, at most 8 KiB, because one with a post-quantum key
+  share seldom fits a packet. It keeps nothing else of it. QUIC is not read: its
+  handshake is encrypted with a key anyone can derive, but taking that apart is
+  more than §2's "one inspected packet". Those connections are recorded without
+  a name.
+- **DNS query names (§2) are not captured.** Karst cannot tell a resolver that
+  an administrator operates from a public one, and §2 names no setting that
+  says which it is. That needs a decision first.
 - **Only destinations the node contacted are recorded.** A connection opened
   from the subnet is counted in `aven_usage`, but its other end is not a
   destination the node chose, and the node's replies must not make it look like
@@ -211,8 +225,9 @@ These details were refined while implementing it:
   keeps 4,096 per node and 65,536 in all; beyond that the window carries a
   `destinations_omitted` gap. Forwarding and `aven_usage` are unaffected.
 - **The device is told, not only the documentation (§7).** The netmap names the
-  networks where a node's destinations may be recorded, and `karst status`
-  shows them.
+  networks and routes where a node's destinations may be recorded. `karst
+  status` shows the networks, and `karst aven exit list` says it of each exit
+  before the user consents to one.
 
 ### 1. A separate, purpose-built audit store — not an extension of ADR-0050's ledger
 

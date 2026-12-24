@@ -151,7 +151,7 @@ func (s *Store) Create(ctx context.Context, service Service) (*Service, error) {
 		if count != 1 {
 			return fmt.Errorf("%w: ponor_id is not registered in this account", ErrInvalid)
 		}
-		if err := s.configureAccess(ctx, tx, service); err != nil {
+		if err := s.configureAccess(ctx, tx, service, false); err != nil {
 			return err
 		}
 		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&service)
@@ -213,7 +213,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 			}
 			return err
 		}
-		if err := clearManagedExit(tx, current); err != nil {
+		if _, err := clearManagedExit(tx, current); err != nil {
 			return err
 		}
 		if current.AccessManaged {
@@ -277,13 +277,14 @@ func (s *Store) Retarget(ctx context.Context, id, interimID, targetPonorID strin
 		// interim's row goes first: configureAccess refuses a backend another
 		// service still claims. Its access is not withdrawn: current takes it
 		// over below, in this same transaction.
-		if err := clearManagedExit(tx, interim); err != nil {
+		if _, err := clearManagedExit(tx, interim); err != nil {
 			return err
 		}
 		if err := tx.Where("account_id = ? AND id = ?", account, interimID).Delete(&Service{}).Error; err != nil {
 			return err
 		}
-		if err := clearManagedExit(tx, current); err != nil {
+		audit, err := clearManagedExit(tx, current)
+		if err != nil {
 			return err
 		}
 		withdrawn := BackendAccess{AccountID: account, EstavelleID: current.PonorID, Groups: []string{}}
@@ -293,7 +294,7 @@ func (s *Store) Retarget(ctx context.Context, id, interimID, targetPonorID strin
 		expected := current.Revision
 		current.PonorID = targetPonorID
 		current.Revision++
-		if err := s.configureAccess(ctx, tx, current); err != nil {
+		if err := s.configureAccess(ctx, tx, current, audit); err != nil {
 			return err
 		}
 		result := tx.Model(&Service{}).Where("account_id = ? AND id = ? AND revision = ?", account, id, expected).

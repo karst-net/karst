@@ -20,7 +20,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -37,10 +37,10 @@ use karst_tun::ip;
 use karst_usage_report::Destination;
 
 use crate::config::Config;
+use crate::destinations::{self, Destinations};
 use crate::filetransfer;
 use crate::filter::{Direction, Verdict};
 use crate::routing::PeerIndex;
-use crate::traffic_audit::ForwardedTo;
 
 /// How a datagram reaches its peer.
 ///
@@ -447,9 +447,9 @@ struct Forwarding {
     routes: Vec<(crate::routing::Prefix, crate::route_offer::Kind)>,
     /// By peer index. `None` for a peer without a server-assigned handle.
     peers: Vec<Option<Arc<ForwardedBytes>>>,
-    /// Whose destinations to record, on subnet routes only.
+    /// Whose destinations to record.
     audited: crate::filter::AuditScopes,
-    limit: Arc<DestinationLimit>,
+    limit: Arc<destinations::Limit>,
 }
 
 /// Bytes of IP packets forwarded for one node, since last drained.
@@ -459,142 +459,6 @@ struct ForwardedBytes {
     to_node: AtomicU64,
     /// Empty unless an administrator asked for this node's destinations.
     destinations: Mutex<Destinations>,
-}
-
-#[derive(Default)]
-struct Destinations {
-    contacted: HashMap<Destination, Exchanged>,
-    /// Connections opened from the subnet, by their far end and the node's own
-    /// port, and when last used. The node's replies to them must not look like
-    /// the node contacting that far end.
-    opened_there: HashMap<(Destination, u16), u64>,
-}
-
-/// Bytes exchanged with one destination since last drained.
-struct Exchanged {
-    from_node: u64,
-    to_node: u64,
-    first_ms: u64,
-    last_ms: u64,
-}
-
-const IPPROTO_TCP: u8 = 6;
-
-/// Destinations kept for one node, so that one scanning a subnet does not use
-/// up the room of the others.
-const MAX_DESTINATIONS_PER_NODE: usize = 4096;
-/// Destinations kept for all nodes together.
-const MAX_DESTINATIONS: usize = 65_536;
-/// How long a silent destination or connection is remembered: as long as
-/// `flow.rs` lets a reply pass.
-const DESTINATION_IDLE_MS: u64 = 120_000;
-
-#[derive(Default)]
-struct DestinationLimit {
-    held: AtomicUsize,
-    omitted: AtomicBool,
-}
-
-impl DestinationLimit {
-    fn admit(&self, held_for_node: usize) -> bool {
-        let mut admitted = held_for_node < MAX_DESTINATIONS_PER_NODE;
-        if admitted && self.held.fetch_add(1, Ordering::Relaxed) >= MAX_DESTINATIONS {
-            self.held.fetch_sub(1, Ordering::Relaxed);
-            admitted = false;
-        }
-        if !admitted {
-            self.omitted.store(true, Ordering::Relaxed);
-        }
-        admitted
-    }
-}
-
-impl ForwardedBytes {
-    /// Count a packet towards the destination `to`. `node_port` is the node's
-    /// own, and `opening` whether the packet may be the first of a connection.
-    #[allow(clippy::too_many_arguments)]
-    fn exchanged(
-        &self,
-        dir: Direction,
-        to: Destination,
-        node_port: u16,
-        opening: bool,
-        len: u64,
-        now_ms: u64,
-        limit: &DestinationLimit,
-    ) {
-        let mut table = Engine::lock(&self.destinations);
-        let Destinations {
-            contacted,
-            opened_there,
-        } = &mut *table;
-        if let Some(last) = opened_there.get_mut(&(to, node_port)) {
-            if now_ms.saturating_sub(*last) <= DESTINATION_IDLE_MS {
-                *last = now_ms;
-                return;
-            }
-            opened_there.remove(&(to, node_port));
-        }
-        if !contacted.contains_key(&to) {
-            // While that table is full, a packet from the node may be a reply
-            // to a connection missing from it.
-            let certain = opened_there.len() < MAX_DESTINATIONS_PER_NODE;
-            if dir == Direction::Out {
-                if opening && certain {
-                    opened_there.insert((to, node_port), now_ms);
-                }
-                return;
-            }
-            if !certain {
-                limit.omitted.store(true, Ordering::Relaxed);
-                return;
-            }
-            if !limit.admit(contacted.len()) {
-                return;
-            }
-        }
-        let entry = contacted.entry(to).or_insert(Exchanged {
-            from_node: 0,
-            to_node: 0,
-            first_ms: now_ms,
-            last_ms: now_ms,
-        });
-        if entry.from_node == 0 && entry.to_node == 0 {
-            entry.first_ms = now_ms;
-        }
-        entry.last_ms = entry.last_ms.max(now_ms);
-        let bytes = match dir {
-            Direction::In => &mut entry.from_node,
-            Direction::Out => &mut entry.to_node,
-        };
-        *bytes = bytes.saturating_add(len);
-    }
-
-    /// Destinations used since the last drain. The table keeps them until they
-    /// have been silent for a while, so that a download in which the node sends
-    /// nothing for a window still counts.
-    fn drain_destinations(&self, now_ms: u64, limit: &DestinationLimit) -> Vec<ForwardedTo> {
-        let mut out = Vec::new();
-        let recent = |last: u64| now_ms.saturating_sub(last) <= DESTINATION_IDLE_MS;
-        let mut table = Engine::lock(&self.destinations);
-        table.opened_there.retain(|_, last| recent(*last));
-        let before = table.contacted.len();
-        table.contacted.retain(|destination, entry| {
-            if entry.from_node != 0 || entry.to_node != 0 {
-                out.push(ForwardedTo {
-                    destination: *destination,
-                    from_node: std::mem::take(&mut entry.from_node),
-                    to_node: std::mem::take(&mut entry.to_node),
-                    first_ago: Duration::from_millis(now_ms.saturating_sub(entry.first_ms)),
-                    last_ago: Duration::from_millis(now_ms.saturating_sub(entry.last_ms)),
-                });
-            }
-            recent(entry.last_ms)
-        });
-        let dropped = before.saturating_sub(table.contacted.len());
-        limit.held.fetch_sub(dropped, Ordering::Relaxed);
-        out
-    }
 }
 
 /// Every counter a roster refers to, by node handle. Held apart from the peer
@@ -607,7 +471,7 @@ struct ForwardedUsage {
     by_node: ForwardedByNode,
     /// As the control plane sent them; compiled for each roster's peers.
     scopes: Vec<karst_control_client::transport::pb::KarstTrafficAuditScope>,
-    limit: Arc<DestinationLimit>,
+    limit: Arc<destinations::Limit>,
 }
 
 impl Roster {
@@ -639,9 +503,6 @@ impl Roster {
             Direction::Out => &bytes.to_node,
         }
         .fetch_add(len, Ordering::Relaxed);
-        if *kind != crate::route_offer::Kind::Subnet {
-            return;
-        }
         // Always `Some` here: the policy refuses a packet without them.
         let Some(ports) = ip::ports(packet) else {
             return;
@@ -651,15 +512,23 @@ impl Roster {
             Direction::Out => (ports.source, ports.destination),
         };
         if forwarding.audited.cover(peer, far_end, port) {
-            let to = Destination {
-                ip: far_end,
-                port,
-                protocol: ports.protocol,
+            let tcp = ports.protocol == 6;
+            let counted = destinations::Packet {
+                dir,
+                to: Destination {
+                    ip: far_end,
+                    port,
+                    protocol: ports.protocol,
+                },
+                node_port,
+                exit: *kind == crate::route_offer::Kind::Exit,
+                // Only TCP says which packet is the first.
+                opening: !tcp || ip::opens_tcp(packet),
+                segment: ip::tcp_payload(packet),
+                len,
+                now_ms,
             };
-            // Only TCP says which packet is the first.
-            let opening = ports.protocol != IPPROTO_TCP || ip::opens_tcp(packet);
-            let limit = &forwarding.limit;
-            bytes.exchanged(dir, to, node_port, opening, len, now_ms, limit);
+            Engine::lock(&bytes.destinations).count(&counted, &forwarding.limit);
         }
     }
 }
@@ -751,6 +620,8 @@ pub struct Engine {
     /// Networks where this node's own destinations may be recorded by an Aven,
     /// for `karst status` to tell its user (ADR-0082).
     recorded_networks: Mutex<Vec<String>>,
+    /// The offered routes that lead there, by ID.
+    recorded_routes: Mutex<Vec<String>>,
 }
 
 /// How many resolved transfers [`Engine::file_transfer_receipts`] remembers
@@ -784,6 +655,7 @@ impl Engine {
             dns_affinity: crate::zone_route::DnsAffinityCache::default(),
             forwarded: Mutex::new(None),
             recorded_networks: Mutex::new(Vec::new()),
+            recorded_routes: Mutex::new(Vec::new()),
         }
     }
 
@@ -810,8 +682,10 @@ impl Engine {
         self.reconfigure(&config);
     }
 
-    /// Networks where an Aven may record this node's destinations.
-    pub fn set_recorded_networks(&self, networks: &[String]) {
+    /// Networks where an Aven may record this node's destinations, and the IDs
+    /// of the offered routes that lead there.
+    pub fn set_recorded_networks(&self, networks: &[String], routes: &[String]) {
+        *Self::lock(&self.recorded_routes) = routes.to_vec();
         let mut current = Self::lock(&self.recorded_networks);
         if *current != networks {
             if !networks.is_empty() {
@@ -828,6 +702,12 @@ impl Engine {
     #[must_use]
     pub fn recorded_networks(&self) -> Vec<String> {
         Self::lock(&self.recorded_networks).clone()
+    }
+
+    /// See [`Self::set_recorded_networks`].
+    #[must_use]
+    pub fn recorded_routes(&self) -> Vec<String> {
+        Self::lock(&self.recorded_routes).clone()
     }
 
     /// What was forwarded for each node since the last call. Nodes and
@@ -847,18 +727,17 @@ impl Engine {
                     out.usage.push((*id, from_node, to_node));
                 }
                 out.destinations.extend(
-                    bytes
-                        .drain_destinations(now_ms, limit)
+                    Self::lock(&bytes.destinations)
+                        .drain(now_ms, limit)
                         .into_iter()
                         .map(|to| (*id, to)),
                 );
                 if departed {
-                    let held = Self::lock(&bytes.destinations).contacted.len();
-                    limit.held.fetch_sub(held, Ordering::Relaxed);
+                    Self::lock(&bytes.destinations).release(limit);
                 }
                 !departed
             });
-            out.destinations_omitted = limit.omitted.swap(false, Ordering::Relaxed);
+            out.destinations_omitted = limit.take_omitted();
         }
         out
     }

@@ -10,6 +10,7 @@ processes attacker-controlled bytes before anything is verified.
 | `reassembly` | Reassembler (§9.1) — asserts the DoS invariants continuously |
 | `handshake_respond` | `respond()` (§6.1) — ML-KEM decap and AEAD on unauthenticated bytes |
 | `dns_message` | KarstDNS client and upstream DNS wire decoder |
+| `client_hello` | The TLS server-name reader of an audited exit Aven |
 
 ## Seed the corpus first
 
@@ -25,7 +26,7 @@ tests nothing is worse than none, because it reads as assurance.
 ## Long runs
 
 ```sh
-for t in fragment_header reassembly handshake_respond dns_message; do
+for t in fragment_header reassembly handshake_respond dns_message client_hello; do
     cargo +nightly fuzz run "$t" -- -max_total_time=1920 -workers=15 -jobs=15 -max_len=4096 &
 done
 ```

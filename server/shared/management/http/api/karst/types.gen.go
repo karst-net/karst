@@ -1721,6 +1721,7 @@ func (e TrafficAuditGapReasons) Valid() bool {
 
 // Defines values for TrafficAuditRecordKind.
 const (
+	TrafficAuditRecordKindAvenExitFlow   TrafficAuditRecordKind = "aven_exit_flow"
 	TrafficAuditRecordKindAvenSubnetFlow TrafficAuditRecordKind = "aven_subnet_flow"
 	TrafficAuditRecordKindAvenUsage      TrafficAuditRecordKind = "aven_usage"
 	TrafficAuditRecordKindEstavelleUsage TrafficAuditRecordKind = "estavelle_usage"
@@ -1729,6 +1730,8 @@ const (
 // Valid indicates whether the value is a known member of the TrafficAuditRecordKind enum.
 func (e TrafficAuditRecordKind) Valid() bool {
 	switch e {
+	case TrafficAuditRecordKindAvenExitFlow:
+		return true
 	case TrafficAuditRecordKindAvenSubnetFlow:
 		return true
 	case TrafficAuditRecordKindAvenUsage:
@@ -2096,6 +2099,7 @@ func (e StartRolloutJSONBodyAcknowledge) Valid() bool {
 
 // Defines values for ListTrafficAuditParamsKind.
 const (
+	ListTrafficAuditParamsKindAvenExitFlow   ListTrafficAuditParamsKind = "aven_exit_flow"
 	ListTrafficAuditParamsKindAvenSubnetFlow ListTrafficAuditParamsKind = "aven_subnet_flow"
 	ListTrafficAuditParamsKindAvenUsage      ListTrafficAuditParamsKind = "aven_usage"
 	ListTrafficAuditParamsKindEstavelleUsage ListTrafficAuditParamsKind = "estavelle_usage"
@@ -2104,6 +2108,8 @@ const (
 // Valid indicates whether the value is a known member of the ListTrafficAuditParamsKind enum.
 func (e ListTrafficAuditParamsKind) Valid() bool {
 	switch e {
+	case ListTrafficAuditParamsKindAvenExitFlow:
+		return true
 	case ListTrafficAuditParamsKindAvenSubnetFlow:
 		return true
 	case ListTrafficAuditParamsKindAvenUsage:
@@ -2135,6 +2141,7 @@ func (e ExportTrafficAuditParamsFormat) Valid() bool {
 
 // Defines values for ExportTrafficAuditParamsKind.
 const (
+	ExportTrafficAuditParamsKindAvenExitFlow   ExportTrafficAuditParamsKind = "aven_exit_flow"
 	ExportTrafficAuditParamsKindAvenSubnetFlow ExportTrafficAuditParamsKind = "aven_subnet_flow"
 	ExportTrafficAuditParamsKindAvenUsage      ExportTrafficAuditParamsKind = "aven_usage"
 	ExportTrafficAuditParamsKindEstavelleUsage ExportTrafficAuditParamsKind = "estavelle_usage"
@@ -2143,6 +2150,8 @@ const (
 // Valid indicates whether the value is a known member of the ExportTrafficAuditParamsKind enum.
 func (e ExportTrafficAuditParamsKind) Valid() bool {
 	switch e {
+	case ExportTrafficAuditParamsKindAvenExitFlow:
+		return true
 	case ExportTrafficAuditParamsKindAvenSubnetFlow:
 		return true
 	case ExportTrafficAuditParamsKindAvenUsage:
@@ -4000,7 +4009,7 @@ type TrafficAuditExport struct {
 type TrafficAuditGap struct {
 	End time.Time `json:"end"`
 
-	// Reasons not_received: no report covers this period. unclean_restart: the reporter stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing. destinations_omitted: there were too many destinations to keep, so some aven_subnet_flow records are missing.
+	// Reasons not_received: no report covers this period. unclean_restart: the reporter stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing. destinations_omitted: there were too many destinations to keep, so some aven_subnet_flow or aven_exit_flow records are missing.
 	Reasons []TrafficAuditGapReasons `json:"reasons"`
 	Start   time.Time                `json:"start"`
 }
@@ -4029,7 +4038,7 @@ type TrafficAuditRecord struct {
 	// BytesOut Exact decimal bytes the reporter sent to the node
 	BytesOut string `json:"bytes_out"`
 
-	// DestinationIp The address as the node used it. This and the fields below are present on aven_subnet_flow records only.
+	// DestinationIp The address as the node used it. This and the fields below are present on aven_subnet_flow and aven_exit_flow records only.
 	DestinationIp *string `json:"destination_ip,omitempty"`
 
 	// DestinationPort 0 for a protocol without ports.
@@ -4038,7 +4047,7 @@ type TrafficAuditRecord struct {
 	// FirstSeen First packet within the window
 	FirstSeen *time.Time `json:"first_seen,omitempty"`
 
-	// Kind Bytes in an aven_subnet_flow record are also part of the same node's aven_usage record.
+	// Kind Bytes in an aven_subnet_flow or aven_exit_flow record are also part of the same node's aven_usage record.
 	Kind TrafficAuditRecordKind `json:"kind"`
 
 	// LastSeen Last packet within the window
@@ -4055,6 +4064,9 @@ type TrafficAuditRecord struct {
 	ReporterId   string                         `json:"reporter_id"`
 	ReporterType TrafficAuditRecordReporterType `json:"reporter_type"`
 
+	// SniHost On aven_exit_flow records only: the server name in the TLS handshake, as the client claimed it. Absent for other protocols, including HTTP/3. With Encrypted Client Hello it can be the name of a shared front end.
+	SniHost *string `json:"sni_host,omitempty"`
+
 	// WindowEnd By the reporter's clock.
 	WindowEnd time.Time `json:"window_end"`
 
@@ -4062,7 +4074,7 @@ type TrafficAuditRecord struct {
 	WindowStart time.Time `json:"window_start"`
 }
 
-// TrafficAuditRecordKind Bytes in an aven_subnet_flow record are also part of the same node's aven_usage record.
+// TrafficAuditRecordKind Bytes in an aven_subnet_flow or aven_exit_flow record are also part of the same node's aven_usage record.
 type TrafficAuditRecordKind string
 
 // TrafficAuditRecordReporterType defines model for TrafficAuditRecord.ReporterType.
@@ -4486,8 +4498,11 @@ type ListTrafficAuditParams struct {
 	ReporterId *string                     `form:"reporter_id,omitempty" json:"reporter_id,omitempty"`
 	Kind       *ListTrafficAuditParamsKind `form:"kind,omitempty" json:"kind,omitempty"`
 
-	// DestinationIp One exact address. Only aven_subnet_flow records have destinations.
-	DestinationIp   *string `form:"destination_ip,omitempty" json:"destination_ip,omitempty"`
+	// DestinationIp One exact address. Only aven_subnet_flow and aven_exit_flow records have destinations.
+	DestinationIp *string `form:"destination_ip,omitempty" json:"destination_ip,omitempty"`
+
+	// SniHost One exact host name.
+	SniHost         *string `form:"sni_host,omitempty" json:"sni_host,omitempty"`
 	DestinationPort *int    `form:"destination_port,omitempty" json:"destination_port,omitempty"`
 	Limit           *int    `form:"limit,omitempty" json:"limit,omitempty"`
 
@@ -4509,8 +4524,11 @@ type ExportTrafficAuditParams struct {
 	ReporterId *string                       `form:"reporter_id,omitempty" json:"reporter_id,omitempty"`
 	Kind       *ExportTrafficAuditParamsKind `form:"kind,omitempty" json:"kind,omitempty"`
 
-	// DestinationIp One exact address. Only aven_subnet_flow records have destinations.
-	DestinationIp   *string `form:"destination_ip,omitempty" json:"destination_ip,omitempty"`
+	// DestinationIp One exact address. Only aven_subnet_flow and aven_exit_flow records have destinations.
+	DestinationIp *string `form:"destination_ip,omitempty" json:"destination_ip,omitempty"`
+
+	// SniHost One exact host name.
+	SniHost         *string `form:"sni_host,omitempty" json:"sni_host,omitempty"`
 	DestinationPort *int    `form:"destination_port,omitempty" json:"destination_port,omitempty"`
 }
 

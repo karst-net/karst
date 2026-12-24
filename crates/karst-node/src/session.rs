@@ -1537,6 +1537,8 @@ fn derive_initiator_randomness(seed: &[u8; 32], attempt: u32) -> InitiatorRandom
         e_kem_seed: [0; 64],
 
         encap_rand: [0; 32],
+        // §6.1: always zeros. It is no replay defence, because anyone can
+        // forge a HandshakeInit (§12.5, §13.17).
         timestamp: [0; 12],
     };
     let d = hash::Algorithm::Sha512.digest(&[b"Karst initiator e_kem_seed v1", seed, &att]);
@@ -1630,6 +1632,17 @@ mod tests {
     /// with `seed = bytes(range(32))`). They pin the derivation so a change
     /// to it is deliberate, and they cover attempt 257, which the old
     /// low-byte-only derivation could not tell apart from attempt 1.
+    /// §6.1, §13.17: the initiator always sends an all-zero timestamp.
+    #[test]
+    fn the_timestamp_is_always_zero() {
+        for attempt in [0, 1, 2, 255, 256, 257, u32::MAX] {
+            assert_eq!(
+                derive_initiator_randomness(&seed(), attempt).timestamp,
+                [0; 12]
+            );
+        }
+    }
+
     #[test]
     fn known_answer_vectors() {
         let r1 = derive_initiator_randomness(&seed(), 1);

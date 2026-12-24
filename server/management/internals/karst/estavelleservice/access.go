@@ -51,7 +51,9 @@ func (s *Store) AdmissionTargets(ctx context.Context) ([]AdmissionLease, error) 
 	return targets, err
 }
 
-func (s *Store) configureAccess(ctx context.Context, tx *gorm.DB, service Service) error {
+// configureAccess creates what a managed service needs. audit is what
+// clearManagedExit returned for the exit grant this one replaces.
+func (s *Store) configureAccess(ctx context.Context, tx *gorm.DB, service Service, audit bool) error {
 	if !service.AccessManaged {
 		return nil
 	}
@@ -129,7 +131,7 @@ func (s *Store) configureAccess(ctx context.Context, tx *gorm.DB, service Servic
 	if err != nil {
 		return err
 	}
-	grant := policy.Grant{ID: "estavelle-exit-" + service.ID, Name: service.ID + " internet egress", SourceGroups: service.AllowedGroups, Aven: service.AvenHandle, Networks: prefixes, Ports: "*"}
+	grant := policy.Grant{ID: "estavelle-exit-" + service.ID, Name: service.ID + " internet egress", SourceGroups: service.AllowedGroups, Aven: service.AvenHandle, Networks: prefixes, Ports: "*", Audit: audit}
 	doc.Grants = append(doc.Grants, grant)
 	for i, p := range prefixes {
 		prefix, _ := netip.ParsePrefix(p)
@@ -286,19 +288,22 @@ func (s *Store) FilterForPeer(ctx context.Context, peerID string, relays []*prot
 	return out, nil
 }
 
-func clearManagedExit(tx *gorm.DB, service Service) error {
+// clearManagedExit removes a service's exit, and says whether an administrator
+// had asked for its destinations to be recorded. That is set on the grant and
+// not on the service, so replacing the grant must carry it over.
+func clearManagedExit(tx *gorm.DB, service Service) (audit bool, err error) {
 	if !service.AccessManaged {
-		return nil
+		return audit, nil
 	}
 	doc, version, err := currentDocument(tx, service.AccountID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	kept := make([]policy.Grant, 0, len(doc.Grants))
 	changed := false
 	for _, grant := range doc.Grants {
 		if grant.ID == "estavelle-exit-"+service.ID {
-			changed = true
+			changed, audit = true, grant.Audit
 		} else {
 			kept = append(kept, grant)
 		}
@@ -306,13 +311,13 @@ func clearManagedExit(tx *gorm.DB, service Service) error {
 	if changed {
 		doc.Grants = kept
 		if err := writeDocument(tx, service.AccountID, doc, version); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if tx.Migrator().HasTable(&route.Route{}) {
-		return tx.Where("account_id = ? AND id IN ?", service.AccountID, []string{"estavelle-exit-" + service.ID + "-0", "estavelle-exit-" + service.ID + "-1"}).Delete(&route.Route{}).Error
+		return audit, tx.Where("account_id = ? AND id IN ?", service.AccountID, []string{"estavelle-exit-" + service.ID + "-0", "estavelle-exit-" + service.ID + "-1"}).Delete(&route.Route{}).Error
 	}
-	return nil
+	return audit, nil
 }
 
 func (s *Store) UpdateAccess(ctx context.Context, id string, desired Service) (*Service, error) {
@@ -331,7 +336,8 @@ func (s *Store) UpdateAccess(ctx context.Context, id string, desired Service) (*
 		if desired.Revision != current.Revision {
 			return fmt.Errorf("%w: service changed; reload before saving", ErrExists)
 		}
-		if err := clearManagedExit(tx, current); err != nil {
+		audit, err := clearManagedExit(tx, current)
+		if err != nil {
 			return err
 		}
 		current.AccessManaged = true
@@ -340,7 +346,7 @@ func (s *Store) UpdateAccess(ctx context.Context, id string, desired Service) (*
 		current.ExitIPv4 = desired.ExitIPv4
 		current.ExitIPv6 = desired.ExitIPv6
 		current.Metric = desired.Metric
-		if err := s.configureAccess(ctx, tx, current); err != nil {
+		if err := s.configureAccess(ctx, tx, current, audit); err != nil {
 			return err
 		}
 		expected := current.Revision

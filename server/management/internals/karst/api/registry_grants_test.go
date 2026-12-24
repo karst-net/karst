@@ -69,3 +69,24 @@ func TestPolicyRollbackRejectsDeletedGroup(t *testing.T) {
 	require.Contains(t, response.Body.String(), "selected group is unavailable")
 	require.Zero(t, p.writes)
 }
+
+type currentPolicy struct {
+	scanPolicy
+	document string
+}
+
+func (p currentPolicy) Current(context.Context) (*policy.Version, error) {
+	return &policy.Version{Version: 1, Document: p.document}, nil
+}
+
+// ADR-0082: an exit's service has no setting for recording destinations.
+func TestOnlyAuditCanBeEditedOnAManagedExit(t *testing.T) {
+	document := func(ports, extra string) string {
+		return `{"grants":[{"id":"estavelle-exit-eu","name":"Exit","source_groups":["g"],"networks":["0.0.0.0/0"],"ports":"` + ports + `"` + extra + `}]}`
+	}
+	account := &types.Account{Id: "a", Groups: map[string]*types.Group{"g": {ID: "g", AccountID: "a", Name: "Engineering"}}}
+	h := handler{policy: currentPolicy{document: document("*", "")}, accounts: registryAccounts{account}}
+	require.NoError(t, h.validateRegistryGrants(context.Background(), "a", document("*", `,"audit":true`)))
+	require.Error(t, h.validateRegistryGrants(context.Background(), "a", document("443", `,"audit":true`)))
+	require.Error(t, h.validateRegistryGrants(context.Background(), "a", `{"grants":[]}`))
+}

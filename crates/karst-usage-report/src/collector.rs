@@ -14,7 +14,7 @@ use prost::Message as _;
 use sha2::{Digest as _, Sha256};
 
 use crate::spool::{BatchId, Spool};
-use crate::{Destination, FlowUsage, NodeUsage};
+use crate::{Contact, FlowUsage, NodeUsage};
 
 /// Must not exceed the Go server's `trafficaudit.MaxRows`.
 const MAX_ROWS: usize = 4096;
@@ -60,7 +60,7 @@ pub fn request(body: &[u8]) -> Vec<u8> {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     /// `None` sorts first, so that a window's usage rows lead its batches.
-    destination: Option<Destination>,
+    contact: Option<Contact>,
     node_id: [u8; 32],
     account: Option<String>,
 }
@@ -122,7 +122,7 @@ impl Collector {
     pub fn add(&mut self, usage: impl IntoIterator<Item = NodeUsage>) {
         for node in usage {
             let key = Key {
-                destination: None,
+                contact: None,
                 node_id: node.node_id,
                 account: node.account.clone(),
             };
@@ -135,7 +135,7 @@ impl Collector {
     pub fn add_flows(&mut self, flows: impl IntoIterator<Item = FlowUsage>) {
         for flow in flows {
             let key = Key {
-                destination: Some(flow.destination),
+                contact: Some(flow.contact),
                 node_id: flow.usage.node_id,
                 account: flow.usage.account.clone(),
             };
@@ -207,8 +207,17 @@ impl Collector {
                             bytes_out: total.bytes_out,
                             ..Default::default()
                         };
-                        if let Some(to) = key.destination {
-                            row.kind = pb::KarstTrafficAuditKind::AvenSubnetFlow as i32;
+                        if let Some(contact) = &key.contact {
+                            let to = contact.destination;
+                            row.kind = if contact.exit {
+                                pb::KarstTrafficAuditKind::AvenExitFlow as i32
+                            } else {
+                                pb::KarstTrafficAuditKind::AvenSubnetFlow as i32
+                            };
+                            row.sni_host = contact
+                                .host
+                                .as_deref()
+                                .map_or_else(String::new, str::to_owned);
                             row.dst_ip = match to.ip {
                                 IpAddr::V4(ip) => ip.octets().to_vec(),
                                 IpAddr::V6(ip) => ip.octets().to_vec(),
@@ -229,7 +238,7 @@ impl Collector {
             self.gaps.clear();
             for key in &keys {
                 self.rows.remove(key);
-                self.flows -= usize::from(key.destination.is_some());
+                self.flows -= usize::from(key.contact.is_some());
             }
             if self.rows.is_empty() {
                 break;
@@ -315,6 +324,7 @@ impl Collector {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::Destination;
     use std::path::PathBuf;
 
     const KIND: pb::KarstTrafficAuditKind = pb::KarstTrafficAuditKind::EstavelleUsage;
@@ -359,10 +369,14 @@ mod tests {
     fn flow(node: u16, port: u16, start: Now, first: u64, last: u64) -> FlowUsage {
         FlowUsage {
             usage: self::node(node, 10),
-            destination: Destination {
-                ip: "10.0.0.5".parse().unwrap(),
-                port,
-                protocol: 6,
+            contact: Contact {
+                destination: Destination {
+                    ip: "10.0.0.5".parse().unwrap(),
+                    port,
+                    protocol: 6,
+                },
+                exit: false,
+                host: None,
             },
             first_seen: at(start, first).wall,
             last_seen: at(start, last).wall,
@@ -391,6 +405,61 @@ mod tests {
         assert_eq!((rows[2].bytes_in, rows[2].bytes_out), (20, 40));
         assert_eq!(rows[2].first_seen_us, micros(at(start, 2).wall));
         assert_eq!(rows[2].last_seen_us, micros(at(start, 9).wall));
+    }
+
+    #[test]
+    fn hosts_behind_one_exit_address_are_separate_rows() {
+        let dir = Temp::new();
+        let start = Now::read();
+        let mut c = Collector::open(&dir.0, KIND, start).unwrap();
+        for host in [
+            None,
+            Some("a.example"),
+            Some("b.example"),
+            Some("a.example"),
+        ] {
+            let mut one = flow(1, 443, start, 0, 0);
+            one.contact.exit = true;
+            one.contact.host = host.map(std::sync::Arc::from);
+            c.add_flows([one]);
+        }
+        c.seal(at(start, 60)).unwrap();
+        let rows = stored(&mut c).remove(0).2.rows;
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| (r.kind(), r.sni_host.as_str(), r.bytes_in))
+            .collect();
+        let exit = pb::KarstTrafficAuditKind::AvenExitFlow;
+        assert_eq!(
+            got,
+            [
+                (exit, "", 10),
+                (exit, "a.example", 20),
+                (exit, "b.example", 10)
+            ]
+        );
+    }
+
+    /// The server refuses a batch over 2 MiB.
+    #[test]
+    fn the_largest_batch_fits_what_the_server_accepts() {
+        let dir = Temp::new();
+        let start = Now::read();
+        let mut c = Collector::open(&dir.0, KIND, start).unwrap();
+        for port in 0..u16::try_from(MAX_ROWS).unwrap() {
+            let mut one = flow(1, 60_000 - port, start, 0, 0);
+            one.usage.account = Some("a".repeat(64));
+            (one.usage.bytes_in, one.usage.bytes_out) = (u64::MAX, u64::MAX);
+            one.contact.destination.ip = "2001:db8::1".parse().unwrap();
+            one.contact.destination.protocol = 255;
+            one.contact.exit = true;
+            one.contact.host = Some("a".repeat(253).into());
+            c.add_flows([one]);
+        }
+        c.seal(at(start, 60)).unwrap();
+        let (_, body, batch) = stored(&mut c).remove(0);
+        assert_eq!(batch.rows.len(), MAX_ROWS);
+        assert!(body.len() < 2 << 20, "{}", body.len());
     }
 
     #[test]
