@@ -436,6 +436,43 @@ impl PacketFilter {
     }
 }
 
+/// Which forwarded traffic an administrator asked to have recorded — ADR-0082.
+/// It decides nothing about what may pass.
+#[derive(Debug, Default)]
+pub struct AuditScopes(Vec<Rule>);
+
+impl AuditScopes {
+    /// As with [`PacketFilter::compile`], a scope naming no peer of this node,
+    /// no network or no port covers nothing rather than everything.
+    #[must_use]
+    pub fn compile(scopes: &[pb::KarstTrafficAuditScope], handles: &[Vec<u8>]) -> Self {
+        Self(
+            scopes
+                .iter()
+                .filter_map(|scope| {
+                    let mut rule = compile_rule(&scope.srcs, &scope.ports, handles)?;
+                    rule.dst_prefixes = scope
+                        .dst_cidrs
+                        .iter()
+                        .filter_map(|c| c.parse().ok())
+                        .collect();
+                    Some(rule)
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether traffic between `peer` and this service is to be recorded.
+    #[must_use]
+    pub fn cover(&self, peer: PeerIndex, address: IpAddr, port: u16) -> bool {
+        self.0.iter().any(|rule| {
+            rule.nodes.contains(peer)
+                && rule.dst_prefixes.iter().any(|p| p.contains(address))
+                && rule.ports.iter().any(|p| p.contains(port))
+        })
+    }
+}
+
 /// The independent SSH admission gate for TCP/22
 /// (`plans/phase-6/07-acl-gated-ssh.md` §3.1) — a second, separately
 /// evaluated check `AND`ed with, and never merged into, the general ingress

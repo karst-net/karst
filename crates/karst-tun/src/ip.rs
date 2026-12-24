@@ -158,6 +158,26 @@ pub struct Ports {
 /// a crafted chain must not become a loop on the datapath.
 #[must_use]
 pub fn ports(packet: &[u8]) -> Option<Ports> {
+    let (protocol, header) = transport(packet)?;
+    read_ports(header, protocol)
+}
+
+/// Whether a packet is the first of a new TCP connection: SYN without ACK.
+#[must_use]
+pub fn opens_tcp(packet: &[u8]) -> bool {
+    const SYN: u8 = 0x02;
+    const ACK: u8 = 0x10;
+    transport(packet).is_some_and(|(protocol, header)| {
+        protocol == proto::TCP
+            && header
+                .get(13)
+                .is_some_and(|flags| flags & (SYN | ACK) == SYN)
+    })
+}
+
+/// The upper-layer protocol and what follows the IP headers. `None` as for
+/// [`ports`].
+fn transport(packet: &[u8]) -> Option<(u8, &[u8])> {
     match version(packet)? {
         Version::V4 => {
             let ihl = usize::from(packet.first()? & 0x0F) * 4;
@@ -171,7 +191,7 @@ pub fn ports(packet: &[u8]) -> Option<Ports> {
                 return None;
             }
             let protocol = *packet.get(9)?;
-            read_ports(packet.get(ihl..)?, protocol)
+            Some((protocol, packet.get(ihl..)?))
         }
         Version::V6 => {
             if packet.len() < v6::MIN_LEN {
@@ -202,14 +222,8 @@ pub fn ports(packet: &[u8]) -> Option<Ports> {
                     // Opaque. Not classifiable, so not permitted.
                     proto::ESP => return None,
                     // "No next header": there is no upper layer at all.
-                    proto::IPV6_NONXT => {
-                        return Some(Ports {
-                            protocol: proto::IPV6_NONXT,
-                            source: 0,
-                            destination: 0,
-                        })
-                    }
-                    _ => return read_ports(rest, next),
+                    proto::IPV6_NONXT => return Some((next, &[])),
+                    _ => return Some((next, rest)),
                 };
                 next = *rest.first()?;
                 rest = rest.get(advance..)?;
@@ -388,6 +402,27 @@ mod tests {
 
     /// ICMP has no ports. That is not a parse failure — the packet is entirely
     /// classifiable, and reporting it as one would deny every ping.
+    #[test]
+    fn only_a_syn_without_ack_opens_a_tcp_connection() {
+        let segment = |flags: u8| {
+            let mut header = [0u8; 20];
+            header[13] = flags;
+            header
+        };
+        for (flags, opens) in [
+            (0x02, true),
+            (0xC2, true),
+            (0x12, false),
+            (0x10, false),
+            (0x04, false),
+        ] {
+            assert_eq!(opens_tcp(&v4_with(6, &segment(flags))), opens, "{flags:#x}");
+            assert_eq!(opens_tcp(&v6_with(6, &segment(flags))), opens, "{flags:#x}");
+        }
+        assert!(!opens_tcp(&v4_with(17, &segment(0x02))));
+        assert!(!opens_tcp(&v4_with(6, &[0; 13])), "truncated");
+    }
+
     #[test]
     fn a_protocol_without_ports_reports_zero_rather_than_failing() {
         let got = ports(&v4_with(1, &[8, 0, 0, 0])).expect("icmp is classifiable");
