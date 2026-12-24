@@ -236,6 +236,108 @@ func (KarstRouteRole) EnumDescriptor() ([]byte, []int) {
 	return file_karst_control_proto_rawDescGZIP(), []int{3}
 }
 
+type KarstTrafficAuditGap int32
+
+const (
+	KarstTrafficAuditGap_KARST_TRAFFIC_AUDIT_GAP_UNSPECIFIED KarstTrafficAuditGap = 0
+	// The previous process stopped without sealing its last window.
+	KarstTrafficAuditGap_KARST_TRAFFIC_AUDIT_GAP_UNCLEAN_RESTART KarstTrafficAuditGap = 1
+	// The reporter's clock moved, so the window bounds are approximate.
+	KarstTrafficAuditGap_KARST_TRAFFIC_AUDIT_GAP_CLOCK KarstTrafficAuditGap = 2
+	// The server refused an earlier batch, whose rows are therefore missing.
+	KarstTrafficAuditGap_KARST_TRAFFIC_AUDIT_GAP_REJECTED_BATCH KarstTrafficAuditGap = 3
+)
+
+// Enum value maps for KarstTrafficAuditGap.
+var (
+	KarstTrafficAuditGap_name = map[int32]string{
+		0: "KARST_TRAFFIC_AUDIT_GAP_UNSPECIFIED",
+		1: "KARST_TRAFFIC_AUDIT_GAP_UNCLEAN_RESTART",
+		2: "KARST_TRAFFIC_AUDIT_GAP_CLOCK",
+		3: "KARST_TRAFFIC_AUDIT_GAP_REJECTED_BATCH",
+	}
+	KarstTrafficAuditGap_value = map[string]int32{
+		"KARST_TRAFFIC_AUDIT_GAP_UNSPECIFIED":     0,
+		"KARST_TRAFFIC_AUDIT_GAP_UNCLEAN_RESTART": 1,
+		"KARST_TRAFFIC_AUDIT_GAP_CLOCK":           2,
+		"KARST_TRAFFIC_AUDIT_GAP_REJECTED_BATCH":  3,
+	}
+)
+
+func (x KarstTrafficAuditGap) Enum() *KarstTrafficAuditGap {
+	p := new(KarstTrafficAuditGap)
+	*p = x
+	return p
+}
+
+func (x KarstTrafficAuditGap) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (KarstTrafficAuditGap) Descriptor() protoreflect.EnumDescriptor {
+	return file_karst_control_proto_enumTypes[4].Descriptor()
+}
+
+func (KarstTrafficAuditGap) Type() protoreflect.EnumType {
+	return &file_karst_control_proto_enumTypes[4]
+}
+
+func (x KarstTrafficAuditGap) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use KarstTrafficAuditGap.Descriptor instead.
+func (KarstTrafficAuditGap) EnumDescriptor() ([]byte, []int) {
+	return file_karst_control_proto_rawDescGZIP(), []int{4}
+}
+
+type KarstTrafficAuditKind int32
+
+const (
+	KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_UNSPECIFIED KarstTrafficAuditKind = 0
+	// Bytes one node exchanged with an Estavelle. No destination of any sort.
+	KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_ESTAVELLE_USAGE KarstTrafficAuditKind = 1
+)
+
+// Enum value maps for KarstTrafficAuditKind.
+var (
+	KarstTrafficAuditKind_name = map[int32]string{
+		0: "KARST_TRAFFIC_AUDIT_KIND_UNSPECIFIED",
+		1: "KARST_TRAFFIC_AUDIT_KIND_ESTAVELLE_USAGE",
+	}
+	KarstTrafficAuditKind_value = map[string]int32{
+		"KARST_TRAFFIC_AUDIT_KIND_UNSPECIFIED":     0,
+		"KARST_TRAFFIC_AUDIT_KIND_ESTAVELLE_USAGE": 1,
+	}
+)
+
+func (x KarstTrafficAuditKind) Enum() *KarstTrafficAuditKind {
+	p := new(KarstTrafficAuditKind)
+	*p = x
+	return p
+}
+
+func (x KarstTrafficAuditKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (KarstTrafficAuditKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_karst_control_proto_enumTypes[5].Descriptor()
+}
+
+func (KarstTrafficAuditKind) Type() protoreflect.EnumType {
+	return &file_karst_control_proto_enumTypes[5]
+}
+
+func (x KarstTrafficAuditKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use KarstTrafficAuditKind.Descriptor instead.
+func (KarstTrafficAuditKind) EnumDescriptor() ([]byte, []int) {
+	return file_karst_control_proto_rawDescGZIP(), []int{5}
+}
+
 type KarstComplianceObservation_Status int32
 
 const (
@@ -272,11 +374,11 @@ func (x KarstComplianceObservation_Status) String() string {
 }
 
 func (KarstComplianceObservation_Status) Descriptor() protoreflect.EnumDescriptor {
-	return file_karst_control_proto_enumTypes[4].Descriptor()
+	return file_karst_control_proto_enumTypes[6].Descriptor()
 }
 
 func (KarstComplianceObservation_Status) Type() protoreflect.EnumType {
-	return &file_karst_control_proto_enumTypes[4]
+	return &file_karst_control_proto_enumTypes[6]
 }
 
 func (x KarstComplianceObservation_Status) Number() protoreflect.EnumNumber {
@@ -324,11 +426,11 @@ func (x KarstCompliancePermitGate_Protocol) String() string {
 }
 
 func (KarstCompliancePermitGate_Protocol) Descriptor() protoreflect.EnumDescriptor {
-	return file_karst_control_proto_enumTypes[5].Descriptor()
+	return file_karst_control_proto_enumTypes[7].Descriptor()
 }
 
 func (KarstCompliancePermitGate_Protocol) Type() protoreflect.EnumType {
-	return &file_karst_control_proto_enumTypes[5]
+	return &file_karst_control_proto_enumTypes[7]
 }
 
 func (x KarstCompliancePermitGate_Protocol) Number() protoreflect.EnumNumber {
@@ -338,6 +440,57 @@ func (x KarstCompliancePermitGate_Protocol) Number() protoreflect.EnumNumber {
 // Deprecated: Use KarstCompliancePermitGate_Protocol.Descriptor instead.
 func (KarstCompliancePermitGate_Protocol) EnumDescriptor() ([]byte, []int) {
 	return file_karst_control_proto_rawDescGZIP(), []int{37, 0}
+}
+
+type KarstTrafficAuditAck_Status int32
+
+const (
+	KarstTrafficAuditAck_STATUS_UNSPECIFIED KarstTrafficAuditAck_Status = 0
+	// Durably stored, now or by an earlier delivery of the same bytes.
+	KarstTrafficAuditAck_STORED KarstTrafficAuditAck_Status = 1
+	// Will never be accepted. Resending the same bytes cannot help.
+	KarstTrafficAuditAck_REJECTED KarstTrafficAuditAck_Status = 2
+)
+
+// Enum value maps for KarstTrafficAuditAck_Status.
+var (
+	KarstTrafficAuditAck_Status_name = map[int32]string{
+		0: "STATUS_UNSPECIFIED",
+		1: "STORED",
+		2: "REJECTED",
+	}
+	KarstTrafficAuditAck_Status_value = map[string]int32{
+		"STATUS_UNSPECIFIED": 0,
+		"STORED":             1,
+		"REJECTED":           2,
+	}
+)
+
+func (x KarstTrafficAuditAck_Status) Enum() *KarstTrafficAuditAck_Status {
+	p := new(KarstTrafficAuditAck_Status)
+	*p = x
+	return p
+}
+
+func (x KarstTrafficAuditAck_Status) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (KarstTrafficAuditAck_Status) Descriptor() protoreflect.EnumDescriptor {
+	return file_karst_control_proto_enumTypes[8].Descriptor()
+}
+
+func (KarstTrafficAuditAck_Status) Type() protoreflect.EnumType {
+	return &file_karst_control_proto_enumTypes[8]
+}
+
+func (x KarstTrafficAuditAck_Status) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use KarstTrafficAuditAck_Status.Descriptor instead.
+func (KarstTrafficAuditAck_Status) EnumDescriptor() ([]byte, []int) {
+	return file_karst_control_proto_rawDescGZIP(), []int{42, 0}
 }
 
 // KarstLoginRequest registers a node or logs an existing one back in. It is
@@ -459,7 +612,6 @@ type KarstNetmapRequest struct {
 	// keeping per-node history — which is what preserves the O(1) server state
 	// §2.6 chose. When it matches, the response sets `unchanged` and omits the
 	// peer list.
-	//
 	KnownVersion uint64 `protobuf:"varint,1,opt,name=known_version,json=knownVersion,proto3" json:"known_version,omitempty"`
 	// What the node currently holds, one digest per peer.
 	//
@@ -3188,6 +3340,7 @@ type KarstServerMessage struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Msg:
+	//
 	//	*KarstServerMessage_Hello
 	//	*KarstServerMessage_Envelope
 	Msg isKarstServerMessage_Msg `protobuf_oneof:"msg"`
@@ -3269,6 +3422,7 @@ type KarstClientMessage struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Msg:
+	//
 	//	*KarstClientMessage_Init
 	//	*KarstClientMessage_Envelope
 	Msg isKarstClientMessage_Msg `protobuf_oneof:"msg"`
@@ -3452,7 +3606,8 @@ type ChannelHello struct {
 	// clock-skew window as in PHREATIC msg1 (spec §5).
 	ServerRandom []byte `protobuf:"bytes,3,opt,name=server_random,json=serverRandom,proto3" json:"server_random,omitempty"`
 	// ML-DSA-87 signature (4627 B) by the server's identity key over
-	//   H("karst-control-hello-v1" ‖ server_random ‖ eph_kem_pk)
+	//
+	//	H("karst-control-hello-v1" ‖ server_random ‖ eph_kem_pk)
 	//
 	// This is what makes the ephemeral key genuinely ephemeral, and so what
 	// makes forward secrecy real. The node pins the server's verification key at
@@ -3558,7 +3713,8 @@ type ChannelInit struct {
 	// Empty during first registration.
 	NodeId []byte `protobuf:"bytes,4,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
 	// ML-DSA-87 signature (4627 B) over
-	//   "karst-control-init-v1" || server_random || ct_static || ct_eph || node_id
+	//
+	//	"karst-control-init-v1" || server_random || ct_static || ct_eph || node_id
 	//
 	// Only the init is signed. Because the signature covers both ciphertexts and
 	// k derives from them, possession of k on later messages is already
@@ -3652,6 +3808,7 @@ type KarstComplianceRequest struct {
 
 	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"` // must be 1
 	// Types that are assignable to Operation:
+	//
 	//	*KarstComplianceRequest_Challenge
 	//	*KarstComplianceRequest_Report
 	Operation isKarstComplianceRequest_Operation `protobuf_oneof:"operation"`
@@ -4331,6 +4488,253 @@ func (x *KarstSoftwareIdentity) GetArtifactId() string {
 	return ""
 }
 
+// KarstTrafficAuditBatch is one sealed reporting window of ADR-0082's traffic
+// audit, request kind 8. The reporter is the identity the channel
+// authenticated, never a field here. A batch is stored durably by the reporter
+// before it is first sent, and resent byte for byte until acknowledged.
+type KarstTrafficAuditBatch struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// 16 random bytes, new for every reporter process.
+	Epoch []byte `protobuf:"bytes,1,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	// Increases within one epoch. (reporter, epoch, sequence) names a batch.
+	Sequence uint64 `protobuf:"varint,2,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	// The window, by the reporter's clock, in UTC microseconds. Retention and
+	// queries use the server's receipt time instead.
+	WindowStartUs int64 `protobuf:"varint,3,opt,name=window_start_us,json=windowStartUs,proto3" json:"window_start_us,omitempty"`
+	WindowEndUs   int64 `protobuf:"varint,4,opt,name=window_end_us,json=windowEndUs,proto3" json:"window_end_us,omitempty"`
+	// Why this window may be incomplete. Empty means nothing is known missing.
+	Gaps []KarstTrafficAuditGap `protobuf:"varint,5,rep,packed,name=gaps,proto3,enum=management.KarstTrafficAuditGap" json:"gaps,omitempty"`
+	// At most 4096. No rows means the reporter was running and saw no traffic.
+	Rows []*KarstTrafficAuditRow `protobuf:"bytes,6,rep,name=rows,proto3" json:"rows,omitempty"`
+}
+
+func (x *KarstTrafficAuditBatch) Reset() {
+	*x = KarstTrafficAuditBatch{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_karst_control_proto_msgTypes[40]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *KarstTrafficAuditBatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*KarstTrafficAuditBatch) ProtoMessage() {}
+
+func (x *KarstTrafficAuditBatch) ProtoReflect() protoreflect.Message {
+	mi := &file_karst_control_proto_msgTypes[40]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use KarstTrafficAuditBatch.ProtoReflect.Descriptor instead.
+func (*KarstTrafficAuditBatch) Descriptor() ([]byte, []int) {
+	return file_karst_control_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *KarstTrafficAuditBatch) GetEpoch() []byte {
+	if x != nil {
+		return x.Epoch
+	}
+	return nil
+}
+
+func (x *KarstTrafficAuditBatch) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *KarstTrafficAuditBatch) GetWindowStartUs() int64 {
+	if x != nil {
+		return x.WindowStartUs
+	}
+	return 0
+}
+
+func (x *KarstTrafficAuditBatch) GetWindowEndUs() int64 {
+	if x != nil {
+		return x.WindowEndUs
+	}
+	return 0
+}
+
+func (x *KarstTrafficAuditBatch) GetGaps() []KarstTrafficAuditGap {
+	if x != nil {
+		return x.Gaps
+	}
+	return nil
+}
+
+func (x *KarstTrafficAuditBatch) GetRows() []*KarstTrafficAuditRow {
+	if x != nil {
+		return x.Rows
+	}
+	return nil
+}
+
+type KarstTrafficAuditRow struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	Kind KarstTrafficAuditKind `protobuf:"varint,1,opt,name=kind,proto3,enum=management.KarstTrafficAuditKind" json:"kind,omitempty"`
+	// The 32-byte handle of the node the traffic belongs to.
+	SourceNodeId []byte `protobuf:"bytes,2,opt,name=source_node_id,json=sourceNodeId,proto3" json:"source_node_id,omitempty"`
+	// Opaque reference to the server's own account mapping, copied from the
+	// roster in force when the node was admitted. Never an account ID: only the
+	// server resolves it. Empty when the roster carried none.
+	AccountMapping string `protobuf:"bytes,3,opt,name=account_mapping,json=accountMapping,proto3" json:"account_mapping,omitempty"`
+	// Bytes received from and queued to the node during the window, frame
+	// headers and keepalives included.
+	BytesIn  uint64 `protobuf:"varint,4,opt,name=bytes_in,json=bytesIn,proto3" json:"bytes_in,omitempty"`
+	BytesOut uint64 `protobuf:"varint,5,opt,name=bytes_out,json=bytesOut,proto3" json:"bytes_out,omitempty"`
+}
+
+func (x *KarstTrafficAuditRow) Reset() {
+	*x = KarstTrafficAuditRow{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_karst_control_proto_msgTypes[41]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *KarstTrafficAuditRow) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*KarstTrafficAuditRow) ProtoMessage() {}
+
+func (x *KarstTrafficAuditRow) ProtoReflect() protoreflect.Message {
+	mi := &file_karst_control_proto_msgTypes[41]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use KarstTrafficAuditRow.ProtoReflect.Descriptor instead.
+func (*KarstTrafficAuditRow) Descriptor() ([]byte, []int) {
+	return file_karst_control_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *KarstTrafficAuditRow) GetKind() KarstTrafficAuditKind {
+	if x != nil {
+		return x.Kind
+	}
+	return KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_UNSPECIFIED
+}
+
+func (x *KarstTrafficAuditRow) GetSourceNodeId() []byte {
+	if x != nil {
+		return x.SourceNodeId
+	}
+	return nil
+}
+
+func (x *KarstTrafficAuditRow) GetAccountMapping() string {
+	if x != nil {
+		return x.AccountMapping
+	}
+	return ""
+}
+
+func (x *KarstTrafficAuditRow) GetBytesIn() uint64 {
+	if x != nil {
+		return x.BytesIn
+	}
+	return 0
+}
+
+func (x *KarstTrafficAuditRow) GetBytesOut() uint64 {
+	if x != nil {
+		return x.BytesOut
+	}
+	return 0
+}
+
+type KarstTrafficAuditAck struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	Status KarstTrafficAuditAck_Status `protobuf:"varint,1,opt,name=status,proto3,enum=management.KarstTrafficAuditAck_Status" json:"status,omitempty"`
+	// SHA-256 of the serialized KarstTrafficAuditBatch as received. A reporter
+	// MUST NOT discard a batch whose digest this does not match.
+	Digest []byte `protobuf:"bytes,2,opt,name=digest,proto3" json:"digest,omitempty"`
+	Reason string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+}
+
+func (x *KarstTrafficAuditAck) Reset() {
+	*x = KarstTrafficAuditAck{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_karst_control_proto_msgTypes[42]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *KarstTrafficAuditAck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*KarstTrafficAuditAck) ProtoMessage() {}
+
+func (x *KarstTrafficAuditAck) ProtoReflect() protoreflect.Message {
+	mi := &file_karst_control_proto_msgTypes[42]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use KarstTrafficAuditAck.ProtoReflect.Descriptor instead.
+func (*KarstTrafficAuditAck) Descriptor() ([]byte, []int) {
+	return file_karst_control_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *KarstTrafficAuditAck) GetStatus() KarstTrafficAuditAck_Status {
+	if x != nil {
+		return x.Status
+	}
+	return KarstTrafficAuditAck_STATUS_UNSPECIFIED
+}
+
+func (x *KarstTrafficAuditAck) GetDigest() []byte {
+	if x != nil {
+		return x.Digest
+	}
+	return nil
+}
+
+func (x *KarstTrafficAuditAck) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 type KarstAllowedRegions_Entry struct {
 	state         protoimpl.MessageState
 	sizeCache     protoimpl.SizeCache
@@ -4348,7 +4752,7 @@ type KarstAllowedRegions_Entry struct {
 func (x *KarstAllowedRegions_Entry) Reset() {
 	*x = KarstAllowedRegions_Entry{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_karst_control_proto_msgTypes[40]
+		mi := &file_karst_control_proto_msgTypes[43]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -4361,7 +4765,7 @@ func (x *KarstAllowedRegions_Entry) String() string {
 func (*KarstAllowedRegions_Entry) ProtoMessage() {}
 
 func (x *KarstAllowedRegions_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_karst_control_proto_msgTypes[40]
+	mi := &file_karst_control_proto_msgTypes[43]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4412,7 +4816,7 @@ type KarstEphemeralAnchors_Entry struct {
 func (x *KarstEphemeralAnchors_Entry) Reset() {
 	*x = KarstEphemeralAnchors_Entry{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_karst_control_proto_msgTypes[41]
+		mi := &file_karst_control_proto_msgTypes[44]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -4425,7 +4829,7 @@ func (x *KarstEphemeralAnchors_Entry) String() string {
 func (*KarstEphemeralAnchors_Entry) ProtoMessage() {}
 
 func (x *KarstEphemeralAnchors_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_karst_control_proto_msgTypes[41]
+	mi := &file_karst_control_proto_msgTypes[44]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5062,40 +5466,101 @@ var file_karst_control_proto_rawDesc = []byte{
 	0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x72, 0x65, 0x76, 0x69, 0x73, 0x69, 0x6f, 0x6e, 0x12,
 	0x1f, 0x0a, 0x0b, 0x61, 0x72, 0x74, 0x69, 0x66, 0x61, 0x63, 0x74, 0x5f, 0x69, 0x64, 0x18, 0x03,
 	0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x61, 0x72, 0x74, 0x69, 0x66, 0x61, 0x63, 0x74, 0x49, 0x64,
-	0x2a, 0x4f, 0x0a, 0x11, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x44, 0x4e, 0x53, 0x54, 0x72, 0x61, 0x6e,
-	0x73, 0x70, 0x6f, 0x72, 0x74, 0x12, 0x1d, 0x0a, 0x19, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x44,
-	0x4e, 0x53, 0x5f, 0x54, 0x52, 0x41, 0x4e, 0x53, 0x50, 0x4f, 0x52, 0x54, 0x5f, 0x50, 0x4c, 0x41,
-	0x49, 0x4e, 0x10, 0x00, 0x12, 0x1b, 0x0a, 0x17, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x44, 0x4e,
-	0x53, 0x5f, 0x54, 0x52, 0x41, 0x4e, 0x53, 0x50, 0x4f, 0x52, 0x54, 0x5f, 0x44, 0x4f, 0x54, 0x10,
-	0x01, 0x2a, 0x71, 0x0a, 0x10, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x42, 0x65, 0x64, 0x72, 0x6f, 0x63,
-	0x6b, 0x4d, 0x6f, 0x64, 0x65, 0x12, 0x1a, 0x0a, 0x16, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x42,
-	0x45, 0x44, 0x52, 0x4f, 0x43, 0x4b, 0x5f, 0x4d, 0x4f, 0x44, 0x45, 0x5f, 0x4f, 0x46, 0x46, 0x10,
-	0x00, 0x12, 0x1f, 0x0a, 0x1b, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x42, 0x45, 0x44, 0x52, 0x4f,
-	0x43, 0x4b, 0x5f, 0x4d, 0x4f, 0x44, 0x45, 0x5f, 0x41, 0x44, 0x56, 0x49, 0x53, 0x4f, 0x52, 0x59,
-	0x10, 0x01, 0x12, 0x20, 0x0a, 0x1c, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x42, 0x45, 0x44, 0x52,
-	0x4f, 0x43, 0x4b, 0x5f, 0x4d, 0x4f, 0x44, 0x45, 0x5f, 0x45, 0x4e, 0x46, 0x4f, 0x52, 0x43, 0x49,
-	0x4e, 0x47, 0x10, 0x02, 0x2a, 0x6a, 0x0a, 0x0e, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x52, 0x6f, 0x75,
-	0x74, 0x65, 0x4b, 0x69, 0x6e, 0x64, 0x12, 0x20, 0x0a, 0x1c, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f,
-	0x52, 0x4f, 0x55, 0x54, 0x45, 0x5f, 0x4b, 0x49, 0x4e, 0x44, 0x5f, 0x55, 0x4e, 0x53, 0x50, 0x45,
-	0x43, 0x49, 0x46, 0x49, 0x45, 0x44, 0x10, 0x00, 0x12, 0x1b, 0x0a, 0x17, 0x4b, 0x41, 0x52, 0x53,
-	0x54, 0x5f, 0x52, 0x4f, 0x55, 0x54, 0x45, 0x5f, 0x4b, 0x49, 0x4e, 0x44, 0x5f, 0x53, 0x55, 0x42,
-	0x4e, 0x45, 0x54, 0x10, 0x01, 0x12, 0x19, 0x0a, 0x15, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x52,
-	0x4f, 0x55, 0x54, 0x45, 0x5f, 0x4b, 0x49, 0x4e, 0x44, 0x5f, 0x45, 0x58, 0x49, 0x54, 0x10, 0x02,
-	0x2a, 0x6d, 0x0a, 0x0e, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x52, 0x6f, 0x75, 0x74, 0x65, 0x52, 0x6f,
-	0x6c, 0x65, 0x12, 0x20, 0x0a, 0x1c, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x52, 0x4f, 0x55, 0x54,
-	0x45, 0x5f, 0x52, 0x4f, 0x4c, 0x45, 0x5f, 0x55, 0x4e, 0x53, 0x50, 0x45, 0x43, 0x49, 0x46, 0x49,
-	0x45, 0x44, 0x10, 0x00, 0x12, 0x1e, 0x0a, 0x1a, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x52, 0x4f,
-	0x55, 0x54, 0x45, 0x5f, 0x52, 0x4f, 0x4c, 0x45, 0x5f, 0x52, 0x45, 0x43, 0x49, 0x50, 0x49, 0x45,
-	0x4e, 0x54, 0x10, 0x01, 0x12, 0x19, 0x0a, 0x15, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x52, 0x4f,
-	0x55, 0x54, 0x45, 0x5f, 0x52, 0x4f, 0x4c, 0x45, 0x5f, 0x41, 0x56, 0x45, 0x4e, 0x10, 0x02, 0x32,
-	0x66, 0x0a, 0x13, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x43, 0x6f, 0x6e, 0x74, 0x72, 0x6f, 0x6c, 0x53,
-	0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x12, 0x4f, 0x0a, 0x07, 0x53, 0x65, 0x73, 0x73, 0x69, 0x6f,
-	0x6e, 0x12, 0x1e, 0x2e, 0x6d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x6d, 0x65, 0x6e, 0x74, 0x2e, 0x4b,
-	0x61, 0x72, 0x73, 0x74, 0x43, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x4d, 0x65, 0x73, 0x73, 0x61, 0x67,
-	0x65, 0x1a, 0x1e, 0x2e, 0x6d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x6d, 0x65, 0x6e, 0x74, 0x2e, 0x4b,
-	0x61, 0x72, 0x73, 0x74, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x4d, 0x65, 0x73, 0x73, 0x61, 0x67,
-	0x65, 0x22, 0x00, 0x28, 0x01, 0x30, 0x01, 0x42, 0x08, 0x5a, 0x06, 0x2f, 0x70, 0x72, 0x6f, 0x74,
-	0x6f, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
+	0x22, 0x82, 0x02, 0x0a, 0x16, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x54, 0x72, 0x61, 0x66, 0x66, 0x69,
+	0x63, 0x41, 0x75, 0x64, 0x69, 0x74, 0x42, 0x61, 0x74, 0x63, 0x68, 0x12, 0x14, 0x0a, 0x05, 0x65,
+	0x70, 0x6f, 0x63, 0x68, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x05, 0x65, 0x70, 0x6f, 0x63,
+	0x68, 0x12, 0x1a, 0x0a, 0x08, 0x73, 0x65, 0x71, 0x75, 0x65, 0x6e, 0x63, 0x65, 0x18, 0x02, 0x20,
+	0x01, 0x28, 0x04, 0x52, 0x08, 0x73, 0x65, 0x71, 0x75, 0x65, 0x6e, 0x63, 0x65, 0x12, 0x26, 0x0a,
+	0x0f, 0x77, 0x69, 0x6e, 0x64, 0x6f, 0x77, 0x5f, 0x73, 0x74, 0x61, 0x72, 0x74, 0x5f, 0x75, 0x73,
+	0x18, 0x03, 0x20, 0x01, 0x28, 0x03, 0x52, 0x0d, 0x77, 0x69, 0x6e, 0x64, 0x6f, 0x77, 0x53, 0x74,
+	0x61, 0x72, 0x74, 0x55, 0x73, 0x12, 0x22, 0x0a, 0x0d, 0x77, 0x69, 0x6e, 0x64, 0x6f, 0x77, 0x5f,
+	0x65, 0x6e, 0x64, 0x5f, 0x75, 0x73, 0x18, 0x04, 0x20, 0x01, 0x28, 0x03, 0x52, 0x0b, 0x77, 0x69,
+	0x6e, 0x64, 0x6f, 0x77, 0x45, 0x6e, 0x64, 0x55, 0x73, 0x12, 0x34, 0x0a, 0x04, 0x67, 0x61, 0x70,
+	0x73, 0x18, 0x05, 0x20, 0x03, 0x28, 0x0e, 0x32, 0x20, 0x2e, 0x6d, 0x61, 0x6e, 0x61, 0x67, 0x65,
+	0x6d, 0x65, 0x6e, 0x74, 0x2e, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x54, 0x72, 0x61, 0x66, 0x66, 0x69,
+	0x63, 0x41, 0x75, 0x64, 0x69, 0x74, 0x47, 0x61, 0x70, 0x52, 0x04, 0x67, 0x61, 0x70, 0x73, 0x12,
+	0x34, 0x0a, 0x04, 0x72, 0x6f, 0x77, 0x73, 0x18, 0x06, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x20, 0x2e,
+	0x6d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x6d, 0x65, 0x6e, 0x74, 0x2e, 0x4b, 0x61, 0x72, 0x73, 0x74,
+	0x54, 0x72, 0x61, 0x66, 0x66, 0x69, 0x63, 0x41, 0x75, 0x64, 0x69, 0x74, 0x52, 0x6f, 0x77, 0x52,
+	0x04, 0x72, 0x6f, 0x77, 0x73, 0x22, 0xd4, 0x01, 0x0a, 0x14, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x54,
+	0x72, 0x61, 0x66, 0x66, 0x69, 0x63, 0x41, 0x75, 0x64, 0x69, 0x74, 0x52, 0x6f, 0x77, 0x12, 0x35,
+	0x0a, 0x04, 0x6b, 0x69, 0x6e, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x21, 0x2e, 0x6d,
+	0x61, 0x6e, 0x61, 0x67, 0x65, 0x6d, 0x65, 0x6e, 0x74, 0x2e, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x54,
+	0x72, 0x61, 0x66, 0x66, 0x69, 0x63, 0x41, 0x75, 0x64, 0x69, 0x74, 0x4b, 0x69, 0x6e, 0x64, 0x52,
+	0x04, 0x6b, 0x69, 0x6e, 0x64, 0x12, 0x24, 0x0a, 0x0e, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x5f,
+	0x6e, 0x6f, 0x64, 0x65, 0x5f, 0x69, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x0c, 0x73,
+	0x6f, 0x75, 0x72, 0x63, 0x65, 0x4e, 0x6f, 0x64, 0x65, 0x49, 0x64, 0x12, 0x27, 0x0a, 0x0f, 0x61,
+	0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x6d, 0x61, 0x70, 0x70, 0x69, 0x6e, 0x67, 0x18, 0x03,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x4d, 0x61, 0x70,
+	0x70, 0x69, 0x6e, 0x67, 0x12, 0x19, 0x0a, 0x08, 0x62, 0x79, 0x74, 0x65, 0x73, 0x5f, 0x69, 0x6e,
+	0x18, 0x04, 0x20, 0x01, 0x28, 0x04, 0x52, 0x07, 0x62, 0x79, 0x74, 0x65, 0x73, 0x49, 0x6e, 0x12,
+	0x1b, 0x0a, 0x09, 0x62, 0x79, 0x74, 0x65, 0x73, 0x5f, 0x6f, 0x75, 0x74, 0x18, 0x05, 0x20, 0x01,
+	0x28, 0x04, 0x52, 0x08, 0x62, 0x79, 0x74, 0x65, 0x73, 0x4f, 0x75, 0x74, 0x22, 0xc3, 0x01, 0x0a,
+	0x14, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x54, 0x72, 0x61, 0x66, 0x66, 0x69, 0x63, 0x41, 0x75, 0x64,
+	0x69, 0x74, 0x41, 0x63, 0x6b, 0x12, 0x3f, 0x0a, 0x06, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x18,
+	0x01, 0x20, 0x01, 0x28, 0x0e, 0x32, 0x27, 0x2e, 0x6d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x6d, 0x65,
+	0x6e, 0x74, 0x2e, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x54, 0x72, 0x61, 0x66, 0x66, 0x69, 0x63, 0x41,
+	0x75, 0x64, 0x69, 0x74, 0x41, 0x63, 0x6b, 0x2e, 0x53, 0x74, 0x61, 0x74, 0x75, 0x73, 0x52, 0x06,
+	0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x12, 0x16, 0x0a, 0x06, 0x64, 0x69, 0x67, 0x65, 0x73, 0x74,
+	0x18, 0x02, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x06, 0x64, 0x69, 0x67, 0x65, 0x73, 0x74, 0x12, 0x16,
+	0x0a, 0x06, 0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06,
+	0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x22, 0x3a, 0x0a, 0x06, 0x53, 0x74, 0x61, 0x74, 0x75, 0x73,
+	0x12, 0x16, 0x0a, 0x12, 0x53, 0x54, 0x41, 0x54, 0x55, 0x53, 0x5f, 0x55, 0x4e, 0x53, 0x50, 0x45,
+	0x43, 0x49, 0x46, 0x49, 0x45, 0x44, 0x10, 0x00, 0x12, 0x0a, 0x0a, 0x06, 0x53, 0x54, 0x4f, 0x52,
+	0x45, 0x44, 0x10, 0x01, 0x12, 0x0c, 0x0a, 0x08, 0x52, 0x45, 0x4a, 0x45, 0x43, 0x54, 0x45, 0x44,
+	0x10, 0x02, 0x2a, 0x4f, 0x0a, 0x11, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x44, 0x4e, 0x53, 0x54, 0x72,
+	0x61, 0x6e, 0x73, 0x70, 0x6f, 0x72, 0x74, 0x12, 0x1d, 0x0a, 0x19, 0x4b, 0x41, 0x52, 0x53, 0x54,
+	0x5f, 0x44, 0x4e, 0x53, 0x5f, 0x54, 0x52, 0x41, 0x4e, 0x53, 0x50, 0x4f, 0x52, 0x54, 0x5f, 0x50,
+	0x4c, 0x41, 0x49, 0x4e, 0x10, 0x00, 0x12, 0x1b, 0x0a, 0x17, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f,
+	0x44, 0x4e, 0x53, 0x5f, 0x54, 0x52, 0x41, 0x4e, 0x53, 0x50, 0x4f, 0x52, 0x54, 0x5f, 0x44, 0x4f,
+	0x54, 0x10, 0x01, 0x2a, 0x71, 0x0a, 0x10, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x42, 0x65, 0x64, 0x72,
+	0x6f, 0x63, 0x6b, 0x4d, 0x6f, 0x64, 0x65, 0x12, 0x1a, 0x0a, 0x16, 0x4b, 0x41, 0x52, 0x53, 0x54,
+	0x5f, 0x42, 0x45, 0x44, 0x52, 0x4f, 0x43, 0x4b, 0x5f, 0x4d, 0x4f, 0x44, 0x45, 0x5f, 0x4f, 0x46,
+	0x46, 0x10, 0x00, 0x12, 0x1f, 0x0a, 0x1b, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x42, 0x45, 0x44,
+	0x52, 0x4f, 0x43, 0x4b, 0x5f, 0x4d, 0x4f, 0x44, 0x45, 0x5f, 0x41, 0x44, 0x56, 0x49, 0x53, 0x4f,
+	0x52, 0x59, 0x10, 0x01, 0x12, 0x20, 0x0a, 0x1c, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x42, 0x45,
+	0x44, 0x52, 0x4f, 0x43, 0x4b, 0x5f, 0x4d, 0x4f, 0x44, 0x45, 0x5f, 0x45, 0x4e, 0x46, 0x4f, 0x52,
+	0x43, 0x49, 0x4e, 0x47, 0x10, 0x02, 0x2a, 0x6a, 0x0a, 0x0e, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x52,
+	0x6f, 0x75, 0x74, 0x65, 0x4b, 0x69, 0x6e, 0x64, 0x12, 0x20, 0x0a, 0x1c, 0x4b, 0x41, 0x52, 0x53,
+	0x54, 0x5f, 0x52, 0x4f, 0x55, 0x54, 0x45, 0x5f, 0x4b, 0x49, 0x4e, 0x44, 0x5f, 0x55, 0x4e, 0x53,
+	0x50, 0x45, 0x43, 0x49, 0x46, 0x49, 0x45, 0x44, 0x10, 0x00, 0x12, 0x1b, 0x0a, 0x17, 0x4b, 0x41,
+	0x52, 0x53, 0x54, 0x5f, 0x52, 0x4f, 0x55, 0x54, 0x45, 0x5f, 0x4b, 0x49, 0x4e, 0x44, 0x5f, 0x53,
+	0x55, 0x42, 0x4e, 0x45, 0x54, 0x10, 0x01, 0x12, 0x19, 0x0a, 0x15, 0x4b, 0x41, 0x52, 0x53, 0x54,
+	0x5f, 0x52, 0x4f, 0x55, 0x54, 0x45, 0x5f, 0x4b, 0x49, 0x4e, 0x44, 0x5f, 0x45, 0x58, 0x49, 0x54,
+	0x10, 0x02, 0x2a, 0x6d, 0x0a, 0x0e, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x52, 0x6f, 0x75, 0x74, 0x65,
+	0x52, 0x6f, 0x6c, 0x65, 0x12, 0x20, 0x0a, 0x1c, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x52, 0x4f,
+	0x55, 0x54, 0x45, 0x5f, 0x52, 0x4f, 0x4c, 0x45, 0x5f, 0x55, 0x4e, 0x53, 0x50, 0x45, 0x43, 0x49,
+	0x46, 0x49, 0x45, 0x44, 0x10, 0x00, 0x12, 0x1e, 0x0a, 0x1a, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f,
+	0x52, 0x4f, 0x55, 0x54, 0x45, 0x5f, 0x52, 0x4f, 0x4c, 0x45, 0x5f, 0x52, 0x45, 0x43, 0x49, 0x50,
+	0x49, 0x45, 0x4e, 0x54, 0x10, 0x01, 0x12, 0x19, 0x0a, 0x15, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f,
+	0x52, 0x4f, 0x55, 0x54, 0x45, 0x5f, 0x52, 0x4f, 0x4c, 0x45, 0x5f, 0x41, 0x56, 0x45, 0x4e, 0x10,
+	0x02, 0x2a, 0xbb, 0x01, 0x0a, 0x14, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x54, 0x72, 0x61, 0x66, 0x66,
+	0x69, 0x63, 0x41, 0x75, 0x64, 0x69, 0x74, 0x47, 0x61, 0x70, 0x12, 0x27, 0x0a, 0x23, 0x4b, 0x41,
+	0x52, 0x53, 0x54, 0x5f, 0x54, 0x52, 0x41, 0x46, 0x46, 0x49, 0x43, 0x5f, 0x41, 0x55, 0x44, 0x49,
+	0x54, 0x5f, 0x47, 0x41, 0x50, 0x5f, 0x55, 0x4e, 0x53, 0x50, 0x45, 0x43, 0x49, 0x46, 0x49, 0x45,
+	0x44, 0x10, 0x00, 0x12, 0x2b, 0x0a, 0x27, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x54, 0x52, 0x41,
+	0x46, 0x46, 0x49, 0x43, 0x5f, 0x41, 0x55, 0x44, 0x49, 0x54, 0x5f, 0x47, 0x41, 0x50, 0x5f, 0x55,
+	0x4e, 0x43, 0x4c, 0x45, 0x41, 0x4e, 0x5f, 0x52, 0x45, 0x53, 0x54, 0x41, 0x52, 0x54, 0x10, 0x01,
+	0x12, 0x21, 0x0a, 0x1d, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x54, 0x52, 0x41, 0x46, 0x46, 0x49,
+	0x43, 0x5f, 0x41, 0x55, 0x44, 0x49, 0x54, 0x5f, 0x47, 0x41, 0x50, 0x5f, 0x43, 0x4c, 0x4f, 0x43,
+	0x4b, 0x10, 0x02, 0x12, 0x2a, 0x0a, 0x26, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x54, 0x52, 0x41,
+	0x46, 0x46, 0x49, 0x43, 0x5f, 0x41, 0x55, 0x44, 0x49, 0x54, 0x5f, 0x47, 0x41, 0x50, 0x5f, 0x52,
+	0x45, 0x4a, 0x45, 0x43, 0x54, 0x45, 0x44, 0x5f, 0x42, 0x41, 0x54, 0x43, 0x48, 0x10, 0x03, 0x2a,
+	0x6f, 0x0a, 0x15, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x54, 0x72, 0x61, 0x66, 0x66, 0x69, 0x63, 0x41,
+	0x75, 0x64, 0x69, 0x74, 0x4b, 0x69, 0x6e, 0x64, 0x12, 0x28, 0x0a, 0x24, 0x4b, 0x41, 0x52, 0x53,
+	0x54, 0x5f, 0x54, 0x52, 0x41, 0x46, 0x46, 0x49, 0x43, 0x5f, 0x41, 0x55, 0x44, 0x49, 0x54, 0x5f,
+	0x4b, 0x49, 0x4e, 0x44, 0x5f, 0x55, 0x4e, 0x53, 0x50, 0x45, 0x43, 0x49, 0x46, 0x49, 0x45, 0x44,
+	0x10, 0x00, 0x12, 0x2c, 0x0a, 0x28, 0x4b, 0x41, 0x52, 0x53, 0x54, 0x5f, 0x54, 0x52, 0x41, 0x46,
+	0x46, 0x49, 0x43, 0x5f, 0x41, 0x55, 0x44, 0x49, 0x54, 0x5f, 0x4b, 0x49, 0x4e, 0x44, 0x5f, 0x45,
+	0x53, 0x54, 0x41, 0x56, 0x45, 0x4c, 0x4c, 0x45, 0x5f, 0x55, 0x53, 0x41, 0x47, 0x45, 0x10, 0x01,
+	0x32, 0x66, 0x0a, 0x13, 0x4b, 0x61, 0x72, 0x73, 0x74, 0x43, 0x6f, 0x6e, 0x74, 0x72, 0x6f, 0x6c,
+	0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x12, 0x4f, 0x0a, 0x07, 0x53, 0x65, 0x73, 0x73, 0x69,
+	0x6f, 0x6e, 0x12, 0x1e, 0x2e, 0x6d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x6d, 0x65, 0x6e, 0x74, 0x2e,
+	0x4b, 0x61, 0x72, 0x73, 0x74, 0x43, 0x6c, 0x69, 0x65, 0x6e, 0x74, 0x4d, 0x65, 0x73, 0x73, 0x61,
+	0x67, 0x65, 0x1a, 0x1e, 0x2e, 0x6d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x6d, 0x65, 0x6e, 0x74, 0x2e,
+	0x4b, 0x61, 0x72, 0x73, 0x74, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x4d, 0x65, 0x73, 0x73, 0x61,
+	0x67, 0x65, 0x22, 0x00, 0x28, 0x01, 0x30, 0x01, 0x42, 0x08, 0x5a, 0x06, 0x2f, 0x70, 0x72, 0x6f,
+	0x74, 0x6f, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
 }
 
 var (
@@ -5110,112 +5575,122 @@ func file_karst_control_proto_rawDescGZIP() []byte {
 	return file_karst_control_proto_rawDescData
 }
 
-var file_karst_control_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_karst_control_proto_msgTypes = make([]protoimpl.MessageInfo, 42)
+var file_karst_control_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+var file_karst_control_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
 var file_karst_control_proto_goTypes = []interface{}{
 	(KarstDNSTransport)(0),                  // 0: management.KarstDNSTransport
 	(KarstBedrockMode)(0),                   // 1: management.KarstBedrockMode
 	(KarstRouteKind)(0),                     // 2: management.KarstRouteKind
 	(KarstRouteRole)(0),                     // 3: management.KarstRouteRole
-	(KarstComplianceObservation_Status)(0),  // 4: management.KarstComplianceObservation.Status
-	(KarstCompliancePermitGate_Protocol)(0), // 5: management.KarstCompliancePermitGate.Protocol
-	(*KarstLoginRequest)(nil),               // 6: management.KarstLoginRequest
-	(*KarstNetmapRequest)(nil),              // 7: management.KarstNetmapRequest
-	(*KarstRouteObservation)(nil),           // 8: management.KarstRouteObservation
-	(*KarstResourceObservation)(nil),        // 9: management.KarstResourceObservation
-	(*KarstEstavelleReport)(nil),            // 10: management.KarstEstavelleReport
-	(*KarstAnchorRtt)(nil),                  // 11: management.KarstAnchorRtt
-	(*KarstEphemeralAnchorRtt)(nil),         // 12: management.KarstEphemeralAnchorRtt
-	(*KarstSessionObservation)(nil),         // 13: management.KarstSessionObservation
-	(*KarstPeerDigest)(nil),                 // 14: management.KarstPeerDigest
-	(*KarstNetmapPeer)(nil),                 // 15: management.KarstNetmapPeer
-	(*KarstEstavelle)(nil),                  // 16: management.KarstEstavelle
-	(*EstavelleLocation)(nil),               // 17: management.EstavelleLocation
-	(*KarstDNSConfig)(nil),                  // 18: management.KarstDNSConfig
-	(*KarstDNSRoute)(nil),                   // 19: management.KarstDNSRoute
-	(*KarstDNSUpstream)(nil),                // 20: management.KarstDNSUpstream
-	(*KarstBedrockHead)(nil),                // 21: management.KarstBedrockHead
-	(*KarstAllowedRegions)(nil),             // 22: management.KarstAllowedRegions
-	(*KarstEphemeralAnchors)(nil),           // 23: management.KarstEphemeralAnchors
-	(*KarstBedrockRequest)(nil),             // 24: management.KarstBedrockRequest
-	(*KarstBedrockResponse)(nil),            // 25: management.KarstBedrockResponse
-	(*KarstRouteOffer)(nil),                 // 26: management.KarstRouteOffer
-	(*KarstNetmapResponse)(nil),             // 27: management.KarstNetmapResponse
-	(*KarstPortRange)(nil),                  // 28: management.KarstPortRange
-	(*KarstFilterRule)(nil),                 // 29: management.KarstFilterRule
-	(*KarstEgressRule)(nil),                 // 30: management.KarstEgressRule
-	(*KarstLoginResponse)(nil),              // 31: management.KarstLoginResponse
-	(*KarstServerMessage)(nil),              // 32: management.KarstServerMessage
-	(*KarstClientMessage)(nil),              // 33: management.KarstClientMessage
-	(*KarstEnvelope)(nil),                   // 34: management.KarstEnvelope
-	(*ChannelHello)(nil),                    // 35: management.ChannelHello
-	(*ChannelInit)(nil),                     // 36: management.ChannelInit
-	(*KarstComplianceRequest)(nil),          // 37: management.KarstComplianceRequest
-	(*KarstComplianceReport)(nil),           // 38: management.KarstComplianceReport
-	(*KarstComplianceObservation)(nil),      // 39: management.KarstComplianceObservation
-	(*KarstComplianceResponse)(nil),         // 40: management.KarstComplianceResponse
-	(*KarstCompliancePermitRequest)(nil),    // 41: management.KarstCompliancePermitRequest
-	(*KarstCompliancePermitSnapshot)(nil),   // 42: management.KarstCompliancePermitSnapshot
-	(*KarstCompliancePermitGate)(nil),       // 43: management.KarstCompliancePermitGate
-	(*KarstComplianceSourcePermit)(nil),     // 44: management.KarstComplianceSourcePermit
-	(*KarstSoftwareIdentity)(nil),           // 45: management.KarstSoftwareIdentity
-	(*KarstAllowedRegions_Entry)(nil),       // 46: management.KarstAllowedRegions.Entry
-	(*KarstEphemeralAnchors_Entry)(nil),     // 47: management.KarstEphemeralAnchors.Entry
-	(*PeerSystemMeta)(nil),                  // 48: management.PeerSystemMeta
+	(KarstTrafficAuditGap)(0),               // 4: management.KarstTrafficAuditGap
+	(KarstTrafficAuditKind)(0),              // 5: management.KarstTrafficAuditKind
+	(KarstComplianceObservation_Status)(0),  // 6: management.KarstComplianceObservation.Status
+	(KarstCompliancePermitGate_Protocol)(0), // 7: management.KarstCompliancePermitGate.Protocol
+	(KarstTrafficAuditAck_Status)(0),        // 8: management.KarstTrafficAuditAck.Status
+	(*KarstLoginRequest)(nil),               // 9: management.KarstLoginRequest
+	(*KarstNetmapRequest)(nil),              // 10: management.KarstNetmapRequest
+	(*KarstRouteObservation)(nil),           // 11: management.KarstRouteObservation
+	(*KarstResourceObservation)(nil),        // 12: management.KarstResourceObservation
+	(*KarstEstavelleReport)(nil),            // 13: management.KarstEstavelleReport
+	(*KarstAnchorRtt)(nil),                  // 14: management.KarstAnchorRtt
+	(*KarstEphemeralAnchorRtt)(nil),         // 15: management.KarstEphemeralAnchorRtt
+	(*KarstSessionObservation)(nil),         // 16: management.KarstSessionObservation
+	(*KarstPeerDigest)(nil),                 // 17: management.KarstPeerDigest
+	(*KarstNetmapPeer)(nil),                 // 18: management.KarstNetmapPeer
+	(*KarstEstavelle)(nil),                  // 19: management.KarstEstavelle
+	(*EstavelleLocation)(nil),               // 20: management.EstavelleLocation
+	(*KarstDNSConfig)(nil),                  // 21: management.KarstDNSConfig
+	(*KarstDNSRoute)(nil),                   // 22: management.KarstDNSRoute
+	(*KarstDNSUpstream)(nil),                // 23: management.KarstDNSUpstream
+	(*KarstBedrockHead)(nil),                // 24: management.KarstBedrockHead
+	(*KarstAllowedRegions)(nil),             // 25: management.KarstAllowedRegions
+	(*KarstEphemeralAnchors)(nil),           // 26: management.KarstEphemeralAnchors
+	(*KarstBedrockRequest)(nil),             // 27: management.KarstBedrockRequest
+	(*KarstBedrockResponse)(nil),            // 28: management.KarstBedrockResponse
+	(*KarstRouteOffer)(nil),                 // 29: management.KarstRouteOffer
+	(*KarstNetmapResponse)(nil),             // 30: management.KarstNetmapResponse
+	(*KarstPortRange)(nil),                  // 31: management.KarstPortRange
+	(*KarstFilterRule)(nil),                 // 32: management.KarstFilterRule
+	(*KarstEgressRule)(nil),                 // 33: management.KarstEgressRule
+	(*KarstLoginResponse)(nil),              // 34: management.KarstLoginResponse
+	(*KarstServerMessage)(nil),              // 35: management.KarstServerMessage
+	(*KarstClientMessage)(nil),              // 36: management.KarstClientMessage
+	(*KarstEnvelope)(nil),                   // 37: management.KarstEnvelope
+	(*ChannelHello)(nil),                    // 38: management.ChannelHello
+	(*ChannelInit)(nil),                     // 39: management.ChannelInit
+	(*KarstComplianceRequest)(nil),          // 40: management.KarstComplianceRequest
+	(*KarstComplianceReport)(nil),           // 41: management.KarstComplianceReport
+	(*KarstComplianceObservation)(nil),      // 42: management.KarstComplianceObservation
+	(*KarstComplianceResponse)(nil),         // 43: management.KarstComplianceResponse
+	(*KarstCompliancePermitRequest)(nil),    // 44: management.KarstCompliancePermitRequest
+	(*KarstCompliancePermitSnapshot)(nil),   // 45: management.KarstCompliancePermitSnapshot
+	(*KarstCompliancePermitGate)(nil),       // 46: management.KarstCompliancePermitGate
+	(*KarstComplianceSourcePermit)(nil),     // 47: management.KarstComplianceSourcePermit
+	(*KarstSoftwareIdentity)(nil),           // 48: management.KarstSoftwareIdentity
+	(*KarstTrafficAuditBatch)(nil),          // 49: management.KarstTrafficAuditBatch
+	(*KarstTrafficAuditRow)(nil),            // 50: management.KarstTrafficAuditRow
+	(*KarstTrafficAuditAck)(nil),            // 51: management.KarstTrafficAuditAck
+	(*KarstAllowedRegions_Entry)(nil),       // 52: management.KarstAllowedRegions.Entry
+	(*KarstEphemeralAnchors_Entry)(nil),     // 53: management.KarstEphemeralAnchors.Entry
+	(*PeerSystemMeta)(nil),                  // 54: management.PeerSystemMeta
 }
 var file_karst_control_proto_depIdxs = []int32{
-	48, // 0: management.KarstLoginRequest.meta:type_name -> management.PeerSystemMeta
-	14, // 1: management.KarstNetmapRequest.holds:type_name -> management.KarstPeerDigest
-	13, // 2: management.KarstNetmapRequest.sessions:type_name -> management.KarstSessionObservation
-	11, // 3: management.KarstNetmapRequest.anchor_rtt:type_name -> management.KarstAnchorRtt
-	12, // 4: management.KarstNetmapRequest.ephemeral_anchor_rtt:type_name -> management.KarstEphemeralAnchorRtt
-	8,  // 5: management.KarstNetmapRequest.route_observations:type_name -> management.KarstRouteObservation
-	45, // 6: management.KarstNetmapRequest.software:type_name -> management.KarstSoftwareIdentity
-	9,  // 7: management.KarstNetmapRequest.resource_observation:type_name -> management.KarstResourceObservation
-	9,  // 8: management.KarstEstavelleReport.resource_observation:type_name -> management.KarstResourceObservation
-	17, // 9: management.KarstEstavelle.location:type_name -> management.EstavelleLocation
-	19, // 10: management.KarstDNSConfig.routes:type_name -> management.KarstDNSRoute
-	20, // 11: management.KarstDNSConfig.upstreams:type_name -> management.KarstDNSUpstream
-	20, // 12: management.KarstDNSRoute.upstreams:type_name -> management.KarstDNSUpstream
+	54, // 0: management.KarstLoginRequest.meta:type_name -> management.PeerSystemMeta
+	17, // 1: management.KarstNetmapRequest.holds:type_name -> management.KarstPeerDigest
+	16, // 2: management.KarstNetmapRequest.sessions:type_name -> management.KarstSessionObservation
+	14, // 3: management.KarstNetmapRequest.anchor_rtt:type_name -> management.KarstAnchorRtt
+	15, // 4: management.KarstNetmapRequest.ephemeral_anchor_rtt:type_name -> management.KarstEphemeralAnchorRtt
+	11, // 5: management.KarstNetmapRequest.route_observations:type_name -> management.KarstRouteObservation
+	48, // 6: management.KarstNetmapRequest.software:type_name -> management.KarstSoftwareIdentity
+	12, // 7: management.KarstNetmapRequest.resource_observation:type_name -> management.KarstResourceObservation
+	12, // 8: management.KarstEstavelleReport.resource_observation:type_name -> management.KarstResourceObservation
+	20, // 9: management.KarstEstavelle.location:type_name -> management.EstavelleLocation
+	22, // 10: management.KarstDNSConfig.routes:type_name -> management.KarstDNSRoute
+	23, // 11: management.KarstDNSConfig.upstreams:type_name -> management.KarstDNSUpstream
+	23, // 12: management.KarstDNSRoute.upstreams:type_name -> management.KarstDNSUpstream
 	0,  // 13: management.KarstDNSUpstream.transport:type_name -> management.KarstDNSTransport
 	1,  // 14: management.KarstBedrockHead.mode:type_name -> management.KarstBedrockMode
-	46, // 15: management.KarstAllowedRegions.providers:type_name -> management.KarstAllowedRegions.Entry
-	47, // 16: management.KarstEphemeralAnchors.anchors:type_name -> management.KarstEphemeralAnchors.Entry
-	21, // 17: management.KarstBedrockResponse.head:type_name -> management.KarstBedrockHead
+	52, // 15: management.KarstAllowedRegions.providers:type_name -> management.KarstAllowedRegions.Entry
+	53, // 16: management.KarstEphemeralAnchors.anchors:type_name -> management.KarstEphemeralAnchors.Entry
+	24, // 17: management.KarstBedrockResponse.head:type_name -> management.KarstBedrockHead
 	2,  // 18: management.KarstRouteOffer.kind:type_name -> management.KarstRouteKind
 	3,  // 19: management.KarstRouteOffer.role:type_name -> management.KarstRouteRole
-	15, // 20: management.KarstNetmapResponse.peers:type_name -> management.KarstNetmapPeer
-	29, // 21: management.KarstNetmapResponse.packet_filter:type_name -> management.KarstFilterRule
-	16, // 22: management.KarstNetmapResponse.estavelles:type_name -> management.KarstEstavelle
-	26, // 23: management.KarstNetmapResponse.routes:type_name -> management.KarstRouteOffer
-	18, // 24: management.KarstNetmapResponse.dns_config:type_name -> management.KarstDNSConfig
-	21, // 25: management.KarstNetmapResponse.bedrock_head:type_name -> management.KarstBedrockHead
-	30, // 26: management.KarstNetmapResponse.egress_filter:type_name -> management.KarstEgressRule
-	29, // 27: management.KarstNetmapResponse.ssh_filter:type_name -> management.KarstFilterRule
-	22, // 28: management.KarstNetmapResponse.allowed_regions:type_name -> management.KarstAllowedRegions
-	23, // 29: management.KarstNetmapResponse.ephemeral_anchors:type_name -> management.KarstEphemeralAnchors
-	28, // 30: management.KarstFilterRule.ports:type_name -> management.KarstPortRange
-	28, // 31: management.KarstEgressRule.ports:type_name -> management.KarstPortRange
-	35, // 32: management.KarstServerMessage.hello:type_name -> management.ChannelHello
-	34, // 33: management.KarstServerMessage.envelope:type_name -> management.KarstEnvelope
-	36, // 34: management.KarstClientMessage.init:type_name -> management.ChannelInit
-	34, // 35: management.KarstClientMessage.envelope:type_name -> management.KarstEnvelope
-	38, // 36: management.KarstComplianceRequest.report:type_name -> management.KarstComplianceReport
-	39, // 37: management.KarstComplianceReport.client_version:type_name -> management.KarstComplianceObservation
-	39, // 38: management.KarstComplianceReport.os_version:type_name -> management.KarstComplianceObservation
-	4,  // 39: management.KarstComplianceObservation.status:type_name -> management.KarstComplianceObservation.Status
-	43, // 40: management.KarstCompliancePermitSnapshot.ingress:type_name -> management.KarstCompliancePermitGate
-	43, // 41: management.KarstCompliancePermitSnapshot.egress:type_name -> management.KarstCompliancePermitGate
-	5,  // 42: management.KarstCompliancePermitGate.protocol:type_name -> management.KarstCompliancePermitGate.Protocol
-	28, // 43: management.KarstCompliancePermitGate.ports:type_name -> management.KarstPortRange
-	44, // 44: management.KarstCompliancePermitGate.sources:type_name -> management.KarstComplianceSourcePermit
-	33, // 45: management.KarstControlService.Session:input_type -> management.KarstClientMessage
-	32, // 46: management.KarstControlService.Session:output_type -> management.KarstServerMessage
-	46, // [46:47] is the sub-list for method output_type
-	45, // [45:46] is the sub-list for method input_type
-	45, // [45:45] is the sub-list for extension type_name
-	45, // [45:45] is the sub-list for extension extendee
-	0,  // [0:45] is the sub-list for field type_name
+	18, // 20: management.KarstNetmapResponse.peers:type_name -> management.KarstNetmapPeer
+	32, // 21: management.KarstNetmapResponse.packet_filter:type_name -> management.KarstFilterRule
+	19, // 22: management.KarstNetmapResponse.estavelles:type_name -> management.KarstEstavelle
+	29, // 23: management.KarstNetmapResponse.routes:type_name -> management.KarstRouteOffer
+	21, // 24: management.KarstNetmapResponse.dns_config:type_name -> management.KarstDNSConfig
+	24, // 25: management.KarstNetmapResponse.bedrock_head:type_name -> management.KarstBedrockHead
+	33, // 26: management.KarstNetmapResponse.egress_filter:type_name -> management.KarstEgressRule
+	32, // 27: management.KarstNetmapResponse.ssh_filter:type_name -> management.KarstFilterRule
+	25, // 28: management.KarstNetmapResponse.allowed_regions:type_name -> management.KarstAllowedRegions
+	26, // 29: management.KarstNetmapResponse.ephemeral_anchors:type_name -> management.KarstEphemeralAnchors
+	31, // 30: management.KarstFilterRule.ports:type_name -> management.KarstPortRange
+	31, // 31: management.KarstEgressRule.ports:type_name -> management.KarstPortRange
+	38, // 32: management.KarstServerMessage.hello:type_name -> management.ChannelHello
+	37, // 33: management.KarstServerMessage.envelope:type_name -> management.KarstEnvelope
+	39, // 34: management.KarstClientMessage.init:type_name -> management.ChannelInit
+	37, // 35: management.KarstClientMessage.envelope:type_name -> management.KarstEnvelope
+	41, // 36: management.KarstComplianceRequest.report:type_name -> management.KarstComplianceReport
+	42, // 37: management.KarstComplianceReport.client_version:type_name -> management.KarstComplianceObservation
+	42, // 38: management.KarstComplianceReport.os_version:type_name -> management.KarstComplianceObservation
+	6,  // 39: management.KarstComplianceObservation.status:type_name -> management.KarstComplianceObservation.Status
+	46, // 40: management.KarstCompliancePermitSnapshot.ingress:type_name -> management.KarstCompliancePermitGate
+	46, // 41: management.KarstCompliancePermitSnapshot.egress:type_name -> management.KarstCompliancePermitGate
+	7,  // 42: management.KarstCompliancePermitGate.protocol:type_name -> management.KarstCompliancePermitGate.Protocol
+	31, // 43: management.KarstCompliancePermitGate.ports:type_name -> management.KarstPortRange
+	47, // 44: management.KarstCompliancePermitGate.sources:type_name -> management.KarstComplianceSourcePermit
+	4,  // 45: management.KarstTrafficAuditBatch.gaps:type_name -> management.KarstTrafficAuditGap
+	50, // 46: management.KarstTrafficAuditBatch.rows:type_name -> management.KarstTrafficAuditRow
+	5,  // 47: management.KarstTrafficAuditRow.kind:type_name -> management.KarstTrafficAuditKind
+	8,  // 48: management.KarstTrafficAuditAck.status:type_name -> management.KarstTrafficAuditAck.Status
+	36, // 49: management.KarstControlService.Session:input_type -> management.KarstClientMessage
+	35, // 50: management.KarstControlService.Session:output_type -> management.KarstServerMessage
+	50, // [50:51] is the sub-list for method output_type
+	49, // [49:50] is the sub-list for method input_type
+	49, // [49:49] is the sub-list for extension type_name
+	49, // [49:49] is the sub-list for extension extendee
+	0,  // [0:49] is the sub-list for field type_name
 }
 
 func init() { file_karst_control_proto_init() }
@@ -5706,7 +6181,7 @@ func file_karst_control_proto_init() {
 			}
 		}
 		file_karst_control_proto_msgTypes[40].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*KarstAllowedRegions_Entry); i {
+			switch v := v.(*KarstTrafficAuditBatch); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -5718,6 +6193,42 @@ func file_karst_control_proto_init() {
 			}
 		}
 		file_karst_control_proto_msgTypes[41].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*KarstTrafficAuditRow); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_karst_control_proto_msgTypes[42].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*KarstTrafficAuditAck); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_karst_control_proto_msgTypes[43].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*KarstAllowedRegions_Entry); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_karst_control_proto_msgTypes[44].Exporter = func(v interface{}, i int) interface{} {
 			switch v := v.(*KarstEphemeralAnchors_Entry); i {
 			case 0:
 				return &v.state
@@ -5747,8 +6258,8 @@ func file_karst_control_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_karst_control_proto_rawDesc,
-			NumEnums:      6,
-			NumMessages:   42,
+			NumEnums:      9,
+			NumMessages:   45,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

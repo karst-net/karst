@@ -552,6 +552,34 @@ from the hash. No existing version value changes.
 
 ---
 
+### 5.6 Traffic audit upload
+
+Request kind **8** carries one `KarstTrafficAuditBatch` from an Estavelle that
+has opted in to per-node usage auditing (ADR-0082). As with every request, the
+plaintext is the kind byte followed by the protobuf body. The reporter is the
+channel's authenticated identity, which MUST be a registered Estavelle; the
+batch does not name one.
+
+A batch is identified by reporter, `epoch` (16 random bytes per reporter run)
+and `sequence`. A reporter MUST resend a batch byte for byte until it is
+acknowledged, and MUST NOT reuse an identity for different content.
+
+The reply is one `KarstTrafficAuditAck`, without a kind byte. Its `digest` is
+SHA-256 over the protobuf body exactly as received, so neither side depends on
+canonical protobuf encoding. A reporter MUST ignore an acknowledgment whose
+digest is not that of the batch it sent.
+
+| Status | Meaning | Reporter's action |
+| --- | --- | --- |
+| `STORED` | Stored now or by an earlier delivery | Delete the batch |
+| `REJECTED` | Can never be stored: malformed, or its identity was used for other content | Delete the batch and declare `REJECTED_BATCH` in a later one |
+| No reply, stream closed | Temporary failure | Keep the batch and retry |
+
+A row names a node by its 32-byte handle and its account by an opaque
+reference: the `audit_mapping` value the server published for that client in
+the Estavelle's roster. The Estavelle never learns the account it stands for.
+A batch without rows is valid, and shows that the reporter was running.
+
 ## 6. Key schedule
 
 ### 6.1 Derivation

@@ -1190,3 +1190,67 @@ message KarstSoftwareIdentity {
   string revision = 2;    // source revision, at most 128 UTF-8 bytes
   string artifact_id = 3; // immutable artifact/image identity when known, at most 256 bytes
 }
+
+// KarstTrafficAuditBatch is one sealed reporting window of ADR-0082's traffic
+// audit, request kind 8. The reporter is the identity the channel
+// authenticated, never a field here. A batch is stored durably by the reporter
+// before it is first sent, and resent byte for byte until acknowledged.
+message KarstTrafficAuditBatch {
+  // 16 random bytes, new for every reporter process.
+  bytes epoch = 1;
+  // Increases within one epoch. (reporter, epoch, sequence) names a batch.
+  uint64 sequence = 2;
+  // The window, by the reporter's clock, in UTC microseconds. Retention and
+  // queries use the server's receipt time instead.
+  int64 window_start_us = 3;
+  int64 window_end_us = 4;
+  // Why this window may be incomplete. Empty means nothing is known missing.
+  repeated KarstTrafficAuditGap gaps = 5;
+  // At most 4096. No rows means the reporter was running and saw no traffic.
+  repeated KarstTrafficAuditRow rows = 6;
+}
+
+enum KarstTrafficAuditGap {
+  KARST_TRAFFIC_AUDIT_GAP_UNSPECIFIED = 0;
+  // The previous process stopped without sealing its last window.
+  KARST_TRAFFIC_AUDIT_GAP_UNCLEAN_RESTART = 1;
+  // The reporter's clock moved, so the window bounds are approximate.
+  KARST_TRAFFIC_AUDIT_GAP_CLOCK = 2;
+  // The server refused an earlier batch, whose rows are therefore missing.
+  KARST_TRAFFIC_AUDIT_GAP_REJECTED_BATCH = 3;
+}
+
+enum KarstTrafficAuditKind {
+  KARST_TRAFFIC_AUDIT_KIND_UNSPECIFIED = 0;
+  // Bytes one node exchanged with an Estavelle. No destination of any sort.
+  KARST_TRAFFIC_AUDIT_KIND_ESTAVELLE_USAGE = 1;
+}
+
+message KarstTrafficAuditRow {
+  KarstTrafficAuditKind kind = 1;
+  // The 32-byte handle of the node the traffic belongs to.
+  bytes source_node_id = 2;
+  // Opaque reference to the server's own account mapping, copied from the
+  // roster in force when the node was admitted. Never an account ID: only the
+  // server resolves it. Empty when the roster carried none.
+  string account_mapping = 3;
+  // Bytes received from and queued to the node during the window, frame
+  // headers and keepalives included.
+  uint64 bytes_in = 4;
+  uint64 bytes_out = 5;
+}
+
+message KarstTrafficAuditAck {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    // Durably stored, now or by an earlier delivery of the same bytes.
+    STORED = 1;
+    // Will never be accepted. Resending the same bytes cannot help.
+    REJECTED = 2;
+  }
+  Status status = 1;
+  // SHA-256 of the serialized KarstTrafficAuditBatch as received. A reporter
+  // MUST NOT discard a batch whose digest this does not match.
+  bytes digest = 2;
+  string reason = 3;
+}
