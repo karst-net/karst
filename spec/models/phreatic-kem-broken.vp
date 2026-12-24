@@ -134,6 +134,8 @@ queries[
 	// Session keys must not leak.
 	confidentiality? Ta_send
 
-	// Replay resistance: the initiator's timestamp must be fresh.
+	// ts is generated per session. This is not a replay-rejection property:
+	// HandshakeInit is forgeable (spec §12.5), and the timestamp carries no
+	// replay protection (spec §13.17).
 	freshness? ts
 ]

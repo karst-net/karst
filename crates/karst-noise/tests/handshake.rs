@@ -473,3 +473,94 @@ fn traffic_does_not_cross_between_sessions() {
     let cross = sessions.get_mut(1).map(|(_, r)| r.open(&msg, 0)).unwrap();
     assert_eq!(cross, Err(TransportError::AuthenticationFailed));
 }
+
+// ── §13.17: the timestamp is not a replay defence ───────────────────────────
+
+/// §12.5, §13.17: a `HandshakeInit` depends on the initiator only through its
+/// public `peer_id_hint`. Mallory, who holds Alice's *public* key and neither
+/// Alice's secret key nor the pair's PSK, produces the very bytes Alice does,
+/// and Bob answers them. So no field inside a `HandshakeInit`, the timestamp
+/// included, can tell a replay or a forgery from Alice. What Mallory cannot do
+/// is finish: the response needs Alice's decapsulation key.
+#[test]
+fn a_handshake_init_is_forgeable_from_public_keys_alone() {
+    let (a, b) = (alice(), bob());
+    let a_hint = a.hint();
+
+    let mallory = StaticKeys::from_seed(&[0x3D; 64]);
+    let forger = Arc::new(StaticKeys {
+        kem_sk: mallory.kem_sk,
+        kem_pk: a.kem_pk.clone(),
+    });
+
+    let rand = InitiatorRandomness {
+        timestamp: [0xFF; TIMESTAMP_LEN],
+        ..irand()
+    };
+    let (_, genuine) = initiate(
+        Arc::clone(&a),
+        arc_peer(&peer_of(&b, PSK)),
+        params(EPOCH),
+        &rand,
+    )
+    .unwrap();
+    let (forged_init, forged) = initiate(
+        forger,
+        arc_peer(&peer_of(&b, [0; 32])),
+        params(EPOCH),
+        &rand,
+    )
+    .unwrap();
+    assert_eq!(
+        forged, genuine,
+        "neither the initiator's secret key nor the PSK enters HandshakeInit"
+    );
+
+    let (msg2, _unconfirmed) = respond(
+        &b,
+        &forged,
+        |h, _e| (*h == a_hint).then(|| peer_of(&a, PSK)),
+        &rrand(),
+        2,
+    )
+    .unwrap();
+    assert!(
+        forged_init.finish(&msg2).is_err(),
+        "a forger must not complete the handshake"
+    );
+}
+
+/// §6.1: a responder ignores the timestamp. A `HandshakeInit` whose value is
+/// smaller than an earlier one's is answered like any other, and completes.
+#[test]
+fn the_responder_ignores_the_timestamp() {
+    let (a, b) = (alice(), bob());
+    let b_pub = peer_of(&b, PSK);
+    let a_hint = a.hint();
+
+    for timestamp in [
+        [0xFF; TIMESTAMP_LEN],
+        [0; TIMESTAMP_LEN],
+        [0x01; TIMESTAMP_LEN],
+    ] {
+        let rand = InitiatorRandomness {
+            timestamp,
+            ..irand()
+        };
+        let (init, msg1) =
+            initiate(Arc::clone(&a), arc_peer(&b_pub), params(EPOCH), &rand).unwrap();
+        let (msg2, pending) = respond(
+            &b,
+            &msg1,
+            |h, _e| (*h == a_hint).then(|| peer_of(&a, PSK)),
+            &rrand(),
+            2,
+        )
+        .unwrap();
+        let i_keys = init.finish(&msg2).unwrap();
+        assert_eq!(
+            i_keys.initiator_to_responder.to_vec(),
+            pending.confirm().initiator_to_responder.to_vec()
+        );
+    }
+}

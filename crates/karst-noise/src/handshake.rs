@@ -20,7 +20,8 @@ use crate::symmetric::{SymmetricState, TransportKeys};
 
 /// `peer_id_hint` length — §4.
 pub const HINT_LEN: usize = 32;
-/// TAI64N timestamp — §6.1.
+/// The `timestamp` field of `enc_ident` — §6.1. It carries no replay
+/// protection (§13.17): send zeros, ignore it on receipt.
 pub const TIMESTAMP_LEN: usize = 12;
 
 /// Everything that can go wrong. Deliberately coarse: §11 mandates silent
@@ -216,7 +217,9 @@ pub struct InitiatorRandomness {
     pub e_kem_seed: [u8; 64],
     /// Encapsulation randomness for `ct_s`.
     pub encap_rand: [u8; 32],
-    /// TAI64N timestamp, for replay rejection.
+    /// The 12-byte `timestamp` field. **Not** a replay defence: a
+    /// `HandshakeInit` is forgeable from public keys (§12.5), so §6.1 requires
+    /// zeros on send and [`respond`] ignores the value (§13.17).
     pub timestamp: [u8; TIMESTAMP_LEN],
 }
 

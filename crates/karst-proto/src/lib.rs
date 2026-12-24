@@ -105,7 +105,7 @@ pub mod sizes {
     pub const ML_KEM_1024_CT: usize = 1568;
     /// AEAD tag.
     pub const AEAD_TAG: usize = 16;
-    /// TAI64N timestamp.
+    /// `timestamp` field of `enc_ident`; sent as zeros, ignored on receipt (§13.17).
     pub const TIMESTAMP: usize = 12;
 
     /// `HandshakeInit` — §6.1.
