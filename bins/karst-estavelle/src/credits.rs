@@ -20,8 +20,8 @@ use tokio::sync::{mpsc, watch};
 use crate::hub::CreditGate;
 use crate::roster::UsageMapping;
 use crate::sign::{
-    credit_request_signing_input, credit_surrender_signing_input, Identity, CREDIT_REQUEST_PATH,
-    CREDIT_SURRENDER_PATH,
+    credit_request_signing_input, credit_surrender_signing_input, Identity, CONTROL_API_PREFIX,
+    CREDIT_REQUEST_PATH, CREDIT_SURRENDER_PATH,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -684,7 +684,7 @@ async fn post_control_post(
         format!("{host_header}:{port}")
     };
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {CONTROL_API_PREFIX}{path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream

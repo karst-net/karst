@@ -57,6 +57,12 @@ const ROSTER_PULL_CTX: &[u8] = b"karst-estavelle-roster-v1";
 pub const CREDIT_REQUEST_PATH: &str = "/karst/v1/billing/estavelle-credits";
 pub const CREDIT_SURRENDER_CTX: &[u8] = b"karst-estavelle-credit-surrender-v1";
 pub const CREDIT_SURRENDER_PATH: &str = "/karst/v1/billing/estavelle-credits/";
+/// The control server mounts every relay-signed route under its `/api`
+/// subrouter (Go's `estavelleusage.APIPrefix`), and the upload and credit
+/// origins are bare `https://host[:port]`. The prefix goes on the request
+/// line only: the signed transcripts above name the bare route, exactly as
+/// the server rebuilds them, so adding it changes no signature.
+pub const CONTROL_API_PREFIX: &str = "/api";
 
 /// Domain label for a relay identifier — §5.2.
 const ESTAVELLE_ID_LABEL: &[u8] = b"karst-estavelle-id-v1";
