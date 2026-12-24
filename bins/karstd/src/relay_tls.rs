@@ -70,7 +70,34 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// The crypto provider with every key-exchange group removed except the
+/// hybrid one.
+///
+/// Checking that the group is *offered* is not enough: rustls lets the server
+/// pick from what the client offers, so a relay (or a TLS-terminating proxy in
+/// front of one) that supports only classical groups would complete the
+/// handshake on one of them. §4.1 says a client MUST refuse that, so the client
+/// offers nothing else and such a server fails the handshake.
+///
+/// # Errors
+/// [`Error::NoPostQuantum`] when this build does not offer the hybrid group.
+fn hybrid_only_provider() -> Result<rustls::crypto::CryptoProvider, Error> {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider
+        .kx_groups
+        .retain(|group| group.name() == REQUIRED_GROUP);
+    if provider.kx_groups.is_empty() {
+        return Err(Error::NoPostQuantum);
+    }
+    Ok(provider)
+}
+
 /// Build the TLS 1.3 configuration shared by relay connections.
+///
+/// The only key exchange offered is `X25519MLKEM768`
+/// (`hybrid_only_provider`), so a relay that negotiates a classical-only
+/// group is refused at the handshake. The QUIC dial clones this configuration
+/// ([`quic_client_config`]) and inherits the same restriction.
 ///
 /// `extra_ca` names a PEM bundle whose certificate authorities are trusted
 /// **in addition to** the operating system's, for the self-signed and
@@ -87,14 +114,7 @@ impl std::error::Error for Error {}
 pub fn client_config(extra_ca: Option<&std::path::Path>) -> Result<Arc<ClientConfig>, Error> {
     use rustls::pki_types::pem::PemObject as _;
 
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
-    if !provider
-        .kx_groups
-        .iter()
-        .any(|group| group.name() == REQUIRED_GROUP)
-    {
-        return Err(Error::NoPostQuantum);
-    }
+    let provider = hybrid_only_provider()?;
 
     let loaded = rustls_native_certs::load_native_certs();
     let mut roots = RootCertStore::empty();
@@ -185,6 +205,87 @@ mod tests {
             .kx_groups
             .iter()
             .any(|group| group.name() == REQUIRED_GROUP));
+    }
+
+    #[test]
+    fn the_client_offers_only_the_hybrid_group() {
+        let config = client_config(None).expect("client config");
+        let groups: Vec<_> = config
+            .crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert_eq!(groups, vec![REQUIRED_GROUP]);
+    }
+
+    /// §4.1's client MUST, proven against a real handshake rather than by
+    /// inspecting a group list: a relay whose TLS offers only classical
+    /// groups is refused, even though its certificate is trusted.
+    #[test]
+    fn a_classical_only_server_is_refused() {
+        use rustls::pki_types::pem::PemObject as _;
+
+        let mut classical = rustls::crypto::aws_lc_rs::default_provider();
+        classical
+            .kx_groups
+            .retain(|group| group.name() != REQUIRED_GROUP);
+        assert!(
+            !classical.kx_groups.is_empty(),
+            "fixture bug: the default provider offers nothing but the hybrid group"
+        );
+
+        let cert =
+            rcgen::generate_simple_self_signed(vec!["relay.test".to_owned()]).expect("certificate");
+        let server_tls = rustls::ServerConfig::builder_with_provider(Arc::new(classical))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("TLS 1.3")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.cert.der().clone()],
+                rustls::pki_types::PrivateKeyDer::from_pem_slice(
+                    cert.signing_key.serialize_pem().as_bytes(),
+                )
+                .expect("private key"),
+            )
+            .expect("server TLS config");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let addr = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("accept");
+            let mut conn = rustls::ServerConnection::new(Arc::new(server_tls)).expect("server");
+            // The handshake is expected to fail on this side too, so an error
+            // here is the success case, not a bug in the fixture.
+            while conn.is_handshaking() {
+                if conn.complete_io(&mut tcp).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let dir = Scratch::new("classical");
+        let ca = dir.join("ca.pem");
+        std::fs::write(&ca, cert.cert.pem()).expect("write");
+        let client_tls = client_config(Some(&ca)).expect("client config");
+        let name = ServerName::try_from("relay.test").expect("server name");
+        let mut conn = rustls::ClientConnection::new(client_tls, name).expect("client");
+        let mut tcp = std::net::TcpStream::connect(addr).expect("tcp connect");
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .expect("timeout");
+        let mut refused = false;
+        while conn.is_handshaking() {
+            if conn.complete_io(&mut tcp).is_err() {
+                refused = true;
+                break;
+            }
+        }
+        assert!(
+            refused,
+            "a classical-only relay must be refused, not silently accepted"
+        );
+        drop(tcp);
+        server.join().expect("server thread");
     }
 
     use crate::scratch::Scratch;
