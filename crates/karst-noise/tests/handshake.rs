@@ -474,6 +474,30 @@ fn traffic_does_not_cross_between_sessions() {
     assert_eq!(cross, Err(TransportError::AuthenticationFailed));
 }
 
+/// The handshake randomness fixes the ephemeral secret key and every shared
+/// secret, so `Debug` must not render any of it — a `{:?}` in a log line would
+/// otherwise undo forward secrecy for that session.
+#[test]
+fn handshake_randomness_never_prints_its_bytes() {
+    let i = format!("{:?}", irand());
+    let r = format!("{:?}", rrand());
+    assert_eq!(i, "InitiatorRandomness(<redacted>)");
+    assert_eq!(r, "ResponderRandomness(<redacted>)");
+    // The decimal renderings of the fixture bytes, as derived `Debug` would
+    // have printed them.
+    for byte in ["225", "227", "242", "243"] {
+        assert!(!i.contains(byte) && !r.contains(byte), "{byte} leaked");
+    }
+}
+
+#[test]
+fn peer_public_never_prints_its_psk() {
+    let shown = format!("{:?}", peer_of(&bob(), PSK));
+    assert!(shown.contains(r#"psk: "<redacted>""#), "{shown}");
+    // Derived `Debug` would have printed the PSK as `[66, 66, ...]`.
+    assert!(!shown.contains("66, 66"), "{shown}");
+}
+
 // ── §13.17: the timestamp is not a replay defence ───────────────────────────
 
 /// §12.5, §13.17: a `HandshakeInit` depends on the initiator only through its
@@ -493,10 +517,8 @@ fn a_handshake_init_is_forgeable_from_public_keys_alone() {
         kem_pk: a.kem_pk.clone(),
     });
 
-    let rand = InitiatorRandomness {
-        timestamp: [0xFF; TIMESTAMP_LEN],
-        ..irand()
-    };
+    let mut rand = irand();
+    rand.timestamp = [0xFF; TIMESTAMP_LEN];
     let (_, genuine) = initiate(
         Arc::clone(&a),
         arc_peer(&peer_of(&b, PSK)),
@@ -543,10 +565,8 @@ fn the_responder_ignores_the_timestamp() {
         [0; TIMESTAMP_LEN],
         [0x01; TIMESTAMP_LEN],
     ] {
-        let rand = InitiatorRandomness {
-            timestamp,
-            ..irand()
-        };
+        let mut rand = irand();
+        rand.timestamp = timestamp;
         let (init, msg1) =
             initiate(Arc::clone(&a), arc_peer(&b_pub), params(EPOCH), &rand).unwrap();
         let (msg2, pending) = respond(
