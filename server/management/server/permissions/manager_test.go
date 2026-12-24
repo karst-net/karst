@@ -137,3 +137,36 @@ func TestGetPermissionsByRoleIncludesSubmodules(t *testing.T) {
 	require.True(t, ok, "permissions map should contain the providers submodule")
 	assert.True(t, providers[operations.Delete], "admin should delete on the providers submodule")
 }
+
+// TestScalerRoleCreatesOnlyUnderKarstControl pins roles.Scaler to its one
+// grant. Every module other than KarstControl is gated by its own manager,
+// not by karstAuthorization's scaler allowlist, so any grant the role
+// falls back to there (AutoAllowNew) reaches users, PATs, setup keys and
+// policies with nothing narrowing it.
+func TestScalerRoleCreatesOnlyUnderKarstControl(t *testing.T) {
+	manager := NewManager(nil)
+	ctx := context.Background()
+	scaler := roles.RolesMap[types.UserRoleScaler]
+	allOperations := []operations.Operation{operations.Read, operations.Create, operations.Update, operations.Delete}
+
+	for _, op := range allOperations {
+		assert.False(t, scaler.AutoAllowNew[op], "scaler AutoAllowNew must not grant %s", op)
+	}
+
+	for module := range modules.All {
+		for _, op := range allOperations {
+			want := module == modules.KarstControl && op == operations.Create
+			got := manager.ValidateRoleModuleAccess(ctx, "account", scaler, module, op)
+			assert.Equal(t, want, got, "scaler: %s on %s", op, module)
+		}
+	}
+
+	resolved, err := manager.GetPermissionsByRole(ctx, types.UserRoleScaler)
+	require.NoError(t, err)
+	for module, ops := range resolved {
+		for op, allowed := range ops {
+			want := module == modules.KarstControl && op == operations.Create
+			assert.Equal(t, want, allowed, "scaler permissions view: %s on %s", op, module)
+		}
+	}
+}
