@@ -164,11 +164,11 @@ that answer, not a reach for the first question through a side door.
 
 ## Decision
 
-§1–§7 below are the accepted design. Implementation starts with the
-Estavelle half of use case 3 (`estavelle_usage`: per-node bytes and times, no
-destination data). `aven_usage` and use cases 1 and 2 follow separately.
+§1–§7 below are the accepted design. Use case 3 is implemented
+(`estavelle_usage` and `aven_usage`: per-node bytes and times, no destination
+data). Use cases 1 and 2 follow separately.
 
-These details were refined while implementing that slice:
+These details were refined while implementing it:
 
 - **The mapping version is carried per row, not per batch.** One Estavelle can
   serve several accounts, each with its own mapping, so one version per batch
@@ -185,6 +185,13 @@ These details were refined while implementing that slice:
   not in ADR-0050's `usage_mapping`.** An Estavelle that enforces spending caps
   drops traffic whose `usage_mapping` has no authorized credit, so publishing
   that one for auditing could have cut traffic.
+- **`aven_usage` is counted in `karstd`'s own datapath, not from conntrack.** It
+  needs no destinations, so it needs neither conntrack accounting nor root's
+  view of the host's flows. It is turned on for the whole Aven, not per route.
+- **An Aven learns its account reference, and that it may report, from the
+  netmap.** The server records each such offer, and accepts batches from a node
+  only for accounts it was offered. Ordinary nodes share that channel and are
+  refused.
 
 ### 1. A separate, purpose-built audit store — not an extension of ADR-0050's ledger
 

@@ -117,10 +117,10 @@ type Gap struct {
 	Reasons    []string
 }
 
-// Reporter describes what one Estavelle delivered in the queried period, so
+// Coverage describes what one reporter delivered in the queried period, so
 // that missing data cannot be mistaken for no traffic.
-type Reporter struct {
-	ID string
+type Coverage struct {
+	Reporter
 	// FirstWindowStart and LastWindowEnd are nil when nothing was received.
 	FirstWindowStart, LastWindowEnd *time.Time
 	Gaps                            []Gap
@@ -128,41 +128,58 @@ type Reporter struct {
 	GapsTruncated bool
 }
 
-// Coverage reports on every Estavelle that delivered samples for the account
-// in the period, plus the given ones the account has registered. It exposes
-// no batch or row counts: an Estavelle can be shared, and those would tell
-// one account about another's use of it.
-func (s *Store) Coverage(ctx context.Context, q Query, registered []string) ([]Reporter, error) {
+// Coverage reports on every reporter that delivered samples for the account in
+// the period, on the account's Avens in it, and on the given Estavelles the
+// account has registered. It exposes no batch or row counts: an Estavelle can
+// be shared, and those would tell one account about another's use of it.
+func (s *Store) Coverage(ctx context.Context, q Query, estavelles []string) ([]Coverage, error) {
 	q, err := s.Normalize(q)
 	if err != nil {
 		return nil, err
 	}
-	var active []string
+	var active []Sample
 	if err := s.db.WithContext(ctx).Model(&Sample{}).
 		Where("account_id = ? AND received_at >= ? AND received_at < ?", q.AccountID, q.Start, q.End).
-		Distinct().Order("reporter_id").Pluck("reporter_id", &active).Error; err != nil {
+		Distinct("reporter_id", "kind").Order("reporter_id").Find(&active).Error; err != nil {
 		return nil, fmt.Errorf("traffic audit: reporters: %w", err)
 	}
-	reporters := []Reporter{}
+	// An Aven's record can be up to one refresh interval behind.
+	var avens []string
+	if err := s.db.WithContext(ctx).Model(&aven{}).
+		Where("account_id = ? AND last_offered_at >= ?", q.AccountID, q.Start.Add(-offerInterval)).
+		Order("node_id").Pluck("node_id", &avens).Error; err != nil {
+		return nil, fmt.Errorf("traffic audit: avens: %w", err)
+	}
+	var reporters []Reporter
+	for _, sample := range active {
+		reporters = append(reporters, Reporter{Type: sample.ReporterType(), ID: sample.ReporterID})
+	}
+	for _, id := range estavelles {
+		reporters = append(reporters, Reporter{Type: Estavelle, ID: id})
+	}
+	for _, id := range avens {
+		reporters = append(reporters, Reporter{Type: Aven, ID: id})
+	}
+	out := []Coverage{}
 	seen := make(map[string]struct{})
-	for _, id := range append(active, registered...) {
-		if _, dup := seen[id]; dup || (q.ReporterID != "" && id != q.ReporterID) {
+	for _, reporter := range reporters {
+		if _, dup := seen[reporter.ID]; dup || (q.ReporterID != "" && reporter.ID != q.ReporterID) {
 			continue
 		}
-		seen[id] = struct{}{}
-		reporter, err := s.reporterCoverage(ctx, q, id)
+		seen[reporter.ID] = struct{}{}
+		coverage, err := s.reporterCoverage(ctx, q, reporter)
 		if err != nil {
 			return nil, err
 		}
-		reporters = append(reporters, reporter)
+		out = append(out, coverage)
 	}
-	return reporters, nil
+	return out, nil
 }
 
-func (s *Store) reporterCoverage(ctx context.Context, q Query, id string) (Reporter, error) {
-	out := Reporter{ID: id, Gaps: []Gap{}}
+func (s *Store) reporterCoverage(ctx context.Context, q Query, from Reporter) (Coverage, error) {
+	out := Coverage{Reporter: from, Gaps: []Gap{}}
 	rows, err := s.db.WithContext(ctx).Model(&batch{}).Select("window_start, window_end, gaps").
-		Where("reporter_id = ? AND received_at >= ? AND received_at < ?", id, q.Start, q.End).
+		Where("reporter_id = ? AND received_at >= ? AND received_at < ?", from.ID, q.Start, q.End).
 		Order("window_start, window_end").Rows()
 	if err != nil {
 		return out, fmt.Errorf("traffic audit: coverage: %w", err)

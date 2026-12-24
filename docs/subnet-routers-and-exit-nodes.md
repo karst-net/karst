@@ -151,10 +151,16 @@ but cannot manufacture consent on a client's behalf. Nothing this section
 describes bypasses that gate — routing and privacy exposure begin only after
 the local operator has explicitly opted in.
 
-**Durable traffic-audit logging is decided but not available yet**
+**An aven's operator can have it report how much each node uses it.** The
+control plane then stores, for a bounded period, how many bytes each node sent
+and received through the aven and when, readable by the account's owners and
+administrators. It is off by default and names no destinations. See
+[traffic audit](operations/traffic-audit.md).
+
+**Logging of destinations is decided but not available yet**
 ([ADR-0082](adr/0082-aven-estavelle-traffic-and-usage-audit-logging.md)).
 Today Karst itself keeps no record of the destinations an aven sees. Once
-ADR-0082's aven logging ships, an aven's operator will be able to turn it on
+that part ships, an aven's operator will be able to turn it on
 for a specific exit or subnet grant. For traffic through that grant, the
 destination address and port, the TLS SNI hostname where one is visible, byte
 counts and times would then be stored by the control plane for a bounded period

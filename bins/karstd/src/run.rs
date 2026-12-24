@@ -585,6 +585,14 @@ fn run_engine(
     let control_endpoint = control_client
         .as_ref()
         .map(|client| client.endpoint().to_owned());
+    // Before anything is changed on the host: if the audit trail that was asked
+    // for cannot be kept, the daemon must not run without it.
+    let auditor = control_client
+        .as_ref()
+        .and_then(crate::control::Client::traffic_audit)
+        .map(crate::traffic_audit::Auditor::open)
+        .transpose()?;
+    let audit_flush = auditor.is_some().then(crate::traffic_audit::Flush::default);
     let tun = bring_up_interface(config, attachment)?;
     let gateway = Mutex::new(crate::aven::Manager::default());
     let gateway_error = Mutex::new(None);
@@ -803,6 +811,9 @@ fn run_engine(
     // threads to reach through — every other reference to `engine` in this
     // function is still an ordinary borrow, as it always was.
     let engine = Arc::new(Engine::new(config));
+    if auditor.is_some() {
+        engine.count_forwarded_usage();
+    }
     let _ = dns_engine.set(Arc::clone(&engine));
 
     // Resurgence state, shared between the receive loop and the timer that drives
@@ -1135,6 +1146,13 @@ fn run_engine(
         // A second handle: the block below moves `relay_dropped` itself into
         // this closure, so anything after it needs its own `Arc`.
         let relay_dropped_status = Arc::clone(&relay_dropped);
+        let audit_flush_ctl = audit_flush.as_ref();
+        #[cfg(unix)]
+        if let Some(flush) = audit_flush_ctl {
+            scope.spawn(move || {
+                save_audit_on_signal(shutdown, flush, socket_path, status_socket_path);
+            });
+        }
         scope.spawn(move || {
             while !shutdown.requested() {
                 // `_`, not `()`: the second tuple element is a real
@@ -1418,6 +1436,9 @@ fn run_engine(
                             output
                         });
                         if matches!(handled, Ok(Some(ipc::Command::Down))) {
+                            if let Some(flush) = audit_flush_ctl {
+                                flush.run();
+                            }
                             shutdown.request();
                             stop(socket_path, status_socket_path);
                         }
@@ -1551,9 +1572,11 @@ fn run_engine(
             let anchor_rtt_refresh = &anchor_rtt_pending;
             let ephemeral_anchors_refresh = &ephemeral_anchors;
             let ephemeral_anchor_rtt_refresh = &ephemeral_anchor_rtt_pending;
+            let audit_refresh = auditor.zip(audit_flush.as_ref());
             scope.spawn(move || {
                 refresh_netmap(
                     client,
+                    audit_refresh,
                     shutdown,
                     engine_refresh,
                     socket_refresh,
@@ -4716,6 +4739,63 @@ fn open_extra_workers(
     Ok(Vec::new())
 }
 
+/// Save the traffic audit's last window, then stop, on SIGTERM or SIGINT.
+///
+/// `main.rs` explains why there is otherwise no signal handler. This one is
+/// installed only with `[traffic_audit]` configured, because without it every
+/// restart would lose up to one window of counts. It has its own thread, so
+/// that a refresh loop stuck on a stalled server cannot keep the process from
+/// stopping: `Flush::run` gives up after a few seconds.
+#[cfg(unix)]
+fn save_audit_on_signal(
+    shutdown: &Shutdown,
+    flush: &crate::traffic_audit::Flush,
+    socket_path: &std::path::Path,
+    status_socket_path: Option<&std::path::Path>,
+) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let waited = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .and_then(|runtime| {
+            runtime.block_on(async {
+                let mut terminate = signal(SignalKind::terminate())?;
+                let mut interrupt = signal(SignalKind::interrupt())?;
+                while !shutdown.requested() {
+                    tokio::select! {
+                        _ = terminate.recv() => return Ok(true),
+                        _ = interrupt.recv() => return Ok(true),
+                        () = tokio::time::sleep(TICK) => {}
+                    }
+                }
+                Ok(false)
+            })
+        });
+    match waited {
+        Ok(true) => {
+            flush.run();
+            stop(socket_path, status_socket_path);
+        }
+        Ok(false) => {}
+        Err(error) => tracing::warn!(
+            "karstd: traffic audit: cannot catch signals, so stopping loses the last window: {error}"
+        ),
+    }
+}
+
+/// Save and deliver the last window, and let whoever waits for it continue.
+fn finish_audit(
+    runtime: &tokio::runtime::Runtime,
+    audit: Option<(crate::traffic_audit::Auditor, &crate::traffic_audit::Flush)>,
+    client: &mut crate::control::Client,
+    engine: &Engine,
+) {
+    if let Some((auditor, flush)) = audit {
+        runtime.block_on(auditor.finish(client, || engine.drain_forwarded_usage()));
+        flush.finished();
+    }
+}
+
 /// Stop the process, having been asked to.
 ///
 /// **This exits rather than unwinding**, and the reason is worth stating.
@@ -6587,6 +6667,7 @@ fn relays_exhausted(
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn refresh_netmap(
     mut client: crate::control::Client,
+    mut audit: Option<(crate::traffic_audit::Auditor, &crate::traffic_audit::Flush)>,
     shutdown: &Shutdown,
     engine: &Engine,
     socket: &UdpTransport,
@@ -6678,6 +6759,9 @@ fn refresh_netmap(
                 () = pushed.notified() => true,
             }
         });
+        if audit.as_ref().is_some_and(|(_, flush)| flush.requested()) {
+            finish_audit(&runtime, audit.take(), &mut client, engine);
+        }
         // Never 0: 0 means "not started" to the main loop's stall watchdog.
         netmap_progress.store(now_ms(started).max(1), Ordering::Relaxed);
         let requested = refresh_request.take();
@@ -6753,6 +6837,17 @@ fn refresh_netmap(
                              sync — GitHub issue #155"
                         );
                     }
+                }
+            }
+            // ADR-0082, only while there is nothing else to do: the netmap
+            // comes first, and one batch per quiet tick is plenty.
+            if let Some((auditor, _)) = &mut audit {
+                auditor.collect(client.traffic_audit_role(), || {
+                    engine.drain_forwarded_usage()
+                });
+                if runtime.block_on(auditor.deliver(&mut client)).is_err() {
+                    // The upload cost the connection, and with it the pushes.
+                    next = Instant::now();
                 }
             }
             continue;
@@ -7148,6 +7243,7 @@ fn refresh_netmap(
             }
         }
     }
+    finish_audit(&runtime, audit.take(), &mut client, engine);
 }
 
 /// Say what came up, and what is degraded about it.

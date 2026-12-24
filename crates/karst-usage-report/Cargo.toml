@@ -1,0 +1,22 @@
+[package]
+name = "karst-usage-report"
+description = "Durable reports of who used Karst infrastructure, awaiting delivery to the control plane"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Only for the generated protobuf types.
+karst-control-client.workspace = true
+prost = "0.14"
+getrandom = "0.4"
+sha2 = { version = "0.11", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }

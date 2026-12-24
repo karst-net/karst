@@ -1718,13 +1718,52 @@ func (e TrafficAuditGapReasons) Valid() bool {
 
 // Defines values for TrafficAuditRecordKind.
 const (
+	TrafficAuditRecordKindAvenUsage      TrafficAuditRecordKind = "aven_usage"
 	TrafficAuditRecordKindEstavelleUsage TrafficAuditRecordKind = "estavelle_usage"
 )
 
 // Valid indicates whether the value is a known member of the TrafficAuditRecordKind enum.
 func (e TrafficAuditRecordKind) Valid() bool {
 	switch e {
+	case TrafficAuditRecordKindAvenUsage:
+		return true
 	case TrafficAuditRecordKindEstavelleUsage:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TrafficAuditRecordReporterType.
+const (
+	TrafficAuditRecordReporterTypeAven      TrafficAuditRecordReporterType = "aven"
+	TrafficAuditRecordReporterTypeEstavelle TrafficAuditRecordReporterType = "estavelle"
+)
+
+// Valid indicates whether the value is a known member of the TrafficAuditRecordReporterType enum.
+func (e TrafficAuditRecordReporterType) Valid() bool {
+	switch e {
+	case TrafficAuditRecordReporterTypeAven:
+		return true
+	case TrafficAuditRecordReporterTypeEstavelle:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TrafficAuditReporterReporterType.
+const (
+	TrafficAuditReporterReporterTypeAven      TrafficAuditReporterReporterType = "aven"
+	TrafficAuditReporterReporterTypeEstavelle TrafficAuditReporterReporterType = "estavelle"
+)
+
+// Valid indicates whether the value is a known member of the TrafficAuditReporterReporterType enum.
+func (e TrafficAuditReporterReporterType) Valid() bool {
+	switch e {
+	case TrafficAuditReporterReporterTypeAven:
+		return true
+	case TrafficAuditReporterReporterTypeEstavelle:
 		return true
 	default:
 		return false
@@ -3913,7 +3952,7 @@ type TrafficAuditExport struct {
 type TrafficAuditGap struct {
 	End time.Time `json:"end"`
 
-	// Reasons not_received: no report covers this period. unclean_restart: the Estavelle stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing.
+	// Reasons not_received: no report covers this period. unclean_restart: the reporter stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing.
 	Reasons []TrafficAuditGapReasons `json:"reasons"`
 	Start   time.Time                `json:"start"`
 }
@@ -3936,32 +3975,36 @@ type TrafficAuditPage struct {
 
 // TrafficAuditRecord defines model for TrafficAuditRecord.
 type TrafficAuditRecord struct {
-	// BytesIn Exact decimal bytes the Estavelle received from the node
+	// BytesIn Exact decimal bytes the reporter received from the node. An Estavelle includes frame headers and keepalives; an Aven counts only what it was asked to forward.
 	BytesIn string `json:"bytes_in"`
 
-	// BytesOut Exact decimal bytes the Estavelle sent to the node
-	BytesOut    string                 `json:"bytes_out"`
-	EstavelleId string                 `json:"estavelle_id"`
-	Kind        TrafficAuditRecordKind `json:"kind"`
-	NodeId      string                 `json:"node_id"`
+	// BytesOut Exact decimal bytes the reporter sent to the node
+	BytesOut string                 `json:"bytes_out"`
+	Kind     TrafficAuditRecordKind `json:"kind"`
+	NodeId   string                 `json:"node_id"`
 
 	// ReceivedAt By the server's clock.
 	ReceivedAt time.Time `json:"received_at"`
 
-	// WindowEnd By the Estavelle's clock.
+	// ReporterId An Estavelle's registry ID, or an Aven's node ID.
+	ReporterId   string                         `json:"reporter_id"`
+	ReporterType TrafficAuditRecordReporterType `json:"reporter_type"`
+
+	// WindowEnd By the reporter's clock.
 	WindowEnd time.Time `json:"window_end"`
 
-	// WindowStart By the Estavelle's clock.
+	// WindowStart By the reporter's clock.
 	WindowStart time.Time `json:"window_start"`
 }
 
 // TrafficAuditRecordKind defines model for TrafficAuditRecord.Kind.
 type TrafficAuditRecordKind string
 
+// TrafficAuditRecordReporterType defines model for TrafficAuditRecord.ReporterType.
+type TrafficAuditRecordReporterType string
+
 // TrafficAuditReporter defines model for TrafficAuditReporter.
 type TrafficAuditReporter struct {
-	EstavelleId string `json:"estavelle_id"`
-
 	// FirstWindowStart Null when nothing was received in the period.
 	FirstWindowStart *time.Time        `json:"first_window_start"`
 	Gaps             []TrafficAuditGap `json:"gaps"`
@@ -3969,7 +4012,14 @@ type TrafficAuditReporter struct {
 	// GapsTruncated True when there are more gaps than are listed.
 	GapsTruncated bool       `json:"gaps_truncated"`
 	LastWindowEnd *time.Time `json:"last_window_end"`
+
+	// ReporterId An Estavelle's registry ID, or an Aven's node ID.
+	ReporterId   string                           `json:"reporter_id"`
+	ReporterType TrafficAuditReporterReporterType `json:"reporter_type"`
 }
+
+// TrafficAuditReporterReporterType defines model for TrafficAuditReporter.ReporterType.
+type TrafficAuditReporterReporterType string
 
 // TutorialMode defines model for TutorialMode.
 type TutorialMode struct {
@@ -4363,11 +4413,13 @@ type StartRolloutJSONBodyAcknowledge bool
 
 // ListTrafficAuditParams defines parameters for ListTrafficAudit.
 type ListTrafficAuditParams struct {
-	Start       time.Time `form:"start" json:"start"`
-	End         time.Time `form:"end" json:"end"`
-	NodeId      *string   `form:"node_id,omitempty" json:"node_id,omitempty"`
-	EstavelleId *string   `form:"estavelle_id,omitempty" json:"estavelle_id,omitempty"`
-	Limit       *int      `form:"limit,omitempty" json:"limit,omitempty"`
+	Start  time.Time `form:"start" json:"start"`
+	End    time.Time `form:"end" json:"end"`
+	NodeId *string   `form:"node_id,omitempty" json:"node_id,omitempty"`
+
+	// ReporterId One Estavelle or Aven.
+	ReporterId *string `form:"reporter_id,omitempty" json:"reporter_id,omitempty"`
+	Limit      *int    `form:"limit,omitempty" json:"limit,omitempty"`
 
 	// Cursor The next_cursor of the previous page.
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -4375,11 +4427,13 @@ type ListTrafficAuditParams struct {
 
 // ExportTrafficAuditParams defines parameters for ExportTrafficAudit.
 type ExportTrafficAuditParams struct {
-	Format      ExportTrafficAuditParamsFormat `form:"format" json:"format"`
-	Start       time.Time                      `form:"start" json:"start"`
-	End         time.Time                      `form:"end" json:"end"`
-	NodeId      *string                        `form:"node_id,omitempty" json:"node_id,omitempty"`
-	EstavelleId *string                        `form:"estavelle_id,omitempty" json:"estavelle_id,omitempty"`
+	Format ExportTrafficAuditParamsFormat `form:"format" json:"format"`
+	Start  time.Time                      `form:"start" json:"start"`
+	End    time.Time                      `form:"end" json:"end"`
+	NodeId *string                        `form:"node_id,omitempty" json:"node_id,omitempty"`
+
+	// ReporterId One Estavelle or Aven.
+	ReporterId *string `form:"reporter_id,omitempty" json:"reporter_id,omitempty"`
 }
 
 // ExportTrafficAuditParamsFormat defines parameters for ExportTrafficAudit.

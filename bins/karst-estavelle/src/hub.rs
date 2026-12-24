@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use karst_estavelle_proto::consts::{ID_LEN, TOKEN_LEN};
 use karst_estavelle_proto::{Admitted, AquiferId, Frame, Reason, Roster};
+use karst_usage_report::NodeUsage;
 
 use crate::limits::{Budget, Meter};
 use crate::roster::{FileRoster, UsageMapping};
@@ -146,16 +147,6 @@ impl ConnStats {
         self.dropped_queue = self.dropped_queue.saturating_add(other.dropped_queue);
         self.undeliverable = self.undeliverable.saturating_add(other.undeliverable);
     }
-}
-
-/// What one node sent and was sent since the last [`Hub::drain_node_usage`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NodeUsage {
-    pub node_id: Id,
-    /// The roster's account reference; `None` when it never carried one.
-    pub account: Option<String>,
-    pub bytes_in: u64,
-    pub bytes_out: u64,
 }
 
 type DepartedUsage = BTreeMap<(Id, Option<String>), (u64, u64)>;

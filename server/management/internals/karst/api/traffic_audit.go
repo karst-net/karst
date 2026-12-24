@@ -31,7 +31,7 @@ const defaultTrafficAuditPage = 200
 type trafficAuditReader interface {
 	Normalize(trafficaudit.Query) (trafficaudit.Query, error)
 	List(context.Context, trafficaudit.Query) ([]trafficaudit.Sample, string, error)
-	Coverage(context.Context, trafficaudit.Query, []string) ([]trafficaudit.Reporter, error)
+	Coverage(context.Context, trafficaudit.Query, []string) ([]trafficaudit.Coverage, error)
 }
 
 type registeredEstavelles interface {
@@ -45,7 +45,8 @@ type trafficAuditGap struct {
 }
 
 type trafficAuditReporter struct {
-	EstavelleID      string            `json:"estavelle_id"`
+	ReporterType     string            `json:"reporter_type"`
+	ReporterID       string            `json:"reporter_id"`
 	FirstWindowStart *time.Time        `json:"first_window_start"`
 	LastWindowEnd    *time.Time        `json:"last_window_end"`
 	Gaps             []trafficAuditGap `json:"gaps"`
@@ -55,14 +56,15 @@ type trafficAuditReporter struct {
 // Byte counts are decimal strings, as in the usage reports: a JSON number
 // loses precision in a browser above 2^53.
 type trafficAuditRecord struct {
-	Kind        string    `json:"kind"`
-	EstavelleID string    `json:"estavelle_id"`
-	NodeID      string    `json:"node_id"`
-	WindowStart time.Time `json:"window_start"`
-	WindowEnd   time.Time `json:"window_end"`
-	ReceivedAt  time.Time `json:"received_at"`
-	BytesIn     string    `json:"bytes_in"`
-	BytesOut    string    `json:"bytes_out"`
+	Kind         string    `json:"kind"`
+	ReporterType string    `json:"reporter_type"`
+	ReporterID   string    `json:"reporter_id"`
+	NodeID       string    `json:"node_id"`
+	WindowStart  time.Time `json:"window_start"`
+	WindowEnd    time.Time `json:"window_end"`
+	ReceivedAt   time.Time `json:"received_at"`
+	BytesIn      string    `json:"bytes_in"`
+	BytesOut     string    `json:"bytes_out"`
 }
 
 type trafficAuditHeader struct {
@@ -141,7 +143,7 @@ func (h *trafficAuditHandler) begin(ctx context.Context, r *http.Request, action
 	}
 	q, err := h.store.Normalize(trafficaudit.Query{
 		AccountID: user.AccountId, Start: start, End: end,
-		NodeID: values.Get("node_id"), ReporterID: values.Get("estavelle_id"),
+		NodeID: values.Get("node_id"), ReporterID: values.Get("reporter_id"),
 	})
 	if err != nil {
 		return q, head, trafficAuditError(ctx, err)
@@ -165,11 +167,11 @@ func (h *trafficAuditHandler) begin(ctx context.Context, r *http.Request, action
 			gaps[j] = trafficAuditGap(gap)
 		}
 		head.Reporters[i] = trafficAuditReporter{
-			EstavelleID: reporter.ID, FirstWindowStart: reporter.FirstWindowStart, LastWindowEnd: reporter.LastWindowEnd,
+			ReporterType: string(reporter.Type), ReporterID: reporter.ID, FirstWindowStart: reporter.FirstWindowStart, LastWindowEnd: reporter.LastWindowEnd,
 			Gaps: gaps, GapsTruncated: reporter.GapsTruncated,
 		}
 	}
-	detail := fmt.Sprintf("start=%s end=%s node_id=%q estavelle_id=%q%s",
+	detail := fmt.Sprintf("start=%s end=%s node_id=%q reporter_id=%q%s",
 		q.Start.Format(time.RFC3339Nano), q.End.Format(time.RFC3339Nano), q.NodeID, q.ReporterID, extra)
 	if _, err := h.log.Append(ctx, user.UserId, action, "traffic-audit", detail); err != nil {
 		log.WithContext(ctx).WithError(err).Error("karst: recording a traffic audit read")
@@ -190,7 +192,7 @@ func trafficAuditRecords(samples []trafficaudit.Sample) []trafficAuditRecord {
 	records := make([]trafficAuditRecord, len(samples))
 	for i, sample := range samples {
 		records[i] = trafficAuditRecord{
-			Kind: sample.Kind, EstavelleID: sample.ReporterID, NodeID: sample.SourceNodeID,
+			Kind: sample.Kind, ReporterType: string(sample.ReporterType()), ReporterID: sample.ReporterID, NodeID: sample.SourceNodeID,
 			WindowStart: sample.WindowStart.UTC(), WindowEnd: sample.WindowEnd.UTC(), ReceivedAt: sample.ReceivedAt.UTC(),
 			BytesIn: strconv.FormatInt(sample.BytesIn, 10), BytesOut: strconv.FormatInt(sample.BytesOut, 10),
 		}
@@ -273,7 +275,7 @@ type trafficAuditWriter func([]trafficAuditRecord) error
 func trafficAuditCSV(w http.ResponseWriter) (trafficAuditWriter, func() error) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	out := csv.NewWriter(w)
-	headerErr := out.Write([]string{"kind", "estavelle_id", "node_id", "window_start", "window_end", "received_at", "bytes_in", "bytes_out"})
+	headerErr := out.Write([]string{"kind", "reporter_type", "reporter_id", "node_id", "window_start", "window_end", "received_at", "bytes_in", "bytes_out"})
 	write := func(records []trafficAuditRecord) error {
 		if headerErr != nil {
 			return headerErr
@@ -282,7 +284,7 @@ func trafficAuditCSV(w http.ResponseWriter) (trafficAuditWriter, func() error) {
 			// Not csvSafe: these are all server-formatted, and quoting an ID
 			// that starts with "+" would stop it matching the node's.
 			if err := out.Write([]string{
-				record.Kind, record.EstavelleID, record.NodeID,
+				record.Kind, record.ReporterType, record.ReporterID, record.NodeID,
 				record.WindowStart.Format(time.RFC3339Nano), record.WindowEnd.Format(time.RFC3339Nano), record.ReceivedAt.Format(time.RFC3339Nano),
 				record.BytesIn, record.BytesOut,
 			}); err != nil {

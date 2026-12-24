@@ -4342,6 +4342,123 @@ fn a_recipient_reaches_a_subnet_entirely_through_its_peers_gateway_forwarding() 
     );
 }
 
+/// ADR-0082: an Aven with `[traffic_audit]` reports how much each node sent
+/// through it, and a node that is not an Aven reports nothing even with the
+/// same section. Stopping the Aven saves and delivers what the current window
+/// has counted: the second transfer happens inside a window that is still open
+/// when SIGTERM arrives.
+#[test]
+#[ignore = "needs root, network namespaces and a Go toolchain"]
+fn an_aven_reports_what_each_node_sent_through_it() {
+    const SIZE: u64 = 200_000;
+    if !have_prerequisites() {
+        return;
+    }
+    let (mut net, _pins, _ca) = start_routing_topology_with(
+        "usage",
+        "\n[traffic_audit]\nspool_dir = \"audit\"\nwindow_secs = 10\n",
+        &["--usage-audit".to_owned()],
+    );
+    let aven_handle = fixture_handle_for(&overlay_peer_address(&net, "b", NS_B));
+    let node_handle = fixture_handle_for(&overlay_peer_address(&net, "a", NS_A));
+    assert!(fixture_create_route(&RouteOfferBody {
+        route_id: "dest-lan",
+        prefix: DEST_PREFIX,
+        aven_handle: &aven_handle,
+        metric: 100,
+        masquerade: true,
+        keep_route: false,
+        enabled: None,
+    }));
+    wait_for(
+        &net,
+        "node A to learn that it is an Aven",
+        Duration::from_secs(30),
+        || net.log("a.log").contains("reporting per-node usage"),
+    );
+    let listener = format!(
+        "import socket\n\
+         s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\n\
+         s.bind(('{DEST_HOST}',22)); s.listen(8)\n\
+         while True:\n c,_=s.accept(); c.sendall(b'x'*{SIZE}); c.close()\n"
+    );
+    net.spawn_service(NS_DEST, "python3", &["-c", &listener], "listener.log");
+    let fetch = || {
+        let probe = format!(
+            "import socket,sys\n\
+             s=socket.create_connection(('{DEST_HOST}',22),timeout=10)\n\
+             n=0\n\
+             while True:\n d=s.recv(65536)\n if not d: break\n n+=len(d)\n\
+             sys.exit(n!={SIZE})\n"
+        );
+        sh(&["ip", "netns", "exec", NS_B, "python3", "-c", &probe])
+    };
+    wait_for(
+        &net,
+        "node B to reach the destination",
+        Duration::from_secs(30),
+        &fetch,
+    );
+    let to_node = |usage: &serde_json::Value| -> u64 {
+        usage["samples"].as_array().map_or(0, |samples| {
+            samples.iter().filter_map(|s| s["BytesOut"].as_u64()).sum()
+        })
+    };
+    wait_for(
+        &net,
+        "the first transfer to be reported",
+        Duration::from_secs(40),
+        || to_node(&fixture_usage()) >= SIZE,
+    );
+    let first = fixture_usage();
+    for sample in first["samples"].as_array().expect("samples") {
+        assert_eq!(sample["Kind"], "aven_usage", "{first}");
+        assert_eq!(sample["ReporterID"], aven_handle.as_str(), "{first}");
+        assert_eq!(sample["SourceNodeID"], node_handle.as_str(), "{first}");
+        assert_eq!(sample["Quarantine"], "", "{first}");
+    }
+    let from_node: u64 = first["samples"]
+        .as_array()
+        .expect("samples")
+        .iter()
+        .filter_map(|s| s["BytesIn"].as_u64())
+        .sum();
+    assert!(from_node > 0 && from_node < SIZE, "{first}");
+    assert!(to_node(&first) < SIZE * 3 / 2, "{first}");
+
+    assert!(fetch(), "the second transfer");
+    let pid = net.pid("a").expect("node A runs").to_string();
+    let asked = Instant::now();
+    assert!(sh(&["kill", "-TERM", &pid]));
+    wait_for(&net, "node A to stop", Duration::from_secs(10), || {
+        !Path::new(&format!("/proc/{pid}/exe")).exists()
+    });
+    println!("node A stopped {:?} after SIGTERM", asked.elapsed());
+    let last = fixture_usage();
+    assert!(to_node(&last) >= 2 * SIZE, "{last}\n{}", net.log("a.log"));
+    let reporters = last["reporters"].as_array().expect("reporters");
+    assert_eq!(reporters.len(), 1, "node B is not an aven: {last}");
+    assert_eq!(reporters[0]["Type"], "aven", "{last}");
+}
+
+fn fixture_usage() -> serde_json::Value {
+    let url = format!("http://{IP_PUB}:{CONTROL_PORT}/usage");
+    let out = Command::new("ip")
+        .args([
+            "netns",
+            "exec",
+            NS_PUB,
+            "curl",
+            "-s",
+            "--max-time",
+            "5",
+            &url,
+        ])
+        .output()
+        .expect("run curl");
+    serde_json::from_slice(&out.stdout).unwrap_or_default()
+}
+
 /// Issue #761: a host table whose `forward` chain has `policy drop` (Docker's
 /// or ufw's `ip filter FORWARD`, as on the demo aven) silently discards
 /// everything `karst_routes` accepts. The gateway must say so in

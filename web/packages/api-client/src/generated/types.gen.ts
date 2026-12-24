@@ -185,13 +185,17 @@ export type TrafficAuditGap = {
     start: string;
     end: string;
     /**
-     * not_received: no report covers this period. unclean_restart: the Estavelle stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing.
+     * not_received: no report covers this period. unclean_restart: the reporter stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing.
      */
     reasons: Array<'not_received' | 'unclean_restart' | 'clock' | 'rejected_batch' | 'unknown'>;
 };
 
 export type TrafficAuditReporter = {
-    estavelle_id: string;
+    reporter_type: 'estavelle' | 'aven';
+    /**
+     * An Estavelle's registry ID, or an Aven's node ID.
+     */
+    reporter_id: string;
     /**
      * Null when nothing was received in the period.
      */
@@ -205,15 +209,19 @@ export type TrafficAuditReporter = {
 };
 
 export type TrafficAuditRecord = {
-    kind: 'estavelle_usage';
-    estavelle_id: string;
+    kind: 'estavelle_usage' | 'aven_usage';
+    reporter_type: 'estavelle' | 'aven';
+    /**
+     * An Estavelle's registry ID, or an Aven's node ID.
+     */
+    reporter_id: string;
     node_id: string;
     /**
-     * By the Estavelle's clock.
+     * By the reporter's clock.
      */
     window_start: string;
     /**
-     * By the Estavelle's clock.
+     * By the reporter's clock.
      */
     window_end: string;
     /**
@@ -221,11 +229,11 @@ export type TrafficAuditRecord = {
      */
     received_at: string;
     /**
-     * Exact decimal bytes the Estavelle received from the node
+     * Exact decimal bytes the reporter received from the node. An Estavelle includes frame headers and keepalives; an Aven counts only what it was asked to forward.
      */
     bytes_in: string;
     /**
-     * Exact decimal bytes the Estavelle sent to the node
+     * Exact decimal bytes the reporter sent to the node
      */
     bytes_out: string;
 };
@@ -6386,7 +6394,10 @@ export type ListTrafficAuditData = {
         start: string;
         end: string;
         node_id?: string;
-        estavelle_id?: string;
+        /**
+         * One Estavelle or Aven.
+         */
+        reporter_id?: string;
         limit?: number;
         /**
          * The next_cursor of the previous page.
@@ -6422,7 +6433,10 @@ export type ExportTrafficAuditData = {
         start: string;
         end: string;
         node_id?: string;
-        estavelle_id?: string;
+        /**
+         * One Estavelle or Aven.
+         */
+        reporter_id?: string;
     };
     url: '/traffic-audit/export';
 };

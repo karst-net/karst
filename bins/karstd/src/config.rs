@@ -205,6 +205,24 @@ pub struct File {
     /// The opt-in ADR-0045 §4b anchor-RTT prober.
     #[serde(default)]
     pub probe: ProbeSection,
+    /// Opt-in reporting of which nodes use this Aven, and how much — ADR-0082.
+    pub traffic_audit: Option<TrafficAuditSection>,
+}
+
+/// The `[traffic_audit]` TOML table: the same two keys an Estavelle takes.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrafficAuditSection {
+    /// Private directory for reports the control plane has not stored yet.
+    pub spool_dir: PathBuf,
+    /// How much time one report covers. Shorter is more precise and makes
+    /// the control plane store proportionally more rows.
+    #[serde(default = "default_traffic_audit_window_secs")]
+    pub window_secs: u64,
+}
+
+fn default_traffic_audit_window_secs() -> u64 {
+    300
 }
 
 /// Local Gateway policy. Control offers cannot override this host's choice.
@@ -228,6 +246,34 @@ impl Default for AvenSection {
 }
 
 impl File {
+    /// Check `[traffic_audit]`, resolving its directory against `dir`.
+    ///
+    /// # Errors
+    /// If it is out of bounds, or there is no control plane to report to.
+    pub fn traffic_audit(
+        &self,
+        dir: &Path,
+    ) -> Result<Option<crate::traffic_audit::Settings>, ConfigError> {
+        let Some(section) = &self.traffic_audit else {
+            return Ok(None);
+        };
+        let refuse = |why: &str| Err(ConfigError::Unusable(format!("traffic_audit{why}")));
+        if self.control.is_none() {
+            return refuse(" requires [control]: reports go to the coordination server");
+        }
+        if section.spool_dir.as_os_str().is_empty() {
+            return refuse(".spool_dir must not be empty");
+        }
+        if !(10..=3600).contains(&section.window_secs) {
+            return refuse(".window_secs must be between 10 and 3600");
+        }
+        Ok(Some(crate::traffic_audit::Settings {
+            // `join` keeps an absolute path as it is.
+            spool_dir: dir.join(&section.spool_dir),
+            window: std::time::Duration::from_secs(section.window_secs),
+        }))
+    }
+
     /// Resolve Gateway consent storage without moving existing state.
     ///
     /// # Errors
@@ -1994,6 +2040,61 @@ allowed_ips = ["10.99.0.2/32"]
 "#
         );
         write(dir, "karstd.toml", &toml, 0o600)
+    }
+
+    fn traffic_audit_of(text: &str) -> Result<Option<crate::traffic_audit::Settings>, String> {
+        let control = "[control]\nserver = \"http://c\"\nserver_kem_pin = \"\"\n\
+             server_verify_pin = \"\"\nidentity_key_file = \"i\"\n";
+        let node = "[node]\nlisten = \"0.0.0.0:1\"\ninterface = \"k\"\n\
+             private_key_file = \"k\"\n";
+        toml::from_str::<File>(&text.replace("CONTROL", control).replace("NODE", node))
+            .map_err(|e| e.to_string())?
+            .traffic_audit(Path::new("/etc/karst"))
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn traffic_audit_is_off_unless_configured() {
+        assert_eq!(traffic_audit_of("NODE CONTROL"), Ok(None));
+    }
+
+    #[test]
+    fn traffic_audit_resolves_its_directory_and_defaults_its_window() {
+        let got = traffic_audit_of("NODE CONTROL\n[traffic_audit]\nspool_dir = \"audit\"");
+        let settings = got.unwrap().unwrap();
+        assert_eq!(settings.spool_dir, Path::new("/etc/karst/audit"));
+        assert_eq!(settings.window, std::time::Duration::from_secs(300));
+        let got = traffic_audit_of(
+            "NODE CONTROL\n[traffic_audit]\nspool_dir = \"/var/a\"\nwindow_secs = 10",
+        );
+        assert_eq!(got.unwrap().unwrap().spool_dir, Path::new("/var/a"));
+    }
+
+    #[test]
+    fn unusable_traffic_audit_settings_are_refused() {
+        for (text, why) in [
+            ("NODE\n[traffic_audit]\nspool_dir = \"a\"", "[control]"),
+            ("NODE CONTROL\n[traffic_audit]\nspool_dir = \"\"", "empty"),
+            (
+                "NODE CONTROL\n[traffic_audit]\nspool_dir = \"a\"\nwindow_secs = 9",
+                "between",
+            ),
+            (
+                "NODE CONTROL\n[traffic_audit]\nspool_dir = \"a\"\nwindow_secs = 3601",
+                "between",
+            ),
+            (
+                "NODE CONTROL\n[traffic_audit]\nwindow_secs = 60",
+                "spool_dir",
+            ),
+            (
+                "NODE CONTROL\n[traffic_audit]\nspool_dir = \"a\"\nretain = 1",
+                "retain",
+            ),
+        ] {
+            let error = traffic_audit_of(text).expect_err(text);
+            assert!(error.contains(why), "{text}: {error}");
+        }
     }
 
     #[test]

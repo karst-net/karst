@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc"
@@ -157,23 +158,7 @@ func serveTrafficAudit(path string) error {
 	if err != nil {
 		return err
 	}
-	http.HandleFunc("/usage", func(w http.ResponseWriter, r *http.Request) {
-		q := trafficaudit.Query{
-			AccountID: r.URL.Query().Get("account"), Limit: trafficaudit.MaxPageSize,
-			Start: time.Now().Add(-time.Hour), End: time.Now().Add(time.Minute),
-		}
-		samples, _, err := store.List(r.Context(), q)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		reporters, err := store.Coverage(r.Context(), q, nil)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"samples": samples, "reporters": reporters})
-	})
+	http.HandleFunc("/usage", serveUsage(store))
 	go func() { _ = http.Serve(api, nil) }() //nolint:gosec // loopback test fixture
 
 	ready, err := json.Marshal(map[string]string{
@@ -187,6 +172,68 @@ func serveTrafficAudit(path string) error {
 	server := grpc.NewServer()
 	proto.RegisterKarstControlServiceServer(server, svc)
 	return server.Serve(lis)
+}
+
+// serveUsage answers `?account=` with everything stored for that account.
+func serveUsage(store *trafficaudit.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := trafficaudit.Query{
+			AccountID: r.URL.Query().Get("account"), Limit: trafficaudit.MaxPageSize,
+			Start: time.Now().Add(-time.Hour), End: time.Now().Add(time.Minute),
+		}
+		if q.AccountID == "" {
+			q.AccountID = fixtureAccountID
+		}
+		samples, _, err := store.List(r.Context(), q)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		reporters, err := store.Coverage(r.Context(), q, nil)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"samples": samples, "reporters": reporters})
+	}
+}
+
+// usageAudit gives a `--netmap --usage-audit` server the production store and
+// handler for Aven usage. It has no Estavelle registry: only nodes report.
+type usageAudit struct {
+	store   *trafficaudit.Store
+	handler *control.TrafficAuditHandler
+}
+
+func usageAuditMode() bool { return slices.Contains(os.Args[1:], "--usage-audit") }
+
+func newUsageAudit(db *gorm.DB, nodes *node.Store) (*usageAudit, error) {
+	relays, err := estavellereg.NewStore(db)
+	if err != nil {
+		return nil, err
+	}
+	services, err := estavelleservice.NewStore(db)
+	if err != nil {
+		return nil, err
+	}
+	store, err := trafficaudit.NewStore(db, fixtureAccounts{nodes}, services, trafficaudit.DefaultRetention)
+	if err != nil {
+		return nil, err
+	}
+	return &usageAudit{store: store, handler: &control.TrafficAuditHandler{Store: store, Relays: relays}}, nil
+}
+
+// fixtureAccounts places every registered node in the one fixture account.
+type fixtureAccounts struct{ nodes *node.Store }
+
+func (f fixtureAccounts) AccountsByHandle(handles []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, handle := range handles {
+		if _, err := f.nodes.Get(handle); err == nil {
+			out[handle] = fixtureAccountID
+		}
+	}
+	return out, nil
 }
 
 func fixedSeed(size int) []byte {

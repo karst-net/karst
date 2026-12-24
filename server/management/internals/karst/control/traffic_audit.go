@@ -15,6 +15,7 @@ import (
 	pb "google.golang.org/protobuf/proto"
 
 	"github.com/netbirdio/netbird/management/internals/karst/estavellereg"
+	"github.com/netbirdio/netbird/management/internals/karst/node"
 	"github.com/netbirdio/netbird/management/internals/karst/trafficaudit"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
@@ -26,14 +27,16 @@ const KindTrafficAudit byte = 8
 const maxTrafficAuditBytes = 2 << 20
 
 type trafficAuditStore interface {
-	Ingest(ctx context.Context, reporterID string, digest [sha256.Size]byte, batch *proto.KarstTrafficAuditBatch) error
+	IsAven(ctx context.Context, nodeID string) (bool, error)
+	Ingest(ctx context.Context, from trafficaudit.Reporter, digest [sha256.Size]byte, batch *proto.KarstTrafficAuditBatch) error
 }
 
 type trafficAuditRelays interface {
 	FindByID(ctx context.Context, id string) ([]estavellereg.StoredEstavelle, error)
 }
 
-// TrafficAuditHandler stores usage batches from registered Estavelles.
+// TrafficAuditHandler stores usage batches from registered Estavelles and from
+// Avens.
 //
 // An acknowledgment tells the reporter to delete its only copy, so a batch is
 // acknowledged only once stored, or when it can never be. Every other failure
@@ -43,20 +46,36 @@ type TrafficAuditHandler struct {
 	Relays trafficAuditRelays
 }
 
-// Handle implements Handler. nodeID is the reporter's authenticated identity.
-func (h *TrafficAuditHandler) Handle(ctx context.Context, nodeID, _, payload []byte) ([]byte, error) {
-	if len(nodeID) != sha256.Size {
-		return nil, status.Error(codes.InvalidArgument, "traffic audit batch from an unrecognized identity")
+// reporter identifies the sender. An Estavelle authenticates with its 32-byte
+// registry ID, a node with its handle. Every node shares this channel, so one
+// that has been neither is refused.
+func (h *TrafficAuditHandler) reporter(ctx context.Context, nodeID, identity []byte) (trafficaudit.Reporter, error) {
+	from := trafficaudit.Reporter{Type: trafficaudit.Aven, ID: node.Handle(identity)}
+	var known bool
+	var err error
+	if len(nodeID) == sha256.Size {
+		from = trafficaudit.Reporter{Type: trafficaudit.Estavelle, ID: base64.RawURLEncoding.EncodeToString(nodeID)}
+		var relays []estavellereg.StoredEstavelle
+		relays, err = h.Relays.FindByID(ctx, from.ID)
+		known = len(relays) > 0
+	} else if len(identity) > 0 {
+		known, err = h.Store.IsAven(ctx, from.ID)
 	}
-	reporterID := base64.RawURLEncoding.EncodeToString(nodeID)
-	relays, err := h.Relays.FindByID(ctx, reporterID)
 	if err != nil {
-		return nil, status.Error(codes.Internal, "relay registry lookup failed")
+		return from, status.Error(codes.Internal, "traffic audit reporter lookup failed")
 	}
-	if len(relays) == 0 {
-		// An ordinary node reaches this handler too, since both share the
-		// channel; only an Estavelle may report.
-		return nil, status.Error(codes.PermissionDenied, "traffic audit batches are accepted only from a registered estavelle")
+	if !known {
+		return from, status.Error(codes.PermissionDenied, "traffic audit batches are accepted only from a registered estavelle or an aven")
+	}
+	return from, nil
+}
+
+// Handle implements Handler. nodeID and identity are the reporter's own, as
+// the channel authenticated them.
+func (h *TrafficAuditHandler) Handle(ctx context.Context, nodeID, identity, payload []byte) ([]byte, error) {
+	from, err := h.reporter(ctx, nodeID, identity)
+	if err != nil {
+		return nil, err
 	}
 
 	digest := sha256.Sum256(payload)
@@ -67,15 +86,15 @@ func (h *TrafficAuditHandler) Handle(ctx context.Context, nodeID, _, payload []b
 	case pb.Unmarshal(payload, batch) != nil:
 		err = trafficaudit.ErrInvalid
 	default:
-		err = h.Store.Ingest(ctx, reporterID, digest, batch)
+		err = h.Store.Ingest(ctx, from, digest, batch)
 	}
 
 	ack := &proto.KarstTrafficAuditAck{Status: proto.KarstTrafficAuditAck_STORED, Digest: digest[:]}
 	if errors.Is(err, trafficaudit.ErrInvalid) || errors.Is(err, trafficaudit.ErrConflict) {
-		log.WithContext(ctx).WithError(err).Warnf("karst: rejected a traffic audit batch from estavelle %s", reporterID)
+		log.WithContext(ctx).WithError(err).Warnf("karst: rejected a traffic audit batch from %s %s", from.Type, from.ID)
 		ack.Status, ack.Reason = proto.KarstTrafficAuditAck_REJECTED, err.Error()
 	} else if err != nil {
-		log.WithContext(ctx).WithError(err).Errorf("karst: storing a traffic audit batch from estavelle %s", reporterID)
+		log.WithContext(ctx).WithError(err).Errorf("karst: storing a traffic audit batch from %s %s", from.Type, from.ID)
 		return nil, status.Error(codes.Unavailable, "traffic audit storage failed")
 	}
 	return pb.Marshal(ack)

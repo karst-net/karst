@@ -49,6 +49,9 @@ const KIND_BEDROCK: u8 = 3;
 const KIND_COMPLIANCE: u8 = 5;
 const KIND_COMPLIANCE_PERMIT: u8 = 6;
 
+/// How long one traffic audit upload may keep the refresh loop waiting.
+const TRAFFIC_AUDIT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How often the netmap is refetched.
 ///
 /// A poll rather than a server push, for now. The request is cheap when nothing
@@ -413,6 +416,13 @@ pub struct Client {
     /// nothing changed, or a signal to drop whatever the engine currently
     /// holds. Never restored from a cache, the same as every field above.
     pending_permit: PermitUpdate,
+    /// `[traffic_audit]`, for the daemon to act on.
+    traffic_audit: Option<crate::traffic_audit::Settings>,
+    /// Whether the server said, on the held connection, that it takes traffic
+    /// audit batches.
+    traffic_audit_accepted: bool,
+    /// Kept across reconnects, and while a server cannot say.
+    traffic_audit_role: crate::traffic_audit::Role,
     /// Notified whenever the held connection's reader task decodes a push
     /// envelope. Outlives any one `Connection` — created once here and handed
     /// to every `Connection::open` call — so a caller `select!`ing on it does
@@ -638,6 +648,9 @@ impl Client {
             last_permit_attempt: None,
             permit_reconnect: false,
             pending_permit: PermitUpdate::Unchanged,
+            traffic_audit: None,
+            traffic_audit_accepted: false,
+            traffic_audit_role: crate::traffic_audit::Role::Unknown,
             pushed: Arc::new(tokio::sync::Notify::new()),
             push_telemetry: Arc::new(karst_control_client::transport::PushTelemetry::default()),
             sync_timeout: SYNC_TIMEOUT,
@@ -673,6 +686,43 @@ impl Client {
     /// Whether the last synchronization retained an authenticated connection.
     pub(crate) fn has_live_connection(&self) -> bool {
         self.conn.is_some()
+    }
+
+    /// The checked `[traffic_audit]` section, if there is one.
+    #[must_use]
+    pub fn traffic_audit(&self) -> Option<&crate::traffic_audit::Settings> {
+        self.traffic_audit.as_ref()
+    }
+
+    /// Whether this node is an Aven, as far as the server has said.
+    #[must_use]
+    pub fn traffic_audit_role(&self) -> &crate::traffic_audit::Role {
+        &self.traffic_audit_role
+    }
+
+    /// Whether [`Self::upload_traffic_audit`] can be called now.
+    #[must_use]
+    pub fn accepts_traffic_audit(&self) -> bool {
+        self.traffic_audit_accepted && self.conn.is_some()
+    }
+
+    /// Send one serialized `KarstTrafficAuditBatch` over the held connection
+    /// and return the serialized acknowledgment.
+    ///
+    /// # Errors
+    /// If there is no connection, or no answer in time. The connection is then
+    /// dropped: a refusal closes the server's stream, and a late reply would
+    /// be read as the answer to the next request.
+    pub async fn upload_traffic_audit(&mut self, batch: &[u8]) -> Result<Vec<u8>, Error> {
+        let Some(mut conn) = self.conn.take() else {
+            return Err(Error::Server("not connected".to_owned()));
+        };
+        let request = self.request(&mut conn, karst_usage_report::KIND_TRAFFIC_AUDIT, batch);
+        let reply = tokio::time::timeout(TRAFFIC_AUDIT_TIMEOUT, request)
+            .await
+            .map_err(|_| Error::Server("no answer to a traffic audit batch".to_owned()))??;
+        self.conn = Some(conn);
+        Ok(reply)
     }
 
     /// The netmap this client currently holds.
@@ -762,6 +812,7 @@ impl Client {
         if self.conn.is_some() {
             return Ok(());
         }
+        self.traffic_audit_accepted = false;
         self.compliance_ingestion_schema = 0;
         if !self.compliance_reconnect {
             self.last_compliance_attempt = None;
@@ -1433,6 +1484,15 @@ impl Client {
             .map_err(|e| Error::Protocol(format!("netmap response: {e}")))?;
 
         let compliance_schema = resp.compliance_ingestion_schema;
+        // Live answers only, like the compliance schemas. Zero can also mean
+        // that the server could not tell, which is not a change of role.
+        let audit_role = (resp.traffic_audit_schema == 1).then(|| {
+            if resp.traffic_audit_mapping.is_empty() {
+                crate::traffic_audit::Role::NotAven
+            } else {
+                crate::traffic_audit::Role::Aven(resp.traffic_audit_mapping.clone())
+            }
+        });
         // Extracted before `resp` is consumed below, the same way
         // `compliance_schema` is -- `Netmap` never tracks live compliance
         // state itself; `to_wire_full`'s own hardcoded zeros are why ("never
@@ -1450,6 +1510,10 @@ impl Client {
         let permit_schema = u32::from(permit_context.is_some());
         match self.netmap.apply(resp) {
             Ok(outcome) => {
+                self.traffic_audit_accepted = audit_role.is_some();
+                if let Some(role) = audit_role {
+                    self.traffic_audit_role = role;
+                }
                 self.compliance_ingestion_schema = compliance_schema;
                 self.compliance_permit_schema = permit_schema;
                 self.permit_context = permit_context;
@@ -1600,6 +1664,9 @@ pub fn load_config(path: &Path) -> Result<(Config, Source, Option<Client>), Erro
     // it any later would mean a control connection that had already failed.
     let nat64 = crate::nat64::resolve(file.node.nat64, file.node.listen);
 
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let traffic_audit = file.traffic_audit(dir).map_err(Error::Config)?;
+
     let Some(section) = file.control.as_ref() else {
         let mut config = Config::load(path).map_err(Error::Config)?;
         config.nat64 = nat64;
@@ -1625,9 +1692,9 @@ pub fn load_config(path: &Path) -> Result<(Config, Source, Option<Client>), Erro
         ));
     }
 
-    let dir = path.parent().unwrap_or(Path::new("."));
     let keys = crate::config::load_keys(path).map_err(Error::Config)?;
     let mut client = Client::new(section, dir, &keys)?;
+    client.traffic_audit = traffic_audit;
     client.reach_via_nat64(nat64);
 
     let aven_exit_state_path = file.aven_exit_state_path(dir).map_err(Error::Config)?;

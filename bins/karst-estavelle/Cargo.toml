@@ -35,6 +35,7 @@ karst-estavelle-proto.workspace = true
 # HTTPS client path rather than adding to it.
 karst-control-client.workspace = true
 karst-procstat.workspace = true
+karst-usage-report.workspace = true
 # The netmap/control protobuf types come from karst-control-client, which
 # generates them with `tonic_prost_build` -- same reasoning and version
 # `bins/karstd`'s own Cargo.toml gives for this dependency.

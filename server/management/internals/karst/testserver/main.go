@@ -332,6 +332,9 @@ func serveControl(lis net.Listener, r *router) {
 		}
 		fmt.Fprintln(w, "removed")
 	})
+	if r.usage != nil {
+		mux.HandleFunc("/usage", serveUsage(r.usage.store))
+	}
 	mux.HandleFunc("/relays", r.relays.serve)
 	mux.HandleFunc("/routes", func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method {
