@@ -1325,8 +1325,9 @@ func TestUser_GetUsersFromAccount_ForUser(t *testing.T) {
 		t.Fatalf("Error when getting users from account: %s", err)
 	}
 
-	// Service users should see all users
-	assert.Equal(t, 2, len(users))
+	// A User-role service user gets the User role's view: only itself, the
+	// same as a regular user. Its being a service user grants no extra Read.
+	assert.Equal(t, 1, len(users))
 }
 
 func TestDefaultAccountManager_SaveUser(t *testing.T) {

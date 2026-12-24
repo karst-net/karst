@@ -597,11 +597,14 @@ func TestDefaultAccountManager_GetPeers(t *testing.T) {
 			expectedPeerCount:   1,
 		},
 		{
+			// A service user resolves through its role like any other
+			// user, so a User-role service user sees what a regular user
+			// sees, not the whole account.
 			name:                "Service user, no limited view settings",
 			role:                types.UserRoleUser,
 			limitedViewSettings: false,
 			isServiceUser:       true,
-			expectedPeerCount:   2,
+			expectedPeerCount:   1,
 		},
 		{
 			name:                "Regular user, limited view settings",
@@ -615,7 +618,7 @@ func TestDefaultAccountManager_GetPeers(t *testing.T) {
 			role:                types.UserRoleUser,
 			limitedViewSettings: true,
 			isServiceUser:       true,
-			expectedPeerCount:   2,
+			expectedPeerCount:   0,
 		},
 		{
 			name:                "Admin, no limited view settings, not a service user",

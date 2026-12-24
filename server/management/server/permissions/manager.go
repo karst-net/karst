@@ -78,10 +78,15 @@ func (m *managerImpl) ValidateUserPermissions(
 		return false, ctx, err
 	}
 
-	if operation == operations.Read && user.IsServiceUser {
-		return true, ctxEnriched, nil // this should be replaced by proper granular access role
-	}
-
+	// Service users resolve through their role like every other user. An
+	// earlier blanket "service users may Read anything" shortcut here ran
+	// before the role lookup, so it overrode every explicit Read deny a
+	// role carries: TrafficAudit for NOC/Auditor/Advisor, and every module
+	// for the Scaler and User roles (audit, audit sinks, policy, Bedrock,
+	// the admin node view). Karst's own service users never needed it: the
+	// Advisor PAT (karst-scaler advise/drive, karst-anchor-scheduler) reads
+	// only KarstControl, which roles.Advisor grants explicitly, and the
+	// Scaler PAT only POSTs (operations.Create).
 	role, ok := roles.RolesMap[user.Role]
 	if !ok {
 		return false, ctxEnriched, status.NewUserRoleNotFoundError(string(user.Role))
