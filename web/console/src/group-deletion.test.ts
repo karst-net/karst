@@ -22,14 +22,14 @@ test("all Gateway group roles and DNS/user assignments are dependencies, includi
   vi.mocked(api.routes).mockResolvedValue([
     { ...defaults, id: "source", network_id: "Private subnet", peer_groups: ["g"], groups: [], access_control_groups: [], enabled: false },
     { ...defaults, id: "distribution", network_id: "Distribution", peer_groups: [], groups: ["g"], access_control_groups: [] },
-    { ...defaults, id: "relay-exit-denver-0", network_id: "Denver egress", peer_groups: [], groups: [], access_control_groups: ["g"] },
+    { ...defaults, id: "estavelle-exit-denver-0", network_id: "Denver egress", peer_groups: [], groups: [], access_control_groups: ["g"] },
   ] as Awaited<ReturnType<typeof api.routes>>);
   vi.mocked(api.nameservers).mockResolvedValue([{ id: "dns", name: "Internal DNS", groups: ["g"], enabled: false }] as Awaited<ReturnType<typeof api.nameservers>>);
   vi.mocked(api.dnsSettings).mockResolvedValue({ disabled_management_groups: ["g"] });
   vi.mocked(api.users).mockResolvedValue([{ id: "owner", name: "Operator", auto_groups: ["g"] }] as Awaited<ReturnType<typeof api.users>>);
   const review = await loadGroupDependencies("g");
   expect(review.dependencies).toHaveLength(6);
-  expect(review.dependencies.find(link => link.key === "route:relay-exit-denver-0")?.href).toBe("#/estavelles");
+  expect(review.dependencies.find(link => link.key === "route:estavelle-exit-denver-0")?.href).toBe("#/estavelles");
   expect(review.dependencies.map(link => link.label)).toContain("Automatic assignment: Operator");
 });
 

@@ -64,7 +64,7 @@ const policySchema = {
     grants: { type: "array", items: { type: "object", properties: {
       id: { type: "string" }, name: { type: "string" }, source_groups: { type: "array" },
       target_groups: { type: "array" }, target_nodes: { type: "array" }, networks: { type: "array" },
-      gateway: { type: "string" }, ports: { type: "string" }, ssh: { type: "boolean" },
+      aven: { type: "string" }, ports: { type: "string" }, ssh: { type: "boolean" }, audit: { type: "boolean" },
     } } },
     groupBindings: { type: "object" },
     groups: { type: "object" },
