@@ -408,6 +408,19 @@ fn apply(st: &mut State, e: &Entry, genesis: Option<crate::log::Genesis>) -> Res
                     n.handle
                 ));
             }
+            // The handle must be the one this identity key derives to (spec
+            // §6.1). Checked here, once, rather than at every coverage query:
+            // it makes the handle self-certifying, so nothing downstream has to
+            // treat it as a label the log merely asserts. A quorum that signed a
+            // mismatched pair would be naming one node while authorizing
+            // another's key. Mirrors `State.apply` in the Go verifier.
+            let want = crate::log::node_handle(&n.identity_key);
+            if want != n.handle {
+                return Err(format!(
+                    "node-sign handle {:?} does not match its identity key (want {want:?})",
+                    n.handle
+                ));
+            }
             // A re-signature supersedes an earlier revocation: an operator who
             // countersigns a handle again after revoking it means to readmit it.
             st.revoked.remove(&n.handle);
