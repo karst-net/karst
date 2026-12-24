@@ -56,6 +56,7 @@ pub mod service_windows;
 pub mod setup;
 mod socks5;
 pub mod trace_export;
+pub mod traffic_audit;
 pub mod wake;
 pub mod zone_route;
 

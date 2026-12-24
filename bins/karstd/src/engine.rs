@@ -432,6 +432,51 @@ struct Roster {
     /// Whether this node has a relay to send through at all. Without one a
     /// peer's node id names a destination nothing can reach.
     relay_configured: bool,
+    /// Per-node counting of what this Aven forwards — ADR-0082. `None` unless
+    /// that was asked for and this node is an Aven, so that no other node
+    /// pays more than this check per packet.
+    forwarding: Option<Forwarding>,
+}
+
+/// See [`Roster::forwarding`].
+struct Forwarding {
+    /// What this node is the Aven for. Longer than a handful is unusual.
+    prefixes: Vec<crate::routing::Prefix>,
+    /// By peer index. `None` for a peer without a server-assigned handle.
+    peers: Vec<Option<Arc<ForwardedBytes>>>,
+}
+
+/// Bytes of IP packets forwarded for one node, since last drained.
+#[derive(Default)]
+struct ForwardedBytes {
+    from_node: AtomicU64,
+    to_node: AtomicU64,
+}
+
+/// Every counter a roster refers to, by node handle. Held apart from the peer
+/// slots so that a node removed from the netmap leaves its last bytes behind.
+type ForwardedByNode = HashMap<[u8; karst_estavelle_proto::consts::ID_LEN], Arc<ForwardedBytes>>;
+
+impl Roster {
+    /// Count a packet a peer sent through this Aven, or received through it.
+    /// `far_end` is the address that is not the peer's.
+    fn count_forwarded(&self, dir: Direction, peer: PeerIndex, far_end: IpAddr, len: usize) {
+        let Some(forwarding) = &self.forwarding else {
+            return;
+        };
+        if self.config.addresses.iter().any(|a| a.addr == far_end)
+            || !forwarding.prefixes.iter().any(|p| p.contains(far_end))
+        {
+            return;
+        }
+        if let Some(Some(bytes)) = forwarding.peers.get(peer) {
+            match dir {
+                Direction::In => &bytes.from_node,
+                Direction::Out => &bytes.to_node,
+            }
+            .fetch_add(len as u64, Ordering::Relaxed);
+        }
+    }
 }
 
 /// The node's datapath.
@@ -516,6 +561,8 @@ pub struct Engine {
     /// leaves the binding unchanged, rather than being wiped by every
     /// `reconfigure` the way `roster`'s wholesale swap otherwise would.
     dns_affinity: crate::zone_route::DnsAffinityCache,
+    /// `None` until [`Self::count_forwarded_usage`].
+    forwarded: Mutex<Option<ForwardedByNode>>,
 }
 
 /// How many resolved transfers [`Engine::file_transfer_receipts`] remembers
@@ -547,7 +594,61 @@ impl Engine {
             home_estavelle: RwLock::new(None),
             file_transfer_receipts: Mutex::new(VecDeque::new()),
             dns_affinity: crate::zone_route::DnsAffinityCache::default(),
+            forwarded: Mutex::new(None),
         }
+    }
+
+    /// Start counting what this node forwards as an Aven, per node, for
+    /// [`Self::drain_forwarded_usage`]. Without a regular drain the counters
+    /// of departed nodes would accumulate. Call before carrying traffic.
+    pub fn count_forwarded_usage(&self) {
+        Self::lock(&self.forwarded).get_or_insert_default();
+        let config = self.config();
+        self.reconfigure(&config);
+    }
+
+    /// What was forwarded for each node since the last call. Nodes with
+    /// nothing are left out.
+    #[must_use]
+    pub fn drain_forwarded_usage(&self) -> Vec<crate::traffic_audit::Forwarded> {
+        let mut out = Vec::new();
+        if let Some(by_node) = Self::lock(&self.forwarded).as_mut() {
+            by_node.retain(|id, bytes| {
+                // Asked before reading: once no roster holds the counter,
+                // nothing can be added to it any more.
+                let departed = Arc::get_mut(bytes).is_some();
+                let from_node = bytes.from_node.swap(0, Ordering::Relaxed);
+                let to_node = bytes.to_node.swap(0, Ordering::Relaxed);
+                if from_node != 0 || to_node != 0 {
+                    out.push((*id, from_node, to_node));
+                }
+                !departed
+            });
+        }
+        out
+    }
+
+    /// The counters for a new roster — see [`Roster::forwarding`].
+    fn forwarding(&self, roster: &Roster) -> Option<Forwarding> {
+        let mut by_node = Self::lock(&self.forwarded);
+        let by_node = by_node.as_mut()?;
+        let prefixes: Vec<_> = roster
+            .config
+            .route_offers
+            .iter()
+            .filter(|offer| {
+                roster.config.aven_forwarding && offer.role == crate::route_offer::Role::Aven
+            })
+            .map(|offer| offer.prefix)
+            .collect();
+        (!prefixes.is_empty()).then(|| Forwarding {
+            prefixes,
+            peers: roster
+                .relay_ids
+                .iter()
+                .map(|id| id.map(|id| Arc::clone(by_node.entry(id).or_default())))
+                .collect(),
+        })
     }
 
     /// Tell the engine which relay this node holds — §9.1.
@@ -721,7 +822,8 @@ impl Engine {
             .iter()
             .map(|(hint, (_, slot))| (*hint, Arc::clone(slot)))
             .collect();
-        let next = build_roster(config, &carried);
+        let mut next = build_roster(config, &carried);
+        next.forwarding = self.forwarding(&next);
 
         // Count from the two rosters rather than from the builder, so the
         // report describes what actually happened.
@@ -1102,7 +1204,11 @@ impl Engine {
                 .fetch_add(1, Ordering::Relaxed);
             return out;
         };
-        self.send_sealed(&roster, peer, via, packet, now_ms, &mut out);
+        if self.send_sealed(&roster, peer, via, packet, now_ms, &mut out) {
+            if let Some(addrs) = karst_tun::ip::addresses(packet) {
+                roster.count_forwarded(Direction::Out, peer, addrs.source, packet.len());
+            }
+        }
         out
     }
 
@@ -1133,7 +1239,8 @@ impl Engine {
         }
     }
 
-    /// Seal a payload to a peer and fragment it onto the wire.
+    /// Seal a payload to a peer and fragment it onto the wire. Returns whether
+    /// that produced anything to send.
     ///
     /// Shared by [`Self::outbound`], which arrives here after routing and the
     /// ACL, and by the Bedrock head claim, which is not an IP packet and so has
@@ -1148,9 +1255,9 @@ impl Engine {
         packet: &[u8],
         now_ms: u64,
         out: &mut Output,
-    ) {
+    ) -> bool {
         let Some(slot) = roster.peers.get(peer) else {
-            return;
+            return false;
         };
 
         // **The lock is held only to clone two handles**, not across the
@@ -1168,36 +1275,34 @@ impl Engine {
             self.stats
                 .tx_dropped_no_session
                 .fetch_add(1, Ordering::Relaxed);
-            return;
+            return false;
         };
 
         let sealed = transport
             .seal(packet, now_ms)
             .ok()
             .and_then(|msg| fragment(MessageType::TransportData, reassembly_id, &msg, &mac_key));
-        match sealed {
-            Some(frags) => {
-                self.stats.tx_packets.fetch_add(1, Ordering::Relaxed);
-                // Plaintext length, matching what `tx_packets` counted — not the
-                // sealed/fragmented wire size, which carries AEAD overhead and
-                // padding that would make this number depend on suite choice
-                // rather than on the traffic actually asked for.
-                slot.tx_bytes
-                    .fetch_add(packet.len() as u64, Ordering::Relaxed);
-                for f in frags {
-                    out.datagrams.push((f, via));
-                }
-            }
-            // No session yet. Dropping the packet is what WireGuard does too;
-            // the handshake is already in flight from `connect_all`, and TCP
-            // will retransmit. Queueing it here would mean buffering
-            // unbounded traffic for a peer that may never answer.
-            None => {
-                self.stats
-                    .tx_dropped_no_session
-                    .fetch_add(1, Ordering::Relaxed);
-            }
+        // No session yet. Dropping the packet is what WireGuard does too;
+        // the handshake is already in flight from `connect_all`, and TCP
+        // will retransmit. Queueing it here would mean buffering
+        // unbounded traffic for a peer that may never answer.
+        let Some(frags) = sealed else {
+            self.stats
+                .tx_dropped_no_session
+                .fetch_add(1, Ordering::Relaxed);
+            return false;
+        };
+        self.stats.tx_packets.fetch_add(1, Ordering::Relaxed);
+        // Plaintext length, matching what `tx_packets` counted — not the
+        // sealed/fragmented wire size, which carries AEAD overhead and
+        // padding that would make this number depend on suite choice
+        // rather than on the traffic actually asked for.
+        slot.tx_bytes
+            .fetch_add(packet.len() as u64, Ordering::Relaxed);
+        for f in frags {
+            out.datagrams.push((f, via));
         }
+        true
     }
 
     /// Publish the verified Bedrock log, so inbound head claims can be checked.
@@ -2019,6 +2124,7 @@ impl Engine {
                     slot.rx_bytes
                         .fetch_add(trimmed.len() as u64, Ordering::Relaxed);
                 }
+                roster.count_forwarded(Direction::In, peer, addrs.destination, trimmed.len());
                 out.packets.push(trimmed.to_vec());
             }
             None => {
@@ -2981,6 +3087,7 @@ fn build_roster(config: &Arc<Config>, carried: &HashMap<[u8; 32], Arc<PeerSlot>>
         relay_ids,
         by_estavelle_id,
         home_estavelles,
+        forwarding: None,
     }
 }
 

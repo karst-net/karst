@@ -6,7 +6,9 @@
 //!
 //! # Shutdown
 //!
-//! There is deliberately no signal handler. Installing one needs `unsafe`, and
+//! There is deliberately no signal handler, with one exception: a node that
+//! audits its traffic catches SIGTERM and SIGINT to save its last counts
+//! (`run.rs`, `save_audit_on_signal`). Installing one needs `unsafe`, and
 //! ADR-0003 confines that to `karst-tun` and the GSO paths. It also buys
 //! nothing here: the TUN interface is not persistent (no `TUNSETPERSIST`), so
 //! the kernel removes it when the process's descriptor closes — which happens

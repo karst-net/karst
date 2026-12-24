@@ -6,12 +6,11 @@
 # /etc/systemd/system/karstd.service, and `systemctl enable --now karstd`.
 #
 # ExecStopPost= is the crash-safety net plans/phase-5/01-karstdns.md §7.1
-# calls for: karstd itself never installs a signal handler (its TUN device is
+# calls for: karstd reverts nothing when it is told to stop (its TUN device is
 # not persistent, so the kernel already tears it down on any exit, including
-# SIGKILL — see bins/karstd/src/main.rs), so nothing inside the daemon can run
-# on the way out. This unit runs the revert from outside instead, on every
-# stop — clean or not — so a machine never keeps pointing at a resolver that
-# stopped listening. The leading '-' means a failed revert (there was nothing
+# SIGKILL — see bins/karstd/src/main.rs), and could not after a crash. This
+# unit runs the revert from outside instead, on every stop — clean or not — so
+# a machine never keeps pointing at a resolver that stopped listening. The leading '-' means a failed revert (there was nothing
 # to revert, or the interface was already gone) does not fail the stop.
 #
 # Binding the DNS stub address and the TUN device needs CAP_NET_ADMIN and
