@@ -80,6 +80,14 @@ func main() {
 	}
 	log.SetLevel(level)
 
+	// `--traffic-audit FILE` is its own server, see serveTrafficAudit.
+	if len(os.Args) == 3 && os.Args[1] == "--traffic-audit" {
+		if err := serveTrafficAudit(os.Args[2]); err != nil {
+			fail("traffic audit fixture: %v", err)
+		}
+		return
+	}
+
 	static, err := channel.GenerateStatic()
 	if err != nil {
 		fail("static key: %v", err)

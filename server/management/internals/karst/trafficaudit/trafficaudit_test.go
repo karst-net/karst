@@ -9,13 +9,18 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 	pb "google.golang.org/protobuf/proto"
+	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -53,10 +58,38 @@ type env struct {
 
 var epoch0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
+// testDB is SQLite, or an isolated schema of the PostgreSQL server CI supplies.
+func testDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	quiet := &gorm.Config{Logger: logger.Discard}
+	dsn := os.Getenv("KARST_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "audit.db")), quiet)
+		require.NoError(t, err)
+		return db
+	}
+	admin, err := gorm.Open(postgres.Open(dsn), quiet)
+	require.NoError(t, err)
+	adminSQL, err := admin.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = adminSQL.Close() })
+	schema := fmt.Sprintf("traffic_audit_%d", time.Now().UnixNano())
+	require.NoError(t, admin.Exec("CREATE SCHEMA "+schema).Error)
+	t.Cleanup(func() { require.NoError(t, admin.Exec("DROP SCHEMA "+schema+" CASCADE").Error) })
+	cfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	cfg.RuntimeParams["search_path"] = schema
+	pool := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { _ = pool.Close() })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), quiet)
+	require.NoError(t, err)
+	return db
+}
+
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "audit.db")), &gorm.Config{Logger: logger.Discard})
-	require.NoError(t, err)
+	db := testDB(t)
+	var err error
 	e := &env{accounts: &fakeAccounts{live: map[string]string{}}, relays: &fakeRelays{denied: map[string]bool{}}, clock: epoch0}
 	e.Store, err = NewStore(db, e.accounts, e.relays, DefaultRetention)
 	require.NoError(t, err)

@@ -168,7 +168,7 @@ that answer, not a reach for the first question through a side door.
 Estavelle half of use case 3 (`estavelle_usage`: per-node bytes and times, no
 destination data). `aven_usage` and use cases 1 and 2 follow separately.
 
-Two wire details in §5 were refined while implementing that slice:
+These details were refined while implementing that slice:
 
 - **The mapping version is carried per row, not per batch.** One Estavelle can
   serve several accounts, each with its own mapping, so one version per batch
@@ -178,6 +178,13 @@ Two wire details in §5 were refined while implementing that slice:
   no canonical encoding, so a digest over re-encoded rows would depend on the
   encoder. For the same reason `reporter_id` is not a field: the reporter is
   the identity the channel authenticated.
+- **`estavelle_usage` rows carry no first/last-seen times and no connection
+  count.** An Estavelle's counters are read once per window, so the window's own
+  bounds are the only times it can state honestly.
+- **The roster publishes the account reference in a new `audit_mapping` field,
+  not in ADR-0050's `usage_mapping`.** An Estavelle that enforces spending caps
+  drops traffic whose `usage_mapping` has no authorized credit, so publishing
+  that one for auditing could have cut traffic.
 
 ### 1. A separate, purpose-built audit store — not an extension of ADR-0050's ledger
 

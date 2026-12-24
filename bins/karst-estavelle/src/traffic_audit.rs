@@ -81,7 +81,8 @@ mod collector {
     /// for the session, so a backlog must not hold it for long.
     const SESSION_BATCHES: usize = 16;
     const SESSION_TIMEOUT: Duration = Duration::from_secs(20);
-    const RETRY: Duration = Duration::from_secs(60);
+    /// The longest a failed upload waits; a shorter window retries sooner.
+    const RETRY_MAX: Duration = Duration::from_secs(60);
     /// How long a stopping relay spends delivering its last window. What it
     /// cannot deliver stays on disk for the next start.
     const FINAL_UPLOAD: Duration = Duration::from_secs(5);
@@ -348,7 +349,7 @@ mod collector {
                         Ok(false) => None,
                         Err(e) => {
                             eprintln!("karst-estavelle: traffic audit: {e}; will retry");
-                            Some(tokio::time::Instant::now() + RETRY)
+                            Some(tokio::time::Instant::now() + window.min(RETRY_MAX))
                         }
                     },
                 }

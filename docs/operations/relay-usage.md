@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Managed estavelle usage implementation status
 
+This page is about billing data. For which nodes used an Estavelle and how much,
+see [traffic audit](traffic-audit.md).
+
 ADR-0050 defines the intended meter: opaque `RecvPacket` payload bytes accepted
 by the destination client's transport, after the entire encoded frame writes
 successfully. This measures transport acceptance, not proven endpoint receipt.
