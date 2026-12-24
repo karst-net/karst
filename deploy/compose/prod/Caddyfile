@@ -12,11 +12,55 @@
 	default_sni {$KARST_CONSOLE_HOST}
 }
 
+# Security headers. `defer` applies them after the backend has written its
+# own, so each response carries exactly one copy of each header even where
+# the backend sets the same field (Keycloak sends its own HSTS and nosniff;
+# the console image's nginx sends all of these). HSTS has no
+# includeSubDomains: this edge only speaks for its own host, and browsers
+# ignore HSTS entirely when KARST_CONSOLE_HOST is a literal IP.
+(edge_security_headers) {
+	header {
+		defer
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+	}
+}
+
+# The console's and the portal's Content Security Policy, applied only to
+# their own routes -- Keycloak's pages under /auth carry Keycloak's own
+# policy, and /api, /releases and /config.json are never rendered as
+# documents. Everything either app loads is same-origin (scripts, styles,
+# the self-hosted fonts, the maplibre worker, /api, /config.json, and the
+# OIDC discovery, token and silent-renew iframe under /auth), with two
+# exceptions: maplibre-gl's stylesheet uses data: images for its controls,
+# and the console reads release tags from api.github.com
+# (web/console/src/karst-releases.ts). The Paddle checkout link is a plain
+# top-level navigation, which CSP does not restrict. frame-ancestors 'self'
+# rather than 'none' because silent-renew.html runs inside the console's own
+# hidden iframe. web/console/e2e/security-headers.spec.ts loads the built
+# console under this exact policy and checks these copies stay identical.
+(console_csp) {
+	header {
+		defer
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://api.github.com; worker-src 'self'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'; object-src 'none'"
+	}
+}
+
+(portal_csp) {
+	header {
+		defer
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; worker-src 'self'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'; object-src 'none'"
+	}
+}
+
 # Issue for the address users actually visit. The local CA and its keys live
 # under /data (./state/caddy on the host), so renewing a leaf keeps the same
 # trust anchor. Import that CA's root.crt once, not the short-lived leaf.
 https://{$KARST_CONSOLE_HOST}:33073 {
 	tls internal
+
+	import edge_security_headers
 
 	# Nothing here was compressed before the NOC basemap (public/
 	# noc-world-outline.geojson) grew from ~1.3 KB to ~190 KB; gzip gets
@@ -68,6 +112,7 @@ https://{$KARST_CONSOLE_HOST}:33073 {
 	# resolve against /srv/portal instead of one directory up.
 	@portal path /portal /portal/*
 	handle @portal {
+		import portal_csp
 		uri strip_prefix /portal
 		root * /srv/portal
 		try_files {path} /index.html
@@ -99,6 +144,7 @@ https://{$KARST_CONSOLE_HOST}:33073 {
 	}
 
 	handle {
+		import console_csp
 		root * /srv/console
 		try_files {path} /index.html
 		file_server

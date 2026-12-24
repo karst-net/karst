@@ -944,6 +944,18 @@ behind the management server's authorization middleware, so this only works
 once `HttpConfig.AuthIssuer`, `AuthAudience` and `AuthKeysLocation` in
 `management.json` name a working OIDC provider.
 
+**Send the same security headers the prod deployments do.**
+[`deploy/compose/prod/Caddyfile`](../deploy/compose/prod/Caddyfile)'s
+`edge_security_headers`, `console_csp` and `portal_csp` snippets are the
+reference: HSTS, `nosniff`, and a Content Security Policy that allows only
+same-origin scripts, styles, fonts and connections (plus `api.github.com`,
+which the console reads release tags from). Both apps self-host their fonts,
+so nothing else is needed for them. That policy assumes the OIDC provider is
+on the same origin, as Keycloak under `/auth` is in both prod deployments; if
+yours is elsewhere, add its origin to `connect-src` (discovery and token
+requests) and `frame-src` (silent renew), or sign-in will fail with a
+CSP violation in the browser console.
+
 ### 7.1 The node control channel: TLS is transport, not authentication
 
 The browser API and the node control channel can both arrive at port 33073.

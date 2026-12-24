@@ -1,14 +1,26 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Copyright the Karst contributors. */
 
+/* Self-hosted copies of the same faces and axes the console and portal used
+   to pull from Google Fonts (DM Mono 400/500, DM Sans and Fraunces with their
+   opsz/wght axes). Vite copies the woff2 files into each app's own dist/, so
+   the browser never contacts a third party for them and the Content Security
+   Policy in deploy/{compose,nomad}/prod/Caddyfile can stay at font-src 'self'.
+   @import must precede every other rule in the file. */
+@import "@fontsource/dm-mono/400.css";
+@import "@fontsource/dm-mono/500.css";
+@import "@fontsource-variable/dm-sans/opsz.css";
+@import "@fontsource-variable/fraunces/opsz.css";
+
 :root {
   color-scheme: light dark;
   /* DM Sans/DM Mono/Fraunces, matching karst-net.github.io's own stack
      (its styles.css, fetched 2026-11-06). Not color-scheme dependent, so
      defined once here rather than repeated in the dark blocks below. */
-  --font-sans: "DM Sans", system-ui, sans-serif;
+  /* Fontsource names its variable builds "<Family> Variable". */
+  --font-sans: "DM Sans Variable", system-ui, sans-serif;
   --font-mono: "DM Mono", ui-monospace, monospace;
-  --font-display: Fraunces, serif;
+  --font-display: "Fraunces Variable", serif;
   /* Cave palette, light mode -- the "daytime" half of the marketing site's
      theme.css (its first :root block, before its own unconditional dark
      override). --accent is NOT the site's literal --water (#36a8b5): that

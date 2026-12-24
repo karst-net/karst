@@ -1199,6 +1199,16 @@ jobs:
           python-version: '3.12'
       - name: Observed Compose image identities
         run: python3 -m unittest discover -s scripts -p test_compose_versions.py -v
+      - name: The prod Caddyfiles are valid Caddy config
+        run: |
+          # Same image tag both deployments run. KARST_CONSOLE_HOST is the
+          # only placeholder either file needs filled in to parse.
+          for f in deploy/compose/prod/Caddyfile deploy/nomad/prod/Caddyfile; do
+            docker run --rm -e KARST_CONSOLE_HOST=console.example.test \
+              -v "$PWD/$f:/etc/caddy/Caddyfile:ro" caddy:2.10 \
+              caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile \
+              || { echo "::error file=$f::caddy validate failed"; exit 1; }
+          done
       - name: Estavelle deployment adapter and isolated process lifecycle
         env:
           KARST_COMPOSE_LIFECYCLE_TEST: '1'

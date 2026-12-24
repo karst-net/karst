@@ -43,11 +43,24 @@ COPY --from=build /src/console/dist /usr/share/nginx/html
 # deploy/nomad/prod/Caddyfile and deploy/compose/prod/Caddyfile -- this
 # just needs to turn any unknown path back into index.html for
 # client-side routing to take over.
+#
+# The security headers are the one exception: the same values as the
+# Caddyfiles' edge_security_headers and console_csp (see
+# deploy/compose/prod/Caddyfile for why each is what it is), so this image
+# is not left without them behind some other proxy. Behind the prod Caddy
+# they are simply replaced with identical copies. `always` sends them on
+# error responses too, and no location below sets its own add_header, so
+# every location inherits them.
 RUN <<'EOF' cat > /etc/nginx/conf.d/default.conf
 server {
     listen 80;
     server_name _;
     root /usr/share/nginx/html;
+
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://api.github.com; worker-src 'self'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'; object-src 'none'" always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "same-origin" always;
 
     # nginx:alpine's stock /etc/nginx/mime.types has no .mjs entry, so it
     # falls back to application/octet-stream. Harmless for a <script> tag
