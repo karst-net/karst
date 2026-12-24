@@ -874,8 +874,12 @@ jobs:
       # anywhere exercised ./management/server/ with a filter broad enough
       # to reach either file's test names, silently since relayenroll_test.go
       # was added.
+      #
+      # TestScalerRole is scaler_role_test.go: a scaler-role PAT must not
+      # reach users, PATs, setup keys, policies or groups through the
+      # account manager, which karstAuthorization's allowlist never sees.
       - name: Enrollment security and upstream fixture smoke tests
-        run: go test -count=1 -run "Test_RegisterPeerByUser|TestEnrollment|TestDeviceInvitation|EnrollKey" ./management/server/
+        run: go test -count=1 -run "Test_RegisterPeerByUser|TestEnrollment|TestDeviceInvitation|EnrollKey|TestScalerRole" ./management/server/
       # The fork carries ~240 lines of go.mod. A vulnerable dependency reaching
       # the coordination server is a vulnerability in the component that holds
       # every per-pair PSK.
