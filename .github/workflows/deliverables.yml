@@ -696,15 +696,21 @@ jobs:
           - arch: x86_64
             runner: macos-15-intel
     env:
-      # Lifted to job scope because the `secrets` context is not available in
-      # an `if:` condition and a step's own `env:` is not visible to its own
-      # `if:` either. Testing `env.X != ''` at job scope is the only way to ask
-      # "was this secret configured?" — which is the question that decides
-      # whether this build is signed. An unset secret is an empty string, so
-      # these are empty on a fork and on any repository that has not yet
-      # completed the Apple Developer Program enrolment.
-      APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
-      APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+      # Whether the certificates are configured, as the string "true" or
+      # "false", and never the certificates themselves. The `secrets` context
+      # is not available in a step's `if:`, and a step's own `env:` is not
+      # visible to its own `if:` either, so the question "was this secret
+      # configured?" has to be answered at job scope. It used to be answered
+      # by lifting APPLE_CERT_P12 and APPLE_NOTARY_KEY themselves to job
+      # scope, which put the Developer ID private key and the App Store
+      # Connect key in the environment of every step: the third-party actions
+      # above, and every dependency's `build.rs` and proc macro that `cargo
+      # build` runs. A comparison evaluated here leaves only the answer.
+      #
+      # An unset secret is an empty string, so this is "false" on a fork and
+      # on any repository that has not yet completed the Apple Developer
+      # Program enrolment.
+      APPLE_SIGNING: ${{ secrets.APPLE_CERT_P12 != '' }}
     steps:
       - uses: actions/checkout@v7
       # A tag names a release version; anything else gets a version nobody
@@ -722,16 +728,38 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      # Everything that compiles runs here, before any Apple credential exists
+      # on the runner: no secret in the environment and no signing keychain
+      # to sign with. This is the step that runs third-party code (every
+      # dependency's `build.rs` and proc macros, SwiftPM's own build), so it
+      # is the one that must not be able to reach the keys. The steps from
+      # here to "Remove the signing keychain" below run only this repository's
+      # own script and Apple's tools.
+      #
+      # This separates the compile from the keys in time, not in isolation:
+      # the build step still runs on the same runner as the signing steps, so
+      # code in it that set out to tamper with the runner (GITHUB_ENV, the
+      # checkout) could still reach a later step. Signing in a separate job on
+      # a fresh runner would close that too, at the cost of another macOS
+      # runner per build; this removes the direct read, which is the common
+      # case of a compromised or careless dependency.
+      - name: Build and stage (no signing credentials)
+        run: ./scripts/build-macos-pkg.sh --arch ${{ matrix.arch }} --stage-only
+
       # A throwaway keychain, not the login one. The runner is ephemeral, but
       # the login keychain is unlocked for the whole job and every later step
-      # would be able to sign with these; a dedicated keychain that is deleted
-      # at the end keeps the certificates reachable only where they are used.
+      # would be able to sign with these; a dedicated keychain that is created
+      # after the build and deleted straight after signing keeps the
+      # certificates reachable only where they are used. `-x` marks the
+      # imported private keys non-extractable, so even a step that can use the
+      # keychain cannot export them from it.
       #
       # `.gitignore` blocks `*.p12` and `*.pem` deliberately (SECURITY.md), so
       # the certificates cannot arrive any way but this one.
       - name: Import signing certificates
-        if: ${{ env.APPLE_CERT_P12 != '' }}
+        if: ${{ env.APPLE_SIGNING == 'true' }}
         env:
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
         run: |
           keychain="$RUNNER_TEMP/karst-signing.keychain-db"
@@ -740,7 +768,7 @@ jobs:
           security set-keychain-settings -lut 3600 "$keychain"
           security unlock-keychain -p "$password" "$keychain"
           echo "$APPLE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/certs.p12"
-          security import "$RUNNER_TEMP/certs.p12" -k "$keychain" \
+          security import "$RUNNER_TEMP/certs.p12" -k "$keychain" -x \
             -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productsign
           # Without this, `codesign` blocks on a GUI prompt that no runner can
           # answer, and the job hangs until its timeout rather than failing.
@@ -749,15 +777,7 @@ jobs:
           rm -f "$RUNNER_TEMP/certs.p12"
           security find-identity -v -p codesigning "$keychain"
 
-      - name: Notarization credentials
-        if: ${{ startsWith(github.ref, 'refs/tags/') && env.APPLE_NOTARY_KEY != '' }}
-        run: |
-          key="$RUNNER_TEMP/notary.p8"
-          echo "$APPLE_NOTARY_KEY" | base64 --decode > "$key"
-          chmod 600 "$key"
-          echo "KARST_NOTARY_KEY=$key" >> "$GITHUB_ENV"
-
-      # Not tag-gated like notarization above: unlike notarization (which
+      # Not tag-gated like notarization below: unlike notarization (which
       # only answers Gatekeeper's "is this trustworthy code" question),
       # Karst.app and the packet-tunnel extension's *restricted* entitlements
       # (system-extension.install, networking.vpn.api, networkextension)
@@ -766,7 +786,7 @@ jobs:
       # gap — regardless of whether the build is notarized. So every signed
       # build needs one, push or tag, the same as `codesign_identity` itself.
       - name: Provisioning profiles
-        if: ${{ env.APPLE_CERT_P12 != '' }}
+        if: ${{ env.APPLE_SIGNING == 'true' }}
         env:
           APPLE_PROVISION_PROFILE_KARSTSTATUS: ${{ secrets.APPLE_PROVISION_PROFILE_KARSTSTATUS }}
           APPLE_PROVISION_PROFILE_PACKETTUNNEL: ${{ secrets.APPLE_PROVISION_PROFILE_PACKETTUNNEL }}
@@ -782,17 +802,38 @@ jobs:
             echo "KARST_PROVISION_PROFILE_PACKETTUNNEL=$profile" >> "$GITHUB_ENV"
           fi
 
-      - name: Build the package
+      # Nothing compiles here: `--from-stage` signs, packages, notarizes and
+      # hashes the tree the build step staged. Notarization runs on tags only,
+      # so the App Store Connect key is not even put in this step's
+      # environment on any other ref. It is written to a file only for the
+      # length of this step and removed when the step ends, rather than left
+      # in RUNNER_TEMP with its path in GITHUB_ENV for every later step.
+      - name: Sign, package and notarize
         env:
+          APPLE_NOTARY_KEY: ${{ startsWith(github.ref, 'refs/tags/') && secrets.APPLE_NOTARY_KEY || '' }}
           KARST_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           KARST_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
         run: |
+          if [ -n "$APPLE_NOTARY_KEY" ]; then
+            key="$RUNNER_TEMP/notary.p8"
+            trap 'rm -f "$key"' EXIT
+            (umask 077 && echo "$APPLE_NOTARY_KEY" | base64 --decode > "$key")
+            export KARST_NOTARY_KEY="$key"
+          fi
+          unset APPLE_NOTARY_KEY
           # Tags must be signed and notarized; pushes may not be.
           if [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
-            ./scripts/build-macos-pkg.sh --arch ${{ matrix.arch }} --require-signing
+            ./scripts/build-macos-pkg.sh --arch ${{ matrix.arch }} --from-stage --require-signing
           else
-            ./scripts/build-macos-pkg.sh --arch ${{ matrix.arch }}
+            ./scripts/build-macos-pkg.sh --arch ${{ matrix.arch }} --from-stage
           fi
+
+      # Straight after signing, not at the end of the job: the install check
+      # runs the package's own scripts as root, and the upload is a
+      # third-party action, and neither needs to sign anything.
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/karst-signing.keychain-db" 2>/dev/null || true
 
       # Installing the package it just built proves the scripts run as root,
       # the paths are right and the daemon is *not* started without a config —
@@ -887,10 +928,6 @@ jobs:
             dist/macos/karst-client-macos-${{ matrix.arch }}.pkg
             dist/macos/karst-client-macos-${{ matrix.arch }}.pkg.sha256
           if-no-files-found: error
-
-      - name: Remove the signing keychain
-        if: always()
-        run: security delete-keychain "$RUNNER_TEMP/karst-signing.keychain-db" 2>/dev/null || true
 
   # The Mac App Store client package — docs/adr/0040-mac-app-store-needs-a-sandboxed-app-extension.md,
   # docs/adr/0043-mac-app-store-sandboxed-app-extension-target.md. A sibling
