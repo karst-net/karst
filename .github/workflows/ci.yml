@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
       - name: Every commit carries Signed-off-by
         run: |
@@ -64,23 +64,43 @@ jobs:
     name: Secret scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
       # The gitleaks *action* requires a paid license for organization-owned
       # repositories; the gitleaks *tool* is MIT and has no such condition.
       # Running the binary directly keeps the scan free and pins the version,
       # so a new upstream release cannot change what CI enforces overnight.
+      #
+      # The tarball is checked against a pinned SHA-256 before anything is
+      # unpacked, the way .github/actions/setup-protoc checks protoc, so a
+      # replaced release asset fails the job instead of running. It goes on
+      # PATH from RUNNER_TEMP, so the install needs no sudo.
+      #
+      # To bump: change GITLEAKS_VERSION, then take GITLEAKS_SHA256 from the
+      # release's own checksums file:
+      #   curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v<VERSION>/gitleaks_<VERSION>_checksums.txt \
+      #     | grep linux_x64
       - name: Install gitleaks
         env:
           GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |
+          set -euo pipefail
+          tarball="$RUNNER_TEMP/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          dir="$RUNNER_TEMP/gitleaks-$GITLEAKS_VERSION"
           # --retry: a timed-out download (curl exit 28) once failed this
           # job before any scan ran.
-          curl -sSfL --retry 3 -o /tmp/gitleaks.tar.gz \
+          curl -sSfL --retry 3 -o "$tarball" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
-          sudo install /tmp/gitleaks /usr/local/bin/
-          gitleaks version
+          actual=$(sha256sum < "$tarball" | cut -d' ' -f1)
+          if [ "$actual" != "$GITLEAKS_SHA256" ]; then
+            echo "::error::gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz: SHA-256 $actual, expected $GITLEAKS_SHA256"
+            exit 1
+          fi
+          mkdir -p "$dir"
+          tar -xzf "$tarball" -C "$dir" gitleaks
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/gitleaks" version
       # Two scans: the working tree, and every commit reachable from the
       # checked-out commit. Gitleaks defaults to --all refs, which can pull
       # unrelated open-PR heads into this scan and make one PR depend on
@@ -95,13 +115,13 @@ jobs:
     name: Rust
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # karst-control-client generates its gRPC client from the same .proto the
       # Go server compiles, so the build needs protoc.
       - uses: ./.github/actions/setup-protoc
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with: { components: "rustfmt, clippy" }
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # Without --no-fail-fast, the first failing test binary stops the run
@@ -122,17 +142,17 @@ jobs:
     name: karst-proto no_std
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # No `targets:` input on purpose — see the `macos` job below for the
       # full explanation. `rust-toolchain.toml` pins 1.100.1 for the workspace
       # and cargo reads that file, so `targets:` here would add the target to
       # `stable` while the actual build runs under 1.100.1 and fails with
       # "can't find crate for `core`". `rustup target add` honors the
       # toolchain file, so it lands on the toolchain that actually compiles.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with: { components: clippy }
       - run: rustup target add x86_64-unknown-none
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked -p karst-proto --no-default-features --target x86_64-unknown-none --lib -- -D warnings
 
   # Phase 7 / issue #117: karst-tun's mobile backend (crates/karst-tun/src/mobile.rs)
@@ -149,11 +169,11 @@ jobs:
     name: karst-tun mobile targets (compile-only)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with: { components: clippy }
       - run: rustup target add aarch64-linux-android aarch64-apple-ios
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # `--all-targets`, not just the lib: `mobile.rs`'s own `#[cfg(test)]`
       # module (GitHub issue #159 — `Tun::from_fd`'s `fcntl(F_GETFD)`
       # enforcement) is exactly what a `cfg(target_os = ...)` typo in test
@@ -201,15 +221,15 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # karstd now builds on Windows, and pulls in karst-control-client,
       # whose build script compiles the .proto files — the same requirement
       # the `tun` job above documents. This job never needed it before
       # karstd itself was buildable here.
       - uses: ./.github/actions/setup-protoc
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with: { components: clippy }
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: setup
       - run: cargo clippy --locked -p karst-proto -p karst-tun -p karst-ipc -p karst-secure-storage -p karst-winlog -p karst-dns --all-targets -- -D warnings
       - run: cargo clippy --locked -p karstd --lib --bin karstd -- -D warnings
@@ -239,13 +259,13 @@ jobs:
     name: Kernel datapath (privileged)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # `cargo build --workspace` below includes karst-control-client, whose
       # build script compiles the .proto. Without protoc the whole job fails
       # before a single TUN device is created.
       - uses: ./.github/actions/setup-protoc
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The NAT64 instrument row needs a translator, and it had never had one:
       # the row skipped on every CI run from the day it was written and reported
       # success each time, because this job installed nothing and the suite
@@ -369,7 +389,7 @@ jobs:
     outputs:
       macos: ${{ steps.diff.outputs.macos }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
@@ -403,9 +423,9 @@ jobs:
     # counted, and is never a failure.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-protoc
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       # **Not the action's `targets:` input**, which is the trap the `fuzz` job
       # below documents from the other direction: `rust-toolchain.toml` pins
       # 1.100.1 for the workspace and that pin wins, because cargo reads the file
@@ -427,7 +447,7 @@ jobs:
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           rustup show active-toolchain
           rustup target list --installed
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # **Not `--all-features`.** `karst-tun`'s `network-extension` feature
       # (ADR-0026) is not additive the way every other feature in the
       # workspace is: it swaps macOS's `impl Tun` for `mobile.rs`'s
@@ -558,10 +578,10 @@ jobs:
       gateway_bin: ${{ steps.build.outputs.gateway_bin }}
       matrix: ${{ steps.shard.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-protoc
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build the privileged test binaries
         id: build
         run: |
@@ -591,7 +611,7 @@ jobs:
       # they would in the single-job form, with no test code aware anything
       # moved.
       - name: Upload the built fixtures for the shard and fast-check jobs
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aquifer-fixtures-${{ github.sha }}
           path: |
@@ -664,10 +684,10 @@ jobs:
     env:
       AQUIFER_BIN: ${{ needs.aquifer-build.outputs.aquifer_bin }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Build the coordination fixture as the runner user so setup-go's
       # restored module/build caches are used instead of root's empty caches.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -688,7 +708,7 @@ jobs:
           CGO_ENABLED=1 go build -o "$GITHUB_WORKSPACE/target/karst-testserver" \
             ./management/internals/karst/testserver/
       - name: Download the fixtures aquifer-build produced
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: aquifer-fixtures-${{ github.sha }}
           path: target/debug
@@ -765,9 +785,9 @@ jobs:
       USERSPACE_BIN: ${{ needs.aquifer-build.outputs.userspace_bin }}
       GATEWAY_BIN: ${{ needs.aquifer-build.outputs.gateway_bin }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download the fixtures aquifer-build produced
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: aquifer-fixtures-${{ github.sha }}
           path: target/debug
@@ -814,8 +834,8 @@ jobs:
     name: Dependency policy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with: { command: check }
 
   # The control plane is a vendored fork plus Karst's own packages under
@@ -844,8 +864,8 @@ jobs:
       run:
         working-directory: server
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -904,12 +924,12 @@ jobs:
     name: Control API contract
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version-file: .nvmrc }
       - name: Install corepack
         # Node 25+ no longer bundles corepack; it pins pnpm from web/package.json.
@@ -933,17 +953,17 @@ jobs:
     name: Go/Rust wire agreement
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The permit e2e compares the daemon's real version as SemVer. A shallow
       # checkout's git-describe fallback is only a hash, not a valid version.
       - name: Compute the version reported as compliance evidence
         run: ./scripts/release-version.sh >> "$GITHUB_ENV"
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Before the first cargo step, not after: every karst-control-client
       # target needs the generated gRPC client, including `--test vectors`.
       - uses: ./.github/actions/setup-protoc
@@ -993,15 +1013,15 @@ jobs:
     name: PSK leak scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
       - name: No PSK bytes reach the logs
         run: cd server && go test -count=1 -run "TestNoPSKBytesReachTheLogs|TestLeakScannerDetectsAPlantedLeak|TestKeyNeverRenders" ./management/internals/karst/...
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/setup-protoc
       # The node half: a real netmap carrying real PSKs, a datapath built from
       # it, traffic through it, and then every diagnostic a person can reach —
@@ -1037,7 +1057,7 @@ jobs:
     name: Walkthrough tags
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Seconds, on every PR, and it is the mechanism the other two rest on: a
       # fenced block added to the walkthrough without a `walkthrough=` tag
       # fails here rather than quietly falling outside every test below.
@@ -1047,7 +1067,7 @@ jobs:
     name: macOS NE lab handoff contract
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: ./scripts/test-macos-network-extension-lab-handoff.sh
 
 
@@ -1056,10 +1076,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-protoc
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Two namespaces on a veth pair stand in for §4's two hosts. Cheap enough
       # for every PR, and it is the only place the documented commands
       # themselves are exercised: `genkey` into a mode-600 file, `pubkey`
@@ -1085,17 +1105,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-protoc
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-go@v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
       - name: Aven in a kind cluster
         run: ./scripts/kind-aven-verify.sh /tmp/karst-kind-aven
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: kind-aven-${{ github.sha }}
@@ -1115,10 +1135,10 @@ jobs:
     timeout-minutes: 60
     if: github.event_name != 'pull_request'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-protoc
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The compose deployment PLAN.md §5 makes the default, brought up for
       # real: the images built, bootstrap.sh run, the pins converted with §5's
       # own base64→hex pipeline, a node enrolled with the key §8.1 mints, and
@@ -1139,11 +1159,11 @@ jobs:
     timeout-minutes: 45
     if: github.event_name != 'pull_request'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-protoc
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-go@v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -1171,10 +1191,10 @@ jobs:
     name: Deployment artifact
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The compose file parses
         run: docker compose -f deploy/compose/docker-compose.yml config -q
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Observed Compose image identities
@@ -1245,7 +1265,7 @@ jobs:
     name: SPDX headers
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Every source file declares its license
         run: |
           fail=0
@@ -1283,7 +1303,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: No anchor address is shared across two different regions
         run: ./scripts/check-anchor-addresses.sh
 
@@ -1303,10 +1323,10 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-10-31
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with: { toolchain: nightly-2026-10-31 }
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo install --locked cargo-fuzz
       - run: cargo fuzz build
       # Seed the corpus with genuine protocol messages. Without this the
@@ -1332,9 +1352,9 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: nightly
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo install --locked cargo-fuzz
       - name: Confirm the pin is still needed
         run: |
@@ -1350,8 +1370,8 @@ jobs:
     name: Formal models
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       # Verifpal is Rust as of v0.80 and declares rust-version 1.96. The
       # workspace pin (rust-toolchain.toml) applies here because cargo
       # resolves that file from the working directory, not from
@@ -1387,7 +1407,7 @@ jobs:
       # gets pinned: a solver change between releases can turn a proof into a
       # non-termination, and a release gate that silently changes what it proves
       # is worse than no gate.
-      - uses: ocaml/setup-ocaml@v3
+      - uses: ocaml/setup-ocaml@ff66428f72b64472e749b22e0ad4dded4b2ddca6 # v3.9.1
         with:
           ocaml-compiler: "5.2"
       # opam resolves ProVerif's system dependencies by shelling out to
@@ -1441,8 +1461,8 @@ jobs:
     name: Admin console
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - name: Install corepack
