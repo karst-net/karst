@@ -168,7 +168,10 @@ mod collecting {
         /// operator who asked for an audit trail must not run without one
         /// unawares.
         pub fn open(settings: &Settings) -> io::Result<Self> {
-            let now = Now::read();
+            Self::open_at(settings, Now::read())
+        }
+
+        fn open_at(settings: &Settings, now: Now) -> io::Result<Self> {
             let kind = KarstTrafficAuditKind::AvenUsage;
             let collector = Collector::open(&settings.spool_dir, kind, now)
                 .map_err(|e| io::Error::new(e.kind(), format!("traffic_audit.spool_dir: {e}")))?;
@@ -392,14 +395,17 @@ mod collecting {
         impl Fixture {
             fn new(name: &str) -> Self {
                 let dir = Scratch::new(name);
-                let auditor = Auditor::open(&Settings {
+                let start = Now::read();
+                // Opening writes to disk, which can take a while on a busy
+                // host. The windows checked below must not include that.
+                let settings = Settings {
                     spool_dir: dir.join("spool"),
                     window: WINDOW,
-                })
-                .unwrap();
+                };
+                let auditor = Auditor::open_at(&settings, start).unwrap();
                 Self {
                     auditor,
-                    start: Now::read(),
+                    start,
                     _dir: dir,
                 }
             }
