@@ -151,6 +151,13 @@ period deletes older records within an hour.
 Only owners and administrators can. Auditors, NOC users and advisors cannot,
 although they can read the audit log.
 
+In the console, open **Observe**, then **Traffic audit**, choose a period and
+filters, and select **Search**. Nothing is read before that. Results begin with
+what is missing from the period, and **Export JSON** or **Export CSV** saves
+every matching record, not only those on screen.
+
+The same from the API:
+
 ```sh
 curl -H "Authorization: Token $TOKEN" \
   "https://control.example.com/api/karst/v1/traffic-audit?start=2026-12-01T00:00:00Z&end=2026-12-02T00:00:00Z"
@@ -178,7 +185,9 @@ written, the read is refused.
 ## Read it correctly
 
 **Check `reporters` before concluding that a node was idle.** It lists the first
-and last report of each Estavelle and Aven in the period, and every gap:
+and last report of each Estavelle and Aven in the period, and every gap between
+them. The console shows this under **Completeness**, where it also counts the
+time before the first report and after the last as missing.
 
 | Reason | Meaning |
 | --- | --- |

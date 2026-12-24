@@ -25,6 +25,7 @@ upstream is still a cherry-pick.
 | **DNS settings** | ✅ | — | ✅ excluded groups | — | `/api/dns/settings` |
 | **Nameserver groups** | ✅ | ✅ | ✅ | ✅ | `/api/dns/nameservers` |
 | **Network lock** | ✅ mode, quorum, coverage, signed log, pending requests | — *(signing is offline)* | ✅ off / advisory / enforcing | — | `/karst/v1/bedrock` |
+| **Traffic audit** | ✅ search by period, device, reporter, record type and destination; shows missing reports; exports JSON and CSV | — | — | — | `/karst/v1/traffic-audit` |
 | **Audit log** | ✅ filter by actor and action | ✅ SIEM sink | — *(append-only)* | — | `/karst/v1/audit` |
 | **Crypto posture** | ✅ aggregate + per-session, CSV export | — | — | — | `/karst/v1/posture` |
 | **Personal access tokens** | ✅ | ✅ | — | ✅ revoke | `/api/users/{id}/tokens` |

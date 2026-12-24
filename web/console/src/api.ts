@@ -3,8 +3,9 @@
 
 import type { EnrollmentMetadata, EnrollmentGrant } from "@karst-net/ui";
 
-import type { AllowedRegion, ApprovedImage, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionPlacement, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, KubernetesClusterNetworks, InfrastructureConnectionAzureLaunchDefaults, InfrastructureConnectionGcpLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode } from "@karst-net/api-client";
+import type { AllowedRegion, ApprovedImage, AuditPage, AvenAllocation, AvenAllocationRequest, AvenInventory, BedrockStatus, BillingPayment, BillingPaymentNoticeFeed, ComplianceDraftPreview, ComplianceDraftValidation, ComplianceDraftVersion, ComplianceDraftVersionPage, ComplianceDraftWrite, DeviceUsageReport, DiscoveredResource, Estavelle, EstavelleAlertFeed, EstavelleAllocation, EstavelleCap, EstavelleCapDraft, EstavelleLocation, EstavellePublication, EstavelleService, EstavelleServiceView, EstavelleUsageReport, FirstRunState, GroupLocation, InfrastructureConnection, InfrastructureConnectionCreate, InfrastructureConnectionLaunchDefaults, InfrastructureConnectionPlacement, InfrastructureConnectionNomadLaunchDefaults, InfrastructureConnectionKubernetesLaunchDefaults, KubernetesClusterNetworks, InfrastructureConnectionAzureLaunchDefaults, InfrastructureConnectionGcpLaunchDefaults, Location as NocLocation, LocationCreate, NocComponent, NodeCompliance, NodePage, OverlayNetwork, PolicyPreview, PolicyTestResult, PolicyValidation, PolicyVersion, PolicyVersionPage, PostureAggregate, RolloutComponent, RolloutPlan, ScalerRecommendations, SessionPage, TutorialMode, TrafficAuditPage } from "@karst-net/api-client";
 import { authenticatedFetch } from "./auth";
+import type { TrafficAuditQuery } from "./traffic-audit";
 
 const base = "/api/karst/v1";
 
@@ -77,6 +78,16 @@ async function auditExport(format: "json" | "csv"): Promise<AuditPage["items"] |
     throw new ApiError(typeof error.message === "string" ? error.message : "The server rejected this request.", response.status, error);
   }
   return response.text();
+}
+
+/** As the server sent it: an export can be large, and is only ever saved. */
+async function trafficAuditExport(query: TrafficAuditQuery, format: "json" | "csv"): Promise<Blob> {
+  const response = await authenticatedFetch(`${base}${withAccountOverride(`/traffic-audit/export?${new URLSearchParams({ ...query, format })}`)}`);
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ message: response.statusText })) as Record<string, unknown>;
+    throw new ApiError(typeof error.message === "string" ? error.message : "The server rejected this request.", response.status, error);
+  }
+  return response.blob();
 }
 
 // ── the fork's resources ─────────────────────────────────────────────────────
@@ -258,6 +269,10 @@ export const api = {
   },
   auditVerify: () => request<{ valid: boolean; first_bad_sequence: number | null; head: { sequence: number; hash: string } }>("/audit/verify"),
   auditExport,
+  // Owners and administrators only (ADR-0082). Both are audit-logged
+  // server-side on every request.
+  trafficAudit: (query: TrafficAuditQuery, cursor?: string) => request<TrafficAuditPage>(`/traffic-audit?${new URLSearchParams({ ...query, ...(cursor ? { cursor } : {}) })}`),
+  trafficAuditExport,
   addAuditSink: (kind: string, endpoint: string) => request<{ id: string; kind: string; endpoint: string }>("/audit/sinks", { method: "POST", body: body({ kind, endpoint }) }),
   auditSinks: () => request<Array<{ id: string; kind: string; endpoint: string }>>("/audit/sinks"),
   removeAuditSink: (id: string) => request<void>(`/audit/sinks/${encodeURIComponent(id)}`, { method: "DELETE" }),
