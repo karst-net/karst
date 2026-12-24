@@ -174,11 +174,18 @@ pub fn server_config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>, Error
 /// in certificates. An operator running a self-signed relay points `ca` at that
 /// certificate.
 ///
+/// **The hybrid group is the only one offered**, through
+/// `hybrid_required_provider`. §4.1 says a client MUST refuse a connection
+/// that negotiates a classical-only group, and this is the client end of the
+/// mesh dial: a peer that answers only with a classical group is refused at
+/// the handshake rather than carried on a weaker exchange. The QUIC dial
+/// clones this configuration, so it inherits the same group list.
+///
 /// # Errors
 /// [`Error::Io`] if the file is missing, [`Error::Pem`] if it holds no
 /// certificate, [`Error::Rustls`] if the configuration is not usable.
 pub fn client_config(ca: &Path) -> Result<Arc<ClientConfig>, Error> {
-    let provider = provider()?;
+    let provider = hybrid_required_provider()?;
     if !ca.exists() {
         return Err(Error::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -214,15 +221,17 @@ pub fn client_config(ca: &Path) -> Result<Arc<ClientConfig>, Error> {
 /// one §4.1 requires — issue #662.
 ///
 /// [`provider`] alone only checks the hybrid group is *offered*; that is
-/// the right bar for the relay's own listener (`server_config`), where TLS
-/// is not the authentication layer at all (this module's own top-level doc
-/// comment) and the far end's preference order is out of this relay's
-/// control either way. It is not the right bar for the HTTPS client
-/// configs below: there, TLS is the *whole* authentication for the hop
-/// (`webpki_client_config`'s own doc comment), so a server that only
-/// offers a classical group — compromised, misconfigured, or sitting
-/// behind an older TLS-terminating proxy — must be refused outright
-/// rather than silently accepted on a weaker exchange.
+/// the right bar for the relay's own listener (`server_config`), where the
+/// far end's preference order is out of this relay's control either way.
+/// It is not the right bar for any configuration that dials out, because
+/// §4.1 makes refusing a classical-only negotiation the client's MUST. For
+/// the HTTPS client configs below, TLS is also the *whole* authentication
+/// for the hop (`webpki_client_config`'s own doc comment); for the mesh
+/// dial ([`client_config`]) it is not, but the hop's confidentiality is
+/// exactly what §4.1 protects. Either way a server that only offers a
+/// classical group — compromised, misconfigured, or sitting behind an
+/// older TLS-terminating proxy — must be refused outright rather than
+/// silently accepted on a weaker exchange.
 ///
 /// # Errors
 /// [`Error::NoPostQuantum`] if [`provider`] already would.
@@ -396,11 +405,14 @@ mod tests {
         assert!(matches!(err, Error::Pem(_)), "{err:?}");
     }
 
-    /// Issue #662's own acceptance criterion, proven against a real
-    /// handshake rather than by inspecting a group list: a control plane
-    /// that only offers a classical key exchange must be refused outright.
-    #[tokio::test]
-    async fn a_classical_only_server_is_refused() {
+    /// A TLS 1.3 listener on loopback whose provider has every group *except*
+    /// the hybrid one, and its certificate. The accept task tolerates a failed
+    /// handshake, because a failed handshake is what every caller expects.
+    async fn classical_only_server() -> (
+        u16,
+        rcgen::CertifiedKey<rcgen::KeyPair>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let mut classical = rustls::crypto::aws_lc_rs::default_provider();
         classical.kx_groups.retain(|g| g.name() != REQUIRED_GROUP);
         assert!(
@@ -433,20 +445,63 @@ mod tests {
             // is the success case, not a bug in the fixture.
             let _ = acceptor.accept(tcp).await;
         });
+        (port, cert, server)
+    }
 
-        let client_tls =
-            webpki_client_config_with_extra_pem(Some(&cert.cert.pem())).expect("client TLS config");
+    /// Dial `port` with `client_tls` and return whether the handshake failed.
+    async fn handshake_is_refused(port: u16, client_tls: Arc<ClientConfig>) -> bool {
         let connector = tokio_rustls::TlsConnector::from(client_tls);
         let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("tcp connect");
         let server_name =
             rustls::pki_types::ServerName::try_from("127.0.0.1").expect("server name");
-        connector
-            .connect(server_name, tcp)
-            .await
-            .expect_err("a classical-only server must be refused, not silently accepted");
+        connector.connect(server_name, tcp).await.is_err()
+    }
 
+    /// Issue #662's own acceptance criterion, proven against a real
+    /// handshake rather than by inspecting a group list: a control plane
+    /// that only offers a classical key exchange must be refused outright.
+    #[tokio::test]
+    async fn a_classical_only_server_is_refused() {
+        let (port, cert, server) = classical_only_server().await;
+        let client_tls =
+            webpki_client_config_with_extra_pem(Some(&cert.cert.pem())).expect("client TLS config");
+        assert!(
+            handshake_is_refused(port, client_tls).await,
+            "a classical-only server must be refused, not silently accepted"
+        );
         server.await.expect("server task");
+    }
+
+    /// §4.1's client MUST, for the mesh dial: a peer relay that negotiates
+    /// only a classical group is refused, even though its certificate chains
+    /// to the configured mesh CA.
+    #[tokio::test]
+    async fn a_classical_only_mesh_peer_is_refused() {
+        let (port, cert, server) = classical_only_server().await;
+        let dir = std::env::temp_dir().join(format!("karst-tls-mesh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let ca = dir.join("mesh-ca.pem");
+        std::fs::write(&ca, cert.cert.pem()).expect("write");
+
+        let client_tls = client_config(&ca).expect("client TLS config");
+        assert_eq!(
+            client_tls
+                .crypto_provider()
+                .kx_groups
+                .iter()
+                .map(|g| g.name())
+                .collect::<Vec<_>>(),
+            vec![REQUIRED_GROUP],
+            "the mesh dial offers only the hybrid group"
+        );
+        assert!(
+            handshake_is_refused(port, client_tls).await,
+            "a classical-only mesh peer must be refused, not silently accepted"
+        );
+        server.await.expect("server task");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
