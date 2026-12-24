@@ -1616,7 +1616,7 @@ fn destinations(pair: &AvenPair) -> Vec<(u8, u64, u64, u64, u64)> {
         .into_iter()
         .map(|(node, to)| {
             assert_eq!(node, [7; 32]);
-            let std::net::IpAddr::V4(ip) = to.destination.ip else {
+            let std::net::IpAddr::V4(ip) = to.contact.destination.ip else {
                 panic!("{to:?}");
             };
             let ago = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap();
@@ -1736,8 +1736,8 @@ fn a_reply_belongs_to_the_service_it_comes_from() {
         .destinations
         .into_iter()
         .map(|(_, to)| {
-            assert_eq!(to.destination.protocol, 6);
-            (to.destination.port, to.from_node, to.to_node)
+            assert_eq!(to.contact.destination.protocol, 6);
+            (to.contact.destination.port, to.from_node, to.to_node)
         })
         .collect();
     got.sort_unstable();
@@ -1745,13 +1745,18 @@ fn a_reply_belongs_to_the_service_it_comes_from() {
 }
 
 #[test]
-fn destinations_behind_an_exit_are_not_recorded() {
+fn an_exit_is_recorded_as_one() {
     let mut config = aven_config("dest3");
     config.route_offers[0].kind = karstd::route_offer::Kind::Exit;
     let mut pair = AvenPair::new("dest3", config, true);
     pair.hub.set_audit_scopes(&[audit_scope()]);
     pair.up([10, 99, 0, 9], 100);
-    assert_eq!(destinations(&pair), []);
+    let drained = pair.hub.drain_forwarded(pair.now);
+    let [(_, to)] = drained.destinations.as_slice() else {
+        panic!("{drained:?}");
+    };
+    assert!(to.contact.exit);
+    assert_eq!((to.from_node, to.contact.host.as_ref()), (120, None));
 }
 
 #[test]

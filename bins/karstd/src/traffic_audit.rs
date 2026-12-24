@@ -3,7 +3,7 @@
 
 //! Report which nodes sent traffic through this Aven, how much and when —
 //! ADR-0082. Destinations only where an administrator asked for them, on a
-//! policy grant, and only behind subnet routes.
+//! policy grant.
 //!
 //! Off unless `[traffic_audit]` is configured, and then only while the control
 //! plane says this node is an Aven. The datapath only adds to counters
@@ -47,7 +47,7 @@ pub type Forwarded = ([u8; 32], u64, u64);
 /// What a node exchanged with one destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForwardedTo {
-    pub destination: karst_usage_report::Destination,
+    pub contact: karst_usage_report::Contact,
     pub from_node: u64,
     pub to_node: u64,
     /// How long before the drain the first and last packet passed.
@@ -259,7 +259,7 @@ mod collecting {
                         .into_iter()
                         .map(|(node_id, to)| FlowUsage {
                             usage: usage(node_id, to.from_node, to.to_node),
-                            destination: to.destination,
+                            contact: to.contact,
                             first_seen: before(to.first_ago),
                             last_seen: before(to.last_ago),
                         }),
@@ -381,7 +381,7 @@ mod collecting {
         use super::*;
         use crate::scratch::Scratch;
         use karst_control_client::transport::pb;
-        use karst_usage_report::Destination;
+        use karst_usage_report::{Contact, Destination};
         use prost::Message as _;
 
         const WINDOW: Duration = Duration::from_secs(60);
@@ -530,10 +530,14 @@ mod collecting {
                 destinations: vec![(
                     [1; 32],
                     ForwardedTo {
-                        destination: Destination {
-                            ip: "10.0.0.5".parse().unwrap(),
-                            port: 443,
-                            protocol: 6,
+                        contact: Contact {
+                            destination: Destination {
+                                ip: "10.0.0.5".parse().unwrap(),
+                                port: 443,
+                                protocol: 6,
+                            },
+                            exit: false,
+                            host: None,
                         },
                         from_node: 3,
                         to_node: 4,

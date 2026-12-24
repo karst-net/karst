@@ -42,11 +42,21 @@ pub struct Destination {
     pub protocol: u8,
 }
 
+/// A destination and how it was reached.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Contact {
+    pub destination: Destination,
+    /// Through an exit route, and not a subnet route.
+    pub exit: bool,
+    /// The host name the node asked for, where TLS shows one. Exits only.
+    pub host: Option<std::sync::Arc<str>>,
+}
+
 /// What one node exchanged with one destination, and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowUsage {
     pub usage: NodeUsage,
-    pub destination: Destination,
+    pub contact: Contact,
     pub first_seen: std::time::SystemTime,
     pub last_seen: std::time::SystemTime,
 }

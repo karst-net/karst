@@ -175,6 +175,23 @@ pub fn opens_tcp(packet: &[u8]) -> bool {
     })
 }
 
+/// A TCP segment's payload and the sequence number of its first byte.
+#[must_use]
+pub fn tcp_payload(packet: &[u8]) -> Option<(u32, &[u8])> {
+    let (protocol, header) = transport(packet)?;
+    if protocol != proto::TCP {
+        return None;
+    }
+    let sequence = u32::from_be_bytes(*header.get(4..)?.first_chunk::<4>()?);
+    let length = usize::from(*header.get(12)? >> 4) * 4;
+    if length < 20 {
+        return None;
+    }
+    // A SYN takes up one number of its own.
+    let syn = u32::from(*header.get(13)? & 0x02 != 0);
+    Some((sequence.wrapping_add(syn), header.get(length..)?))
+}
+
 /// The upper-layer protocol and what follows the IP headers. `None` as for
 /// [`ports`].
 fn transport(packet: &[u8]) -> Option<(u8, &[u8])> {
@@ -421,6 +438,25 @@ mod tests {
         }
         assert!(!opens_tcp(&v4_with(17, &segment(0x02))));
         assert!(!opens_tcp(&v4_with(6, &[0; 13])), "truncated");
+    }
+
+    #[test]
+    fn tcp_payload_follows_the_options_and_counts_a_syn() {
+        let mut header = vec![0u8; 24];
+        header[4..8].copy_from_slice(&u32::MAX.to_be_bytes());
+        header[12] = 6 << 4;
+        header.extend_from_slice(b"data");
+        for flags in [0x10u8, 0x02] {
+            header[13] = flags;
+            let first = u32::from(flags == 0x02).wrapping_sub(1);
+            let expected = Some((first, &b"data"[..]));
+            assert_eq!(tcp_payload(&v4_with(6, &header)), expected);
+            assert_eq!(tcp_payload(&v6_with(6, &header)), expected);
+        }
+        assert_eq!(tcp_payload(&v4_with(17, &header)), None);
+        assert_eq!(tcp_payload(&v4_with(6, &header[..23])), None, "cut short");
+        header[12] = 4 << 4;
+        assert_eq!(tcp_payload(&v4_with(6, &header)), None, "impossible");
     }
 
     #[test]
