@@ -64,7 +64,7 @@ jobs:
       - name: Build prerequisites
         run: |
           dnf -y install gcc gcc-c++ cmake make perl git unzip tar gzip
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The job runs as root inside the container while the checkout belongs to
       # the runner's own user, and git refuses a repository it does not trust
       # the ownership of. Nothing in the Rust build asks git anything, so it
@@ -83,8 +83,8 @@ jobs:
       - name: Compute release version
         run: ./scripts/release-version.sh >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-protoc
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-go@v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -130,13 +130,13 @@ jobs:
           nfpm package --packager deb --target dist/upgrade-fixture/ --config packaging/nfpm/karst-client-linux.yaml
           nfpm package --packager rpm --target dist/upgrade-fixture/ --config packaging/nfpm/karst-client-linux.yaml
       - name: Upload Linux packages
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-packages-${{ matrix.arch }}-${{ github.sha }}
           path: dist/packages/*
           if-no-files-found: error
       - name: Upload the upgrade fixture
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: upgrade-fixture-${{ matrix.arch }}-${{ github.sha }}
           path: dist/upgrade-fixture/*
@@ -166,12 +166,12 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-packages-${{ matrix.arch }}-${{ github.sha }}
           path: dist/packages/old
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: upgrade-fixture-${{ matrix.arch }}-${{ github.sha }}
           path: dist/packages/new
@@ -197,8 +197,8 @@ jobs:
     needs: packages
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-packages-amd64-${{ github.sha }}
           path: dist/packages
@@ -215,12 +215,12 @@ jobs:
       matrix:
         pending: [0, 1]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-packages-amd64-${{ github.sha }}
           path: dist/packages
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -236,7 +236,7 @@ jobs:
           ./scripts/enrollment-desktop-verify.sh dist/packages/karst-client-linux_*.deb \
             target/karst-testserver /tmp/karst-enrollment-desktop-results \
             target/packaged-estavelle/usr/bin/karst-estavelle
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: enrollment-desktop-${{ matrix.pending }}-${{ github.sha }}
@@ -263,8 +263,8 @@ jobs:
     name: Console and portal release tarball
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - name: Install corepack
@@ -288,7 +288,7 @@ jobs:
           cp -r web/console/dist "$staging/console"
           cp -r web/portal/dist "$staging/portal"
           tar -C dist/web -czf dist/web/karst-web.tar.gz karst-web
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-assets-${{ github.sha }}
           path: dist/web/karst-web.tar.gz
@@ -327,8 +327,8 @@ jobs:
     env:
       RELEASE_GPG_KEY: ${{ secrets.RELEASE_GPG_KEY }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: linux-packages-*-${{ github.sha }}
           path: dist/release
@@ -341,7 +341,7 @@ jobs:
       # not a reason to leave it out of the set the release is assembled from.
       # Pattern-based like the Linux packages above: the macos-package job is
       # a matrix of one artifact per architecture, not a single upload.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.macos-package.result == 'success'
         with:
           pattern: macos-package-*-${{ github.sha }}
@@ -351,7 +351,7 @@ jobs:
       # karst-control and karst-estavelle above, not something release-manifest.sh
       # lists on the portal's own end-user download page (it names exactly
       # one file, not a matrix, so no `pattern:` needed).
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: web-assets-${{ github.sha }}
           path: dist/release
@@ -381,8 +381,8 @@ jobs:
             echo "::error::a tag produced no detached signature; RELEASE_GPG_KEY is not configured"
             exit 1
           }
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-go@v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -411,7 +411,7 @@ jobs:
           ./scripts/release-manifest.sh dist/release dist/release/manifest.json
           cat dist/release/manifest.json
       - name: Upload the release set
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-artifacts-${{ github.sha }}
           path: dist/release/**
@@ -473,7 +473,7 @@ jobs:
             arch: arm64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Each leg now runs on a runner native to its own target architecture
       # (the `packages` job above already established this pattern) rather
       # than emulating arm64 under QEMU on an amd64 host. The Dockerfiles
@@ -481,9 +481,9 @@ jobs:
       # the image, not just copy a prebuilt binary, so QEMU was emulating an
       # entire compiler toolchain — routinely 10-20x slower than native for
       # CPU-bound work like this. No emulator registration needed here now.
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build ${{ matrix.name }} image (${{ matrix.arch }})
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context || '.' }}
           file: ${{ matrix.file }}
@@ -553,25 +553,26 @@ jobs:
             context: web
             image: karst-console
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Buildx needs QEMU to produce the arm64 variant from GitHub's amd64
       # hosted runner. The pushed result is one OCI image index, so each tag
       # selects the native variant automatically when it is pulled.
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install Cosign
-        # v4.1.2. Pinning the commit makes the signing dependency itself
-        # reproducible; update the comment and SHA together.
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        # Pinning the commit makes the signing dependency itself
+        # reproducible; Dependabot updates the SHA and the version comment
+        # together.
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Build and publish ${{ matrix.name }} image
         id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context || '.' }}
           file: ${{ matrix.file }}
@@ -658,7 +659,7 @@ jobs:
     outputs:
       macos: ${{ steps.diff.outputs.macos }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.ref_type == 'branch' && github.ref != 'refs/heads/main'
         with:
           fetch-depth: 0
@@ -712,7 +713,7 @@ jobs:
       # Program enrolment.
       APPLE_SIGNING: ${{ secrets.APPLE_CERT_P12 != '' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # A tag names a release version; anything else gets a version nobody
       # will ever tag over. The same script the Linux packages job uses, so a
       # release's macOS build and its .deb/.rpm always agree on VERSION.
@@ -725,8 +726,8 @@ jobs:
       # `rustup target add`, which honors the pin — do not "simplify" that
       # away in favor of this action, which is exactly the mistake the `macos`
       # job in ci.yml made.
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       # Everything that compiles runs here, before any Apple credential exists
       # on the runner: no secret in the environment and no signing keychain
@@ -921,7 +922,7 @@ jobs:
         run: sudo tail -n 300 /var/log/install.log
 
       - name: Upload macOS package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-package-${{ matrix.arch }}-${{ github.sha }}
           path: |
@@ -955,12 +956,12 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Compute release version
         run: ./scripts/release-version.sh >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-protoc
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build the package
         run: ./scripts/build-macos-appstore-pkg.sh --arch arm64
@@ -993,7 +994,7 @@ jobs:
           sudo rm -rf "$app"
 
       - name: Upload macOS App Store package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-appstore-package-arm64-${{ github.sha }}
           path: |
@@ -1019,7 +1020,7 @@ jobs:
     name: Windows client MSI
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # bash, not the job's default pwsh: this is the same script the Linux
       # and macOS jobs use unmodified, and it is plain POSIX shell with
       # nothing Linux-specific in it — Git for Windows' bash (present on
@@ -1041,8 +1042,8 @@ jobs:
           IFS='.' read -r major minor patch <<<"$base"
           echo "FIXTURE_VERSION=$major.$minor.$((patch + 1))" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-protoc
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build the MSI
         run: ./scripts/build-windows-msi.ps1
@@ -1234,7 +1235,7 @@ jobs:
             if (Test-Path $log) { Get-Content $log -Tail 300 }
           }
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-package-${{ github.sha }}
           path: |
@@ -1274,11 +1275,11 @@ jobs:
     # explanation is the whole point of this job today.
     if: ${{ startsWith(github.ref, 'refs/tags/') }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # arm64 only — Apple Silicon is the architecture a real submission
       # would actually target. Nothing here depends on which architecture's
       # precondition check runs, since KARST_APPSTORE_READY is never set.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-appstore-package-arm64-${{ github.sha }}
           path: dist/macos
@@ -1312,7 +1313,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-artifacts-${{ github.sha }}
           path: dist/release

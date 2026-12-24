@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright the Karst contributors.
+
+# Every third-party action in .github/workflows is pinned to a full commit
+# SHA, with the release it came from as a trailing comment, so a moved or
+# re-pushed tag cannot change what runs in CI. Dependabot keeps those pins
+# current: it resolves each new release to its commit and rewrites the SHA
+# and the comment together.
+#
+# dtolnay/rust-toolchain publishes no release tags, only branches (stable,
+# nightly, master), so Dependabot cannot bump those three pins. Update them by
+# hand to the branch's current head:
+#   git ls-remote https://github.com/dtolnay/rust-toolchain refs/heads/<branch>
+# The toolchain itself still comes from rust-toolchain.toml or the step's
+# `toolchain:` input, not from the action's commit.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns: ["*"]
