@@ -818,6 +818,35 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with: { command: check }
 
+  # cargo-deny and govulncheck cover the Rust and Go dependencies. Nothing
+  # checked the web workspace's npm packages until this job. osv-scanner
+  # matches web/pnpm-lock.yaml against the OSV database and fails on any known
+  # advisory, dev-only packages included, since those run on every build.
+  #
+  # Only the pnpm lockfile. Cargo.lock and the go.sum files already have
+  # stricter gates with their own reviewed exceptions, and govulncheck.sh
+  # deliberately fails only on vulnerabilities our code calls. A second
+  # scanner over them would fail on exactly the findings those gates accept.
+  #
+  # Installed with `go install` at a fixed version, so the Go checksum
+  # database verifies what runs. Exit 1 is a finding; any other non-zero
+  # status (the OSV API unreachable, nothing scanned) fails the job too.
+  npm-vulns:
+    name: Web dependency vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Install osv-scanner
+        run: |
+          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.8.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: No known vulnerabilities in the web lockfile
+        run: osv-scanner scan source --lockfile web/pnpm-lock.yaml
+
   # The control plane is a vendored fork plus Karst's own packages under
   # management/internals/karst. Without this job none of it runs in CI — which
   # was the state until 2026-08-13, with 82 passing tests nobody was checking.
