@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -20,6 +21,22 @@ func RegisterUploadEndpoint(router *mux.Router, store *Store) {
 	router.Handle(UploadPath, &uploadHandler{store: store, now: time.Now}).Methods(http.MethodPost)
 }
 
+// APIPrefix is the management server's "/api" subrouter prefix
+// (internals/server/boot.go's apiPrefix). Every relay-signed route is
+// registered on that subrouter, so a real request arrives as APIPrefix
+// followed by the route path, while the signed transcript names the route
+// path alone (UploadPath, CreditRequestPath, ...). Relays add it to the
+// request line, never to what they sign.
+const APIPrefix = "/api"
+
+// RoutedPath is r's escaped path without the APIPrefix the server mounts
+// these routes under, for a handler's own exact-path check. Without it the
+// check compares "/api/karst/v1/..." against "/karst/v1/..." and rejects
+// every real request before its signature is looked at.
+func RoutedPath(r *http.Request) string {
+	return strings.TrimPrefix(r.URL.EscapedPath(), APIPrefix)
+}
+
 type uploadHandler struct {
 	store *Store
 	now   func() time.Time
@@ -27,7 +44,7 @@ type uploadHandler struct {
 
 func (h *uploadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodPost || r.URL.RawQuery != "" || r.URL.EscapedPath() != UploadPath {
+	if r.Method != http.MethodPost || r.URL.RawQuery != "" || RoutedPath(r) != UploadPath {
 		http.Error(w, "invalid relay usage request", http.StatusBadRequest)
 		return
 	}

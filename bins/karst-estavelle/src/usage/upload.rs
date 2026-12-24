@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
 use super::{spool::BatchId, SpoolCommand};
-use crate::sign::{usage_upload_signing_input, Identity, USAGE_UPLOAD_PATH};
+use crate::sign::{usage_upload_signing_input, Identity, CONTROL_API_PREFIX, USAGE_UPLOAD_PATH};
 
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -120,7 +120,7 @@ async fn upload_one(
         let authorization = format!("KarstUsage {estavelle_id}.{timestamp}.{nonce_hex}.{}", Base64::encode_string(&signature));
         let authority_host = if host.contains(':') { format!("[{host}]") } else { host.to_owned() };
         let host_header = if port == 443 { authority_host } else { format!("{authority_host}:{port}") };
-        let request = format!("POST {USAGE_UPLOAD_PATH} HTTP/1.1\r\nHost: {host_header}\r\nAuthorization: {authorization}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        let request = format!("POST {CONTROL_API_PREFIX}{USAGE_UPLOAD_PATH} HTTP/1.1\r\nHost: {host_header}\r\nAuthorization: {authorization}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
         stream.write_all(request.as_bytes()).await.map_err(|e| format!("write: {e}"))?;
         stream.write_all(&body).await.map_err(|e| format!("write body: {e}"))?;
         stream.flush().await.map_err(|e| format!("flush: {e}"))?;
@@ -340,6 +340,13 @@ mod tests {
             requests[0].1, requests[1].1,
             "retry changed immutable batch bytes"
         );
+        for (headers, _) in &requests {
+            assert!(
+                headers.starts_with(b"POST /api/karst/v1/usage/estavelle-batches HTTP/1.1\r\n"),
+                "the upload must reach the server's /api route: {}",
+                String::from_utf8_lossy(headers)
+            );
+        }
         command_task.abort();
     }
 }

@@ -28,6 +28,7 @@ use tokio::sync::watch;
 use crate::cloud_location::{self, DetectedLocation};
 use crate::config::Telemetry as TelemetryConfig;
 use crate::server::Ctx;
+use crate::sign::CONTROL_API_PREFIX;
 
 /// Degrees-to-E7 scale (ADR-0048) — Google's S2/`LatLng` convention, not
 /// "microdegree" (×1e6). ~1.1 cm of precision at the equator, far more than
@@ -172,8 +173,16 @@ async fn report_once(
          \"signature\":\"{signature_b64}\"}}"
     );
 
-    let path = format!("/karst/v1/relays/{relay_id_b64}/telemetry");
+    let path = telemetry_path(&relay_id_b64);
     post(&host, port, tls, &path, &body).await
+}
+
+/// The server routes relay telemetry at
+/// `/api/karst/v1/estavelles/{estavelleId}/telemetry` (Go's
+/// `estavelletelemetry.RegisterEndpoints`, under the `/api` subrouter).
+/// `control_url` is an origin, so the whole path is built here.
+fn telemetry_path(relay_id_b64: &str) -> String {
+    format!("{CONTROL_API_PREFIX}/karst/v1/estavelles/{relay_id_b64}/telemetry")
 }
 
 /// Connect, send one HTTPS POST, and check the status line — nothing more.
@@ -302,6 +311,14 @@ mod tests {
     #![allow(clippy::panic, clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn telemetry_goes_to_the_route_the_server_serves() {
+        assert_eq!(
+            telemetry_path("AAEC"),
+            "/api/karst/v1/estavelles/AAEC/telemetry"
+        );
+    }
 
     #[test]
     fn a_retiring_relay_reports_more_often_but_never_less() {
