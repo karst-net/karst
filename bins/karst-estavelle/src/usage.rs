@@ -300,7 +300,7 @@ async fn consume(
     if lost.load(Ordering::Acquire) || storage_lost {
         window.mark_gap(Gap::ObservationLost);
     }
-    let sealed = spool.seal_signed(&window.seal(), identity).is_ok();
+    let sealed = spool::seal_signed(spool, &window.seal(), identity).is_ok();
     if sealed {
         let _ = spool.clean_shutdown();
     }
@@ -324,7 +324,7 @@ fn advance(
             return;
         };
         let completed = std::mem::replace(window, next).seal();
-        *storage_lost = spool.seal_signed(&completed, identity).is_err();
+        *storage_lost = spool::seal_signed(spool, &completed, identity).is_err();
         return;
     }
     while window.start_us < target {
@@ -336,7 +336,7 @@ fn advance(
             return;
         };
         let completed = std::mem::replace(window, next).seal();
-        *storage_lost = spool.seal_signed(&completed, identity).is_err();
+        *storage_lost = spool::seal_signed(spool, &completed, identity).is_err();
     }
 }
 

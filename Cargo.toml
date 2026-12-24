@@ -31,6 +31,7 @@ karst-estavelle-proto = { path = "crates/karst-estavelle-proto", version = "0.0.
 karst-secure-storage = { path = "crates/karst-secure-storage", version = "0.0.0" }
 karst-transport = { path = "crates/karst-transport", version = "0.0.0" }
 karst-tun = { path = "crates/karst-tun", version = "0.0.0" }
+karst-usage-report = { path = "crates/karst-usage-report", version = "0.0.0" }
 karst-winlog = { path = "crates/karst-winlog", version = "0.0.0" }
 karstd = { path = "bins/karstd", version = "0.0.0" }
 

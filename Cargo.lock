@@ -1994,6 +1994,7 @@ dependencies = [
  "karst-estavelle-proto",
  "karst-procstat",
  "karst-resurgence",
+ "karst-usage-report",
  "ml-dsa",
  "prost",
  "quinn",
@@ -2172,6 +2173,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "karst-usage-report"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "karst-control-client",
+ "prost",
+ "rustix",
+ "sha2",
+]
+
+[[package]]
 name = "karst-winlog"
 version = "0.0.0"
 dependencies = [
@@ -2204,6 +2216,7 @@ dependencies = [
  "karst-secure-storage",
  "karst-transport",
  "karst-tun",
+ "karst-usage-report",
  "karst-winlog",
  "ml-dsa",
  "opentelemetry",

@@ -318,7 +318,7 @@ impl Ctx {
     }
 
     /// See [`Hub::drain_node_usage`].
-    pub(crate) fn drain_node_usage(&self) -> Vec<crate::hub::NodeUsage> {
+    pub(crate) fn drain_node_usage(&self) -> Vec<karst_usage_report::NodeUsage> {
         let roster = self.roster();
         self.with_hub(|hub| hub.drain_node_usage(&roster))
     }
