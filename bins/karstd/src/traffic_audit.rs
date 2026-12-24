@@ -79,6 +79,8 @@ impl Flush {
 pub struct Auditor;
 
 #[cfg(not(unix))]
+// The same signatures as the real one, so that callers need no `cfg`.
+#[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
 impl Auditor {
     /// # Errors
     /// Always.
@@ -93,7 +95,6 @@ impl Auditor {
 
     /// # Errors
     /// Never.
-    #[allow(clippy::unused_async)]
     pub async fn deliver(
         &mut self,
         _client: &mut crate::control::Client,
@@ -101,7 +102,6 @@ impl Auditor {
         Ok(())
     }
 
-    #[allow(clippy::unused_async)]
     pub async fn finish(
         self,
         _client: &mut crate::control::Client,
