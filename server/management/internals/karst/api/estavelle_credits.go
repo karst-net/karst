@@ -36,7 +36,7 @@ func (h *estavelleCreditSurrenderHandler) ServeHTTP(w http.ResponseWriter, r *ht
 	w.Header().Set("Cache-Control", "no-store")
 	grantID := mux.Vars(r)["grant_id"]
 	expectedPath := estavelleusage.CreditSurrenderPath + grantID + "/surrender"
-	if r.Method != http.MethodPost || r.URL.RawQuery != "" || r.URL.EscapedPath() != expectedPath || h.relays == nil || h.billing == nil {
+	if r.Method != http.MethodPost || r.URL.RawQuery != "" || estavelleusage.RoutedPath(r) != expectedPath || h.relays == nil || h.billing == nil {
 		http.Error(w, "invalid relay cap credit surrender", http.StatusBadRequest)
 		return
 	}
@@ -88,7 +88,7 @@ type estavelleCreditHandler struct {
 
 func (h *estavelleCreditHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodPost || r.URL.RawQuery != "" || r.URL.EscapedPath() != estavelleusage.CreditRequestPath {
+	if r.Method != http.MethodPost || r.URL.RawQuery != "" || estavelleusage.RoutedPath(r) != estavelleusage.CreditRequestPath {
 		http.Error(w, "invalid relay cap credit request", http.StatusBadRequest)
 		return
 	}

@@ -228,7 +228,11 @@ func TestLegacyCleanupPreservesAdministratorInvitations(t *testing.T) {
 // would actually fail in production.
 func TestEstavelleRosterBypassPathMatchesARealPullRequest(t *testing.T) {
 	registerRelaySignedEndpointAuthBypasses()
-	defer bypass.RemovePath(estavelleRosterBypassPath)
+	defer func() {
+		for _, p := range relaySignedEndpointBypassPaths {
+			bypass.RemovePath(p)
+		}
+	}()
 
 	dummyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

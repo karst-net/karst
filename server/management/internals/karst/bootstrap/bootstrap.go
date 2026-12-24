@@ -166,19 +166,73 @@ const relayAllocatePollInterval = 15 * time.Second
 // "*" matches one path segment under path.Match, exactly the estavelleId one.
 const estavelleRosterBypassPath = "/api/karst/v1/estavelles/*/roster"
 
+// paddleWebhookPath is where Paddle posts billing events. Paddle's own
+// signature and freshness check (karstbilling.PaddleWebhookVerifier) is its
+// sole authentication; it has no account session to present.
+const paddleWebhookPath = "/karst/v1/webhooks/paddle"
+
+// relaySignedEndpointBypassPaths is every AuthMiddleware bypass pattern a
+// signature-authenticated endpoint needs to be reachable: one entry per
+// route registerRelaySignedEndpoints (or, for enroll, api.RegisterEndpoints)
+// mounts, each as exact as path.Match allows. A bypass only skips the
+// session check; every one of these handlers still runs its own signature
+// check, and TestRelaySignedRoutesReachTheirOwnAuthentication walks the
+// router to show that and that no session route is covered.
+var relaySignedEndpointBypassPaths = []string{
+	// ADR-0045 §6: a not-yet-registered relay's one-off enrollment token.
+	estavelleusage.APIPrefix + karstapi.EstavellesEnrollPath,
+	// estavelleroster.pull: ML-DSA-87 signature over the estavelle id.
+	estavelleRosterBypassPath,
+	// karstbilling.NewPaddleWebhookHandler: Paddle-Signature HMAC.
+	estavelleusage.APIPrefix + paddleWebhookPath,
+	// estavelletelemetry.report (ADR-0021): ML-DSA-87 signed report.
+	"/api/karst/v1/estavelles/*/telemetry",
+	// estavelleusage upload: KarstUsage request signature plus the batch's own.
+	estavelleusage.APIPrefix + estavelleusage.UploadPath,
+	// api.RegisterEstavelleCreditEndpoint: signed credit request and surrender.
+	estavelleusage.APIPrefix + estavelleusage.CreditRequestPath,
+	estavelleusage.APIPrefix + estavelleusage.CreditSurrenderPath + "*/surrender",
+}
+
 // registerRelaySignedEndpointAuthBypasses adds every bypass-list entry a
 // relay-signed endpoint (ADR-0021: authenticated by its own ML-DSA-87
-// signature, not a user session) needs to actually be reachable — see this
-// function's call site for why these are needed at all. Pulled out of that
-// call site so a unit test can exercise exactly what production wiring
-// calls, instead of a copy of the pattern that could drift from it.
+// signature, not a user session) or the Paddle webhook needs to actually be
+// reachable — see this function's call site for why these are needed at
+// all. Pulled out of that call site so a unit test can exercise exactly
+// what production wiring calls, instead of a copy of the pattern that could
+// drift from it.
 func registerRelaySignedEndpointAuthBypasses() {
-	if err := bypass.AddBypassPath("/api" + karstapi.EstavellesEnrollPath); err != nil {
-		log.WithError(err).Error("karst: failed to register the estavelle-enroll auth bypass path")
+	for _, p := range relaySignedEndpointBypassPaths {
+		if err := bypass.AddBypassPath(p); err != nil {
+			log.WithError(err).Errorf("karst: failed to register the auth bypass path %q", p)
+		}
 	}
-	if err := bypass.AddBypassPath(estavelleRosterBypassPath); err != nil {
-		log.WithError(err).Error("karst: failed to register the estavelle-roster auth bypass path")
-	}
+}
+
+// relaySignedEndpoints is what registerRelaySignedEndpoints' handlers need.
+type relaySignedEndpoints struct {
+	paddleVerifier *karstbilling.PaddleWebhookVerifier
+	billing        *karstbilling.Store
+	relays         *estavellereg.Store
+	roster         roster.NodeSource
+	relayServices  *estavelleservice.Store
+	prober         *estavelleprobe.Prober
+	trafficAudit   *trafficaudit.Store
+	usage          *estavelleusage.Store
+}
+
+// registerRelaySignedEndpoints mounts every route that authenticates by a
+// signature rather than an account session, and registers the bypass
+// entries that let a request reach it. Kept in one place, beside its
+// bypass list, so a new signed route cannot be added without the test that
+// walks this function's router noticing a missing bypass.
+func registerRelaySignedEndpoints(router *mux.Router, e relaySignedEndpoints) {
+	registerRelaySignedEndpointAuthBypasses()
+	router.Handle(paddleWebhookPath, karstbilling.NewPaddleWebhookHandler(e.paddleVerifier, e.billing)).Methods(http.MethodPost)
+	estavelletelemetry.RegisterEndpoints(router, e.relays)
+	estavelleroster.RegisterEndpoints(router, e.roster, e.relayServices, e.relays, e.prober, e.trafficAudit)
+	estavelleusage.RegisterUploadEndpoint(router, e.usage)
+	karstapi.RegisterEstavelleCreditEndpoint(router, e.usage, e.billing)
 }
 
 // Install registers KarstControlService on the daemon's gRPC server.
@@ -666,10 +720,11 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		// remote-roster-pull mechanism, the IAM/Destroy-polling gap, the
 		// request's own dropped "/api" path prefix) kept a real pull from
 		// ever reaching this far.
-		registerRelaySignedEndpointAuthBypasses()
-		// This endpoint is intentionally outside account-session auth; Paddle's
-		// signature and freshness check is its sole authentication mechanism.
-		router.Handle("/karst/v1/webhooks/paddle", karstbilling.NewPaddleWebhookHandler(paddleWebhookVerifier, billingStore)).Methods(http.MethodPost)
+		//
+		// The Paddle webhook, relay telemetry, relay usage batches and relay
+		// credits had the same gap until every signed route moved into
+		// registerRelaySignedEndpoints (registered last, below) with its
+		// bypass entry beside it.
 		karstapi.RegisterEnrollmentMetadata(router, static.PublicKey(), srvIdentity.Public(), enrollmentRelayCAPEM)
 		karstapi.SetEstavelleEnrollPins(static.PublicKey(), srvIdentity.Public())
 		karstapi.RegisterTrafficAuditEndpoints(router, s.PermissionsManager(), trafficAuditStore, relayStore, auditLog)
@@ -685,10 +740,16 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		karstapi.RegisterEstavelleAllocationEndpoints(router, s.PermissionsManager(), relayAllocationStore, relayStore, relayServiceStore, karstapi.EstavelleAllocationOptions{Audit: auditLog})
 		karstapi.RegisterAvenAllocationEndpoints(router, s.PermissionsManager(), avenAllocationStore, karstapi.AvenAllocationOptions{Audit: auditLog})
 		karstapi.RegisterRolloutEndpoints(router, s.PermissionsManager(), rolloutStore, nodes, karstapi.RolloutOptions{Audit: auditLog})
-		estavelletelemetry.RegisterEndpoints(router, relayStore)
-		estavelleroster.RegisterEndpoints(router, roster.NodeSource{Nodes: nodes}, relayServiceStore, relayStore, estavelleProber, trafficAuditStore)
-		estavelleusage.RegisterUploadEndpoint(router, usageRelayStore)
-		karstapi.RegisterEstavelleCreditEndpoint(router, usageRelayStore, billingStore)
+		registerRelaySignedEndpoints(router, relaySignedEndpoints{
+			paddleVerifier: paddleWebhookVerifier,
+			billing:        billingStore,
+			relays:         relayStore,
+			roster:         roster.NodeSource{Nodes: nodes},
+			relayServices:  relayServiceStore,
+			prober:         estavelleProber,
+			trafficAudit:   trafficAuditStore,
+			usage:          usageRelayStore,
+		})
 	}}); err != nil {
 		return nil, fmt.Errorf("karst: register API extension: %w", err)
 	}
