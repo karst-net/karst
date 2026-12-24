@@ -158,8 +158,43 @@ func (s ScopedSource) All() ([]Entry, error) {
 	return allowed, nil
 }
 
+// AuditMapper supplies the opaque account references a roster carries for
+// traffic audit reports (ADR-0082) — trafficaudit.Store.
+//
+// Published as its own client field, never as usage_mapping: an estavelle
+// that enforces spending caps drops traffic whose usage_mapping has not been
+// authorized for billing, so publishing that one here could cut traffic.
+type AuditMapper interface {
+	MappingVersions(ctx context.Context, accounts []string) (map[string]string, error)
+}
+
+// auditMappingTimeout bounds how long attribution may delay a roster, which
+// must be renewed well inside the relay's lease.
+const auditMappingTimeout = 5 * time.Second
+
+// AuditMappings returns the reference for each account in entries. A failure
+// is returned for the caller to log and is never a reason to withhold the
+// roster: a report without a reference is quarantined, while a node without a
+// roster row is cut off.
+func AuditMappings(ctx context.Context, mapper AuditMapper, entries []Entry) (map[string]string, error) {
+	if mapper == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, auditMappingTimeout)
+	defer cancel()
+	accounts := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.AccountID != "" && len(entry.PublicKey) > 0 {
+			accounts = append(accounts, entry.AccountID)
+		}
+	}
+	return mapper.MappingVersions(ctx, accounts)
+}
+
 // Config is what a co-located relay needs to be told.
 type Config struct {
+	// Audit optionally publishes traffic audit references. Nil publishes none.
+	Audit AuditMapper
 	// Usage optionally publishes durable attribution references. Nil preserves
 	// the existing roster format and does not query the usage ledger.
 	// AfterWrite renews capability proof only after the roster was replaced.
@@ -281,7 +316,11 @@ func (r *Refresher) Once() error {
 			versions[entry.AccountID] = mapping
 		}
 	}
-	if err := WriteFile(r.cfg.Path, render(entries, r.cfg.AquiferPrefix, versions)); err != nil {
+	audit, err := AuditMappings(context.Background(), r.cfg.Audit, entries)
+	if err != nil {
+		r.log("karst: roster published without traffic audit references: %v", err)
+	}
+	if err := WriteFile(r.cfg.Path, render(entries, r.cfg.AquiferPrefix, versions, audit)); err != nil {
 		return err
 	}
 	if r.cfg.AfterWrite != nil {
@@ -296,10 +335,15 @@ func (r *Refresher) Once() error {
 // the aquifer, and the relay computes the node id from the key (§5.1). Writing
 // an id here as well would make a silent mismatch a typo away.
 func Render(entries []Entry, aquiferPrefix string) []byte {
-	return render(entries, aquiferPrefix, nil)
+	return render(entries, aquiferPrefix, nil, nil)
 }
 
-func render(entries []Entry, aquiferPrefix string, versions map[string]usage.EstavelleMapping) []byte {
+// RenderWithAudit is Render plus the references AuditMappings returned.
+func RenderWithAudit(entries []Entry, aquiferPrefix string, audit map[string]string) []byte {
+	return render(entries, aquiferPrefix, nil, audit)
+}
+
+func render(entries []Entry, aquiferPrefix string, versions map[string]usage.EstavelleMapping, audit map[string]string) []byte {
 	sorted := make([]Entry, len(entries))
 	copy(sorted, entries)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Handle < sorted[j].Handle })
@@ -332,6 +376,9 @@ func render(entries []Entry, aquiferPrefix string, versions map[string]usage.Est
 		b.WriteString("\"\n")
 		if mapping, ok := versions[sorted[i].AccountID]; ok {
 			fmt.Fprintf(&b, "usage_deployment = %q\nusage_mapping = %q\n", mapping.DeploymentID, mapping.Version)
+		}
+		if version, ok := audit[sorted[i].AccountID]; ok {
+			fmt.Fprintf(&b, "audit_mapping = %q\n", version)
 		}
 	}
 	return []byte(b.String())

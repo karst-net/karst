@@ -63,6 +63,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/routetelemetry"
 	"github.com/netbirdio/netbird/management/internals/karst/scalingmode"
 	"github.com/netbirdio/netbird/management/internals/karst/tenancy"
+	"github.com/netbirdio/netbird/management/internals/karst/trafficaudit"
 	"github.com/netbirdio/netbird/management/internals/karst/tutorialmode"
 	"github.com/netbirdio/netbird/management/internals/karst/usage"
 	meshdomainmanager "github.com/netbirdio/netbird/management/internals/modules/meshdomain/manager"
@@ -130,6 +131,25 @@ type Karst struct {
 	Store *bedrock.Store
 	// RelayServices exposes the observation worker for process-scoped startup.
 	RelayServices *estavelleservice.Store
+	// TrafficAudit is exposed so the co-located roster writer can publish the
+	// account references relays quote in their reports (ADR-0082).
+	TrafficAudit *trafficaudit.Store
+}
+
+const trafficAuditRetentionEnv = "KARST_TRAFFIC_AUDIT_RETENTION_DAYS"
+
+// trafficAuditRetention reads how long traffic audit data is kept.
+func trafficAuditRetention() (time.Duration, error) {
+	raw := os.Getenv(trafficAuditRetentionEnv)
+	if raw == "" {
+		return trafficaudit.DefaultRetention, nil
+	}
+	const maxDays = int(trafficaudit.MaxRetention / (24 * time.Hour))
+	days, err := strconv.Atoi(raw)
+	if err != nil || days < 1 || days > maxDays {
+		return 0, fmt.Errorf("%s must be a whole number of days from 1 to %d", trafficAuditRetentionEnv, maxDays)
+	}
+	return time.Duration(days) * 24 * time.Hour, nil
 }
 
 // relayAllocatePollInterval is estavellealloc.RunAllocateWorker's own tick
@@ -366,6 +386,18 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	}
 	relayServiceStore.OnChange = netmapPush.Notify
 	relayServiceStore.LifecycleAgents = nodes
+	// ADR-0082: who used this deployment's Estavelles, how much and when.
+	auditRetention, err := trafficAuditRetention()
+	if err != nil {
+		return nil, fmt.Errorf("karst: traffic audit: %w", err)
+	}
+	trafficAuditStore, err := trafficaudit.NewStore(db, nodes, relayServiceStore, auditRetention)
+	if err != nil {
+		return nil, fmt.Errorf("karst: %w", err)
+	}
+	trafficAuditStore.StartRetentionWorker(context.Background(), func(err error) {
+		log.WithError(err).Error("karst: prune traffic audit data")
+	})
 	// ADR-0063/#455: the admin-triggered relay allocation record and its
 	// own state machine, independent of relayServiceStore's access state
 	// and the scaler's pool state. See estavellealloc's own package doc.
@@ -640,6 +672,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		router.Handle("/karst/v1/webhooks/paddle", karstbilling.NewPaddleWebhookHandler(paddleWebhookVerifier, billingStore)).Methods(http.MethodPost)
 		karstapi.RegisterEnrollmentMetadata(router, static.PublicKey(), srvIdentity.Public(), enrollmentRelayCAPEM)
 		karstapi.SetEstavelleEnrollPins(static.PublicKey(), srvIdentity.Public())
+		karstapi.RegisterTrafficAuditEndpoints(router, s.PermissionsManager(), trafficAuditStore, relayStore, auditLog)
 		karstapi.RegisterUsageEndpoints(router, s.PermissionsManager(), usage.Reporter{DB: db}, auditLog)
 		karstapi.RegisterEstavelleUsageEndpoints(router, s.PermissionsManager(), usageRelayStore, auditLog)
 		karstapi.RegisterEstavelleAlertEndpoints(router, s.PermissionsManager(), usageRelayStore, billingStore, auditLog)
@@ -653,7 +686,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		karstapi.RegisterAvenAllocationEndpoints(router, s.PermissionsManager(), avenAllocationStore, karstapi.AvenAllocationOptions{Audit: auditLog})
 		karstapi.RegisterRolloutEndpoints(router, s.PermissionsManager(), rolloutStore, nodes, karstapi.RolloutOptions{Audit: auditLog})
 		estavelletelemetry.RegisterEndpoints(router, relayStore)
-		estavelleroster.RegisterEndpoints(router, roster.NodeSource{Nodes: nodes}, relayServiceStore, relayStore, estavelleProber)
+		estavelleroster.RegisterEndpoints(router, roster.NodeSource{Nodes: nodes}, relayServiceStore, relayStore, estavelleProber, trafficAuditStore)
 		estavelleusage.RegisterUploadEndpoint(router, usageRelayStore)
 		karstapi.RegisterEstavelleCreditEndpoint(router, usageRelayStore, billingStore)
 	}}); err != nil {
@@ -713,6 +746,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		},
 		bedrock:         &control.BedrockHandler{Log: bedrockLog, Peers: peers},
 		estavelleReport: &control.EstavelleReportHandler{Relays: relayStore, History: metricHistoryStore},
+		trafficAudit:    &control.TrafficAuditHandler{Store: trafficAuditStore, Relays: relayStore},
 	}
 	// Set directly, synchronously, before anything can possibly serve a
 	// request off router.netmap — the EpochScheduler goroutine started below
@@ -808,6 +842,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 		Audit:         auditLog,
 		Store:         bedrockStore,
 		RelayServices: relayServiceStore,
+		TrafficAudit:  trafficAuditStore,
 	}
 
 	// The pins are public and must reach operators; the seeds never appear.
@@ -1014,6 +1049,7 @@ type handler struct {
 	netmap          *control.NetmapHandler
 	bedrock         *control.BedrockHandler
 	estavelleReport *control.EstavelleReportHandler
+	trafficAudit    *control.TrafficAuditHandler
 }
 
 // Request kinds. Values are on the wire, so they may not be reordered.
@@ -1053,6 +1089,11 @@ func (h *handler) Handle(ctx context.Context, nodeID, identityPub, payload []byt
 			return nil, errors.New("karst: estavelle telemetry is not configured on this server")
 		}
 		return h.estavelleReport.Handle(ctx, nodeID, identityPub, body)
+	case control.KindTrafficAudit:
+		if h.trafficAudit == nil {
+			return nil, errors.New("karst: traffic audit is not configured on this server")
+		}
+		return h.trafficAudit.Handle(ctx, nodeID, identityPub, body)
 	default:
 		return nil, fmt.Errorf("karst: unknown request kind %d", kind)
 	}

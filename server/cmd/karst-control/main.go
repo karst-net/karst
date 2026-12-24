@@ -397,6 +397,7 @@ func startRosterRefresher(ctx context.Context, k *bootstrap.Karst) {
 	}
 	r, err := roster.New(source, roster.Config{
 		AfterWrite:    refreshed,
+		Audit:         k.TrafficAudit,
 		Path:          path,
 		AquiferPrefix: os.Getenv(karstRosterAquiferEnv),
 		Interval:      interval,

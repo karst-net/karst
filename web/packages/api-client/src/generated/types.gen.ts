@@ -181,6 +181,79 @@ export type EstavelleUsageReport = {
     limitations: Array<string>;
 };
 
+export type TrafficAuditGap = {
+    start: string;
+    end: string;
+    /**
+     * not_received: no report covers this period. unclean_restart: the Estavelle stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing.
+     */
+    reasons: Array<'not_received' | 'unclean_restart' | 'clock' | 'rejected_batch' | 'unknown'>;
+};
+
+export type TrafficAuditReporter = {
+    estavelle_id: string;
+    /**
+     * Null when nothing was received in the period.
+     */
+    first_window_start: string | null;
+    last_window_end: string | null;
+    gaps: Array<TrafficAuditGap>;
+    /**
+     * True when there are more gaps than are listed.
+     */
+    gaps_truncated: boolean;
+};
+
+export type TrafficAuditRecord = {
+    kind: 'estavelle_usage';
+    estavelle_id: string;
+    node_id: string;
+    /**
+     * By the Estavelle's clock.
+     */
+    window_start: string;
+    /**
+     * By the Estavelle's clock.
+     */
+    window_end: string;
+    /**
+     * By the server's clock.
+     */
+    received_at: string;
+    /**
+     * Exact decimal bytes the Estavelle received from the node
+     */
+    bytes_in: string;
+    /**
+     * Exact decimal bytes the Estavelle sent to the node
+     */
+    bytes_out: string;
+};
+
+export type TrafficAuditExport = {
+    /**
+     * Later than requested when the period began before the retained history.
+     */
+    start: string;
+    end: string;
+    reporters: Array<TrafficAuditReporter>;
+    records: Array<TrafficAuditRecord>;
+};
+
+export type TrafficAuditPage = {
+    /**
+     * Later than requested when the period began before the retained history.
+     */
+    start: string;
+    end: string;
+    reporters: Array<TrafficAuditReporter>;
+    records: Array<TrafficAuditRecord>;
+    /**
+     * Empty on the last page.
+     */
+    next_cursor: string;
+};
+
 export type BillingPayment = {
     period_start: string;
     period_end: string;
@@ -6305,6 +6378,72 @@ export type ExportAuditResponses = {
 };
 
 export type ExportAuditResponse = ExportAuditResponses[keyof ExportAuditResponses];
+
+export type ListTrafficAuditData = {
+    body?: never;
+    path?: never;
+    query: {
+        start: string;
+        end: string;
+        node_id?: string;
+        estavelle_id?: string;
+        limit?: number;
+        /**
+         * The next_cursor of the previous page.
+         */
+        cursor?: string;
+    };
+    url: '/traffic-audit';
+};
+
+export type ListTrafficAuditErrors = {
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type ListTrafficAuditError = ListTrafficAuditErrors[keyof ListTrafficAuditErrors];
+
+export type ListTrafficAuditResponses = {
+    /**
+     * One page of traffic audit records
+     */
+    200: TrafficAuditPage;
+};
+
+export type ListTrafficAuditResponse = ListTrafficAuditResponses[keyof ListTrafficAuditResponses];
+
+export type ExportTrafficAuditData = {
+    body?: never;
+    path?: never;
+    query: {
+        format: 'json' | 'csv';
+        start: string;
+        end: string;
+        node_id?: string;
+        estavelle_id?: string;
+    };
+    url: '/traffic-audit/export';
+};
+
+export type ExportTrafficAuditErrors = {
+    /**
+     * Error response
+     */
+    default: Error;
+};
+
+export type ExportTrafficAuditError = ExportTrafficAuditErrors[keyof ExportTrafficAuditErrors];
+
+export type ExportTrafficAuditResponses = {
+    /**
+     * Traffic audit export
+     */
+    200: TrafficAuditExport;
+};
+
+export type ExportTrafficAuditResponse = ExportTrafficAuditResponses[keyof ExportTrafficAuditResponses];
 
 export type GetAuditHeadData = {
     body?: never;

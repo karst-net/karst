@@ -359,3 +359,27 @@ func (s *Store) UpdateAccess(ctx context.Context, id string, desired Service) (*
 	}
 	return &current, err
 }
+
+// ServesAccount reports whether an Estavelle carries, or once carried, an
+// account's traffic, by AllowedOnRelay's account-level rules. Unlike
+// AllowedOnRelay it ignores group membership, device ownership and whether
+// the service is currently enabled, so a record about past traffic still
+// matches after any of those change.
+func (s *Store) ServesAccount(ctx context.Context, estavelleID, account string) (bool, error) {
+	var own, managed, registered int64
+	db := s.db.WithContext(ctx)
+	if err := db.Model(&BackendAccess{}).Where("account_id = ? AND estavelle_id = ?", account, estavelleID).Count(&own).Error; err != nil {
+		return false, err
+	}
+	if own > 0 {
+		return true, nil
+	}
+	if err := db.Model(&BackendAccess{}).Where("estavelle_id = ?", estavelleID).Count(&managed).Error; err != nil {
+		return false, err
+	}
+	if managed == 0 {
+		return true, nil
+	}
+	err := db.Table("karst_estavelles").Where("account_id = ? AND id = ?", account, estavelleID).Count(&registered).Error
+	return registered > 0, err
+}
