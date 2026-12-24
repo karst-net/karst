@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # ADR-0082: Aven and Estavelle traffic/usage audit logging
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-24
-- **Deciders:** TBD
+- **Deciders:** Project owner (issue #779)
 - **Related:** ADR-0008 (relay infrastructure — the self-hosted,
   firewalled deployment model §3's pull-vs-push rejection reasons from),
   ADR-0023 (declines device-activity visibility as an account-owner
@@ -164,9 +164,20 @@ that answer, not a reach for the first question through a side door.
 
 ## Decision
 
-*(Skeleton — §1–§7 below are now concrete recommendations, each with
-rationale and alternatives rejected, ready for the deciders to accept or
-push back on.)*
+§1–§7 below are the accepted design. Implementation starts with the
+Estavelle half of use case 3 (`estavelle_usage`: per-node bytes and times, no
+destination data). `aven_usage` and use cases 1 and 2 follow separately.
+
+Two wire details in §5 were refined while implementing that slice:
+
+- **The mapping version is carried per row, not per batch.** One Estavelle can
+  serve several accounts, each with its own mapping, so one version per batch
+  cannot attribute every row.
+- **The digest covers the exact message bytes and is returned in the
+  acknowledgment, rather than being a field over the row list.** Protobuf has
+  no canonical encoding, so a digest over re-encoded rows would depend on the
+  encoder. For the same reason `reporter_id` is not a field: the reporter is
+  the identity the channel authenticated.
 
 ### 1. A separate, purpose-built audit store — not an extension of ADR-0050's ledger
 
@@ -866,9 +877,8 @@ across the whole ADR, not to any single section:
 - Reporting to the control plane (§3) means it gains exactly the data class
   ADR-0050 named as a line it deliberately did not cross — a strictly
   larger confidentiality/retention surface than anything accepted so far,
-  opt-in or not. `THREAT-MODEL.md` asset A9 and §7 items 1/9 need real
-  rewording, not a footnote, and a new residual-risk entry alongside R9/R10
-  is required before this reaches Accepted.
+  opt-in or not. `THREAT-MODEL.md` asset A9, §7 item 9 and residual risk R12
+  record it.
 - Destination-level logging (use cases 1/2) is a durable, centrally-held
   record of exactly what ADR-0024 relied on being ephemeral/host-local when
   it declined to build this centrally. Shipping it changes the honest

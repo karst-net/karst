@@ -38,7 +38,7 @@ Ranked by consequence of loss.
 | A6 | Access-control policy integrity | Silent lateral movement inside the network |
 | A7 | Identity-provider trust path | Unauthorized enrollment of users and devices |
 | A8 | Availability of the datapath | Denial of service; not a confidentiality loss |
-| A9 | Communication metadata (who talks to whom, when, volume) | Partially exposed by design — see §7; a further, opt-in, administrator-facing exposure is Proposed, not yet accepted — see R12 |
+| A9 | Communication metadata (who talks to whom, when, volume) | Partially exposed by design — see §7; a further, opt-in, administrator-facing exposure is Accepted (ADR-0082), not yet implemented — see R12 |
 
 ---
 
@@ -251,15 +251,15 @@ Stated plainly, because a reviewer will find them anyway.
    It is outside this threat model: Karst neither depends on it nor
    reviews it.
    [ADR-0024](adr/0024-exit-node-routing-reconsiders-adr-0023.md).
-   A further, **Proposed, not yet accepted** decision
+   A further, **Accepted, not yet implemented** decision
    ([ADR-0082](adr/0082-aven-estavelle-traffic-and-usage-audit-logging.md))
-   would give administrators opt-in audit logging for traffic already,
+   gives administrators opt-in audit logging for traffic already,
    consensually, inside Aven/Estavelle infrastructure *they themselves
    operate* — a different vantage point from both this item's declined
    device-activity visibility and karst-sentry's device-side agent: it
    produces no record for a device that has not routed through an
-   administrator-operated Aven or Estavelle. If accepted, it would be the
-   first Karst-native control-plane store of destination-level traffic
+   administrator-operated Aven or Estavelle. Once implemented, it will be
+   the first Karst-native control-plane store of destination-level traffic
    history; see R12.
 10. **Control-replica count and placement are not autoscaled, and that is
     deliberate, not an oversight.** A control replica carries the signing
@@ -297,7 +297,7 @@ Stated plainly, because a reviewer will find them anyway.
 | R9 | Usage history exposes past account/device enrollment after live records are deleted | Medium | ADR-0050 collection defaults off. Usage reports require account owner/admin access, derive scope from authenticated context, audit every read, and prohibit caching. Retention and deletion policy remain activation prerequisites. |
 | R10 | An uninstrumented membership writer or database administrator invalidates usage accounting | Medium | Transactional membership hooks, coverage gaps, and explicit reconciliation; all replicas must run hooks before activation. Operator CLI authority comes from server configuration/database access, not its supplied actor label. Configuration and audit records commit atomically. No claim of tamper resistance against a compromised database/control server. |
 | R11 | An autoscaler, if one is ever built for control replicas, places a new full-trust replica somewhere adversary-favorable (a provider account, region, or network position the operator does not fully control), reaching T5's yield without compromising an existing server | High if ever built | **Design proposed, not implemented.** [ADR-0054](adr/0054-control-replica-placement-authorization.md) proposes gating replica admission behind a new Bedrock-quorum-signed `replica-sign`/`replica-revoke` pair, at authority weight — the same ceremony `node-sign` already uses, deliberately *not* an always-on automated key (ADR-0016's anchor-tier reasoning does not transfer: minting admission is T5-equivalent, not one-directional like anchoring). Protects only Bedrock-enabled deployments; a deployment with Bedrock off has no mitigation. §9's gate stands until ADR-0054 is implemented |
-| R12 | An administrator-operated Aven or Estavelle grant that opts into traffic-audit logging ([ADR-0082](adr/0082-aven-estavelle-traffic-and-usage-audit-logging.md), Proposed) gives a control-plane compromise (T5) destination-level traffic history — which node reached what, when, how much — for that grant's traffic, strictly more than any currently-Accepted ADR places in the control plane | High if built, scoped to opted-in grants only | **Design proposed, not implemented.** ADR-0082 proposes: off by default and scoped per grant, never a blanket per-Aven default; a dedicated `traffic_audit:read` permission, not folded into the existing audit-log grant; every read of the data itself becomes a new audit-log entry; a bounded, rolling retention window (90 days proposed); and account-mapping quarantine for ambiguous attribution, reusing ADR-0050's existing versioned-mapping discipline rather than a second one. Protects only grants an operator has explicitly enabled; a deployment that never opts in has no new exposure from this entry. Distinct from karst-sentry ([ADR-0081](adr/0081-network-activity-reporting-is-the-separate-karst-sentry-project.md)): that project observes from the device regardless of Karst infrastructure and carries its own, separate threat model; this entry is control-plane-held data about traffic already inside infrastructure the administrator themselves runs. ADR-0082 remains Proposed; this entry records the risk its own Decision and Consequences sections already name plainly, not a claim that mitigation is implemented |
+| R12 | An administrator-operated Aven or Estavelle grant that opts into traffic-audit logging ([ADR-0082](adr/0082-aven-estavelle-traffic-and-usage-audit-logging.md), Accepted) gives a control-plane compromise (T5) destination-level traffic history — which node reached what, when, how much — for that grant's traffic, strictly more than any currently-Accepted ADR places in the control plane | High if built, scoped to opted-in grants only | **Design accepted, not yet implemented.** ADR-0082 commits to: off by default and scoped per grant, never a blanket per-Aven default; a dedicated `traffic_audit:read` permission, not folded into the existing audit-log grant; every read of the data itself becomes a new audit-log entry; a bounded, rolling retention window (90 days proposed); and account-mapping quarantine for ambiguous attribution, reusing ADR-0050's existing versioned-mapping discipline rather than a second one. Protects only grants an operator has explicitly enabled; a deployment that never opts in has no new exposure from this entry. Distinct from karst-sentry ([ADR-0081](adr/0081-network-activity-reporting-is-the-separate-karst-sentry-project.md)): that project observes from the device regardless of Karst infrastructure and carries its own, separate threat model; this entry is control-plane-held data about traffic already inside infrastructure the administrator themselves runs. ADR-0082 is Accepted; this entry records the risk its own Decision and Consequences sections already name plainly, not a claim that mitigation is implemented |
 
 Device collection under ADR-0050 records enrollment generations and boundaries,
 not online activity or per-device traffic. Membership and ledger writes share a
