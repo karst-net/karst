@@ -16,6 +16,8 @@ use karst_crypto::hash;
 use karst_crypto::kem::{keypair_from_seed, KemKind, KemPublicKey, KemSecretKey};
 use karst_crypto::{accepts_suite, message_sizes, KEM_CIPHERTEXT, SUITE_ID};
 
+use zeroize::Zeroize;
+
 use crate::symmetric::{SymmetricState, TransportKeys};
 
 /// `peer_id_hint` length — §4.
@@ -70,6 +72,13 @@ impl core::fmt::Debug for PeerPublic {
             .field("kem", &self.kem_pk.kind().name())
             .field("psk", &"<redacted>")
             .finish_non_exhaustive()
+    }
+}
+
+impl Drop for PeerPublic {
+    fn drop(&mut self) {
+        // The PSK is secret, and `Clone` can leave several copies behind.
+        self.psk.zeroize();
     }
 }
 
@@ -210,7 +219,11 @@ pub struct SessionParams {
 /// This crate is sans-io and generates **no** randomness itself: every seed
 /// comes from the caller, which is what makes a handshake replay exactly from a
 /// recorded failure.
-#[derive(Debug, Clone, Copy)]
+///
+/// Neither `Copy` nor `Clone`, and wiped on drop: `e_kem_seed` *is* the
+/// ephemeral secret key and `encap_rand` fixes the `ct_s` shared secret, so a
+/// stray copy left on the stack, or one printed into a log, gives away the
+/// session's forward secrecy. `Debug` names the type and nothing else.
 pub struct InitiatorRandomness {
     /// Seed for the ephemeral ML-KEM keypair.
     pub e_kem_seed: [u8; 64],
@@ -221,12 +234,42 @@ pub struct InitiatorRandomness {
 }
 
 /// Randomness a responder must supply.
-#[derive(Debug, Clone, Copy)]
+///
+/// Neither `Copy` nor `Clone`, wiped on drop, and redacted in `Debug`, for the
+/// same reason as [`InitiatorRandomness`]: each field fixes one of the
+/// responder's shared secrets.
 pub struct ResponderRandomness {
     /// Encapsulation randomness for `ct_e` (to the initiator's ephemeral).
     pub encap_rand_e: [u8; 32],
     /// Encapsulation randomness for `ct_ss` (to the initiator's static key).
     pub encap_rand_s: [u8; 32],
+}
+
+impl core::fmt::Debug for InitiatorRandomness {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("InitiatorRandomness(<redacted>)")
+    }
+}
+
+impl Drop for InitiatorRandomness {
+    fn drop(&mut self) {
+        self.e_kem_seed.zeroize();
+        self.encap_rand.zeroize();
+        // `timestamp` goes out in the clear, so it is not wiped.
+    }
+}
+
+impl core::fmt::Debug for ResponderRandomness {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("ResponderRandomness(<redacted>)")
+    }
+}
+
+impl Drop for ResponderRandomness {
+    fn drop(&mut self) {
+        self.encap_rand_e.zeroize();
+        self.encap_rand_s.zeroize();
+    }
 }
 
 /// Initiator state between sending `HandshakeInit` and receiving the response.

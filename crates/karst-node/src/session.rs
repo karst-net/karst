@@ -1530,24 +1530,24 @@ fn heard_since(session: &TransportSession, since_ms: u64) -> bool {
 fn derive_initiator_randomness(seed: &[u8; 32], attempt: u32) -> InitiatorRandomness {
     let att = attempt.to_le_bytes();
 
-    let mut e_kem_seed = [0u8; 64];
+    // Written straight into the struct rather than into locals moved in at the
+    // end: the arrays are `Copy`, so a move would leave a second, unwiped
+    // copy of the ephemeral seed in this frame.
+    let mut rand = InitiatorRandomness {
+        e_kem_seed: [0; 64],
+
+        encap_rand: [0; 32],
+        timestamp: [0; 12],
+    };
     let d = hash::Algorithm::Sha512.digest(&[b"Karst initiator e_kem_seed v1", seed, &att]);
     if let Some(all) = d.as_bytes().get(..64) {
-        e_kem_seed.copy_from_slice(all);
+        rand.e_kem_seed.copy_from_slice(all);
     }
-
-    let mut encap_rand = [0u8; 32];
     let d = hash::Algorithm::Sha512.digest(&[b"Karst initiator encap_rand v1", seed, &att]);
     if let Some(head) = d.as_bytes().get(..32) {
-        encap_rand.copy_from_slice(head);
+        rand.encap_rand.copy_from_slice(head);
     }
-
-    InitiatorRandomness {
-        e_kem_seed,
-
-        encap_rand,
-        timestamp: [0; 12],
-    }
+    rand
 }
 
 /// Draw a `reassembly_id` from a caller-supplied seed — §5: "sender-chosen,

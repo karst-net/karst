@@ -473,3 +473,27 @@ fn traffic_does_not_cross_between_sessions() {
     let cross = sessions.get_mut(1).map(|(_, r)| r.open(&msg, 0)).unwrap();
     assert_eq!(cross, Err(TransportError::AuthenticationFailed));
 }
+
+/// The handshake randomness fixes the ephemeral secret key and every shared
+/// secret, so `Debug` must not render any of it — a `{:?}` in a log line would
+/// otherwise undo forward secrecy for that session.
+#[test]
+fn handshake_randomness_never_prints_its_bytes() {
+    let i = format!("{:?}", irand());
+    let r = format!("{:?}", rrand());
+    assert_eq!(i, "InitiatorRandomness(<redacted>)");
+    assert_eq!(r, "ResponderRandomness(<redacted>)");
+    // The decimal renderings of the fixture bytes, as derived `Debug` would
+    // have printed them.
+    for byte in ["225", "227", "242", "243"] {
+        assert!(!i.contains(byte) && !r.contains(byte), "{byte} leaked");
+    }
+}
+
+#[test]
+fn peer_public_never_prints_its_psk() {
+    let shown = format!("{:?}", peer_of(&bob(), PSK));
+    assert!(shown.contains(r#"psk: "<redacted>""#), "{shown}");
+    // Derived `Debug` would have printed the PSK as `[66, 66, ...]`.
+    assert!(!shown.contains("66, 66"), "{shown}");
+}
