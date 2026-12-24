@@ -125,7 +125,17 @@ func (e *env) send(t *testing.T, reporter string, in *proto.KarstTrafficAuditBat
 	t.Helper()
 	body, err := pb.Marshal(in)
 	require.NoError(t, err)
-	return e.Ingest(context.Background(), reporter, sha256.Sum256(body), in)
+	from := Reporter{Type: Estavelle, ID: reporter}
+	if strings.HasPrefix(reporter, "aven") {
+		from.Type = Aven
+	}
+	return e.Ingest(context.Background(), from, sha256.Sum256(body), in)
+}
+
+func avenRow(seed byte, mapping string, in, out uint64) *proto.KarstTrafficAuditRow {
+	r := row(seed, mapping, in, out)
+	r.Kind = proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_AVEN_USAGE
+	return r
 }
 
 func (e *env) list(t *testing.T, account string) []Sample {
@@ -332,4 +342,81 @@ func TestMappingVersionsAreStableAndOpaque(t *testing.T) {
 	versions, err := again.MappingVersions(context.Background(), []string{"account-a", "account-a", ""})
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"account-a": first}, versions)
+}
+
+func TestAnAvenReportsOnlyForAccountsItWasAnAvenOf(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	known, err := e.IsAven(ctx, "aven-1")
+	require.NoError(t, err)
+	require.False(t, known)
+
+	a, err := e.OfferAven(ctx, "aven-1", "a")
+	require.NoError(t, err)
+	require.Equal(t, e.mapping(t, "a"), a)
+	b, err := e.OfferAven(ctx, "aven-2", "b")
+	require.NoError(t, err)
+	known, err = e.IsAven(ctx, "aven-1")
+	require.NoError(t, err)
+	require.True(t, known)
+	for _, bad := range [][2]string{{"", "a"}, {"aven-1", ""}} {
+		_, err = e.OfferAven(ctx, bad[0], bad[1])
+		require.Error(t, err)
+	}
+	known, err = e.IsAven(ctx, "")
+	require.NoError(t, err)
+	require.False(t, known, "an empty ID must not match every aven")
+
+	e.accounts.live[handle(3)] = "b"
+	require.NoError(t, e.send(t, "aven-1", window(1, epoch0, avenRow(1, a, 10, 20), avenRow(2, b, 1, 1), avenRow(3, a, 1, 1))))
+	require.Equal(t, []string{quarantineNotServed, quarantineConflict}, e.quarantined(t))
+	require.Empty(t, e.list(t, "b"))
+	samples := e.list(t, "a")
+	require.Len(t, samples, 1)
+	require.Equal(t, KindAvenUsage, samples[0].Kind)
+	require.Equal(t, Aven, samples[0].ReporterType())
+}
+
+func TestAReporterCannotSendTheOtherKindOfRow(t *testing.T) {
+	e := newEnv(t)
+	mapping, err := e.OfferAven(context.Background(), "aven-1", "a")
+	require.NoError(t, err)
+	require.ErrorIs(t, e.send(t, "aven-1", window(1, epoch0, row(1, mapping, 1, 1))), ErrInvalid)
+	require.ErrorIs(t, e.send(t, "relay", window(1, epoch0, avenRow(1, mapping, 1, 1))), ErrInvalid)
+}
+
+func TestCoverageIncludesTheAccountsAvensEvenWhenSilent(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	for _, offer := range [][2]string{{"aven-1", "a"}, {"aven-2", "a"}, {"aven-3", "b"}} {
+		_, err := e.OfferAven(ctx, offer[0], offer[1])
+		require.NoError(t, err)
+	}
+	require.NoError(t, e.send(t, "aven-2", window(1, epoch0, avenRow(1, e.mapping(t, "a"), 1, 1))))
+	reporters := func() []Reporter {
+		coverage, err := e.Coverage(ctx, e.lastDay("a"), []string{"relay"})
+		require.NoError(t, err)
+		out := []Reporter{}
+		for _, c := range coverage {
+			out = append(out, c.Reporter)
+		}
+		return out
+	}
+	require.Equal(t, []Reporter{{Aven, "aven-2"}, {Estavelle, "relay"}, {Aven, "aven-1"}}, reporters())
+
+	// An aven that still has its role is offered again and stays listed; one
+	// that lost it drops out of later periods.
+	e.clock = epoch0.Add(48 * time.Hour)
+	_, err := e.OfferAven(ctx, "aven-1", "a")
+	require.NoError(t, err)
+	require.Equal(t, []Reporter{{Estavelle, "relay"}, {Aven, "aven-1"}}, reporters())
+
+	e.clock = epoch0.Add(DefaultRetention + 24*time.Hour)
+	require.NoError(t, e.Prune(ctx))
+	known, err := e.IsAven(ctx, "aven-2")
+	require.NoError(t, err)
+	require.False(t, known)
+	known, err = e.IsAven(ctx, "aven-1")
+	require.NoError(t, err)
+	require.True(t, known)
 }

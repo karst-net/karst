@@ -805,6 +805,17 @@ message KarstNetmapResponse {
   // `dns_zone_affinity_schema` describes.
   uint32 dns_zone_affinity_schema = 29;
 
+  // 1 when the server accepts KarstTrafficAuditBatch (request kind 8) from
+  // nodes. Sent even on unchanged responses, excluded from the policy content
+  // hash, and never read from a cache. Zero means unsupported or temporarily
+  // unknown: send no batch, but keep collecting.
+  uint32 traffic_audit_schema = 30;
+  // Set only for a node that is an Aven for at least one route: the opaque
+  // account reference to copy into KarstTrafficAuditRow.account_mapping, which
+  // is also what lets this node report. Empty with schema 1 means this node is
+  // not an Aven now. What it counted before that is still accepted.
+  string traffic_audit_mapping = 31;
+
   reserved 8;  // never assigned; reserved so the gap stops looking accidental.
   reserved 16; // was KarstTurnServer turn_servers; Karst dropped standalone TURN support in favor of Relay-only transport fallback.
   reserved 23; // was KarstExternalTurnConfig external_turn (issue #420); reverted because turns: (RFC 7065) has no post-quantum-safe TLS suite in any real-world TURN server implementation, and every other transport Karst uses (direct, Ponor) holds a strict PQ bar this one could not meet. Revisit if that changes.
@@ -1224,18 +1235,23 @@ enum KarstTrafficAuditKind {
   KARST_TRAFFIC_AUDIT_KIND_UNSPECIFIED = 0;
   // Bytes one node exchanged with an Estavelle. No destination of any sort.
   KARST_TRAFFIC_AUDIT_KIND_ESTAVELLE_USAGE = 1;
+  // Bytes an Aven forwarded for one node, over all its routes. No destination
+  // of any sort.
+  KARST_TRAFFIC_AUDIT_KIND_AVEN_USAGE = 2;
 }
 
 message KarstTrafficAuditRow {
   KarstTrafficAuditKind kind = 1;
   // The 32-byte handle of the node the traffic belongs to.
   bytes source_node_id = 2;
-  // Opaque reference to the server's own account mapping, copied from the
-  // roster in force when the node was admitted. Never an account ID: only the
+  // Opaque reference to the server's own account mapping: for an Estavelle,
+  // from the roster in force when the node was admitted; for an Aven, its own
+  // KarstNetmapResponse.traffic_audit_mapping. Never an account ID: only the
   // server resolves it. Empty when the roster carried none.
   string account_mapping = 3;
-  // Bytes received from and queued to the node during the window, frame
-  // headers and keepalives included.
+  // Bytes received from and sent to the node during the window. An Estavelle
+  // includes frame headers and keepalives; an Aven counts the forwarded IP
+  // packets only.
   uint64 bytes_in = 4;
   uint64 bytes_out = 5;
 }

@@ -46,8 +46,30 @@ const (
 	insertChunk = 200
 )
 
-// KindEstavelleUsage is one node's bytes through one Estavelle.
-const KindEstavelleUsage = "estavelle_usage"
+// Sample kinds: one node's bytes through one Estavelle, or one Aven.
+const (
+	KindEstavelleUsage = "estavelle_usage"
+	KindAvenUsage      = "aven_usage"
+)
+
+// ReporterType is what kind of infrastructure sent a batch.
+type ReporterType string
+
+const (
+	Estavelle ReporterType = "estavelle"
+	Aven      ReporterType = "aven"
+)
+
+// ReporterType is who reports samples of this kind.
+func (s Sample) ReporterType() ReporterType {
+	if s.Kind == KindAvenUsage {
+		return Aven
+	}
+	return Estavelle
+}
+
+// offerInterval is how often a continuing Aven's record is refreshed.
+const offerInterval = time.Hour
 
 // Why a row belongs to no account.
 const (
@@ -95,6 +117,17 @@ type batch struct {
 
 func (batch) TableName() string { return "karst_traffic_audit_batches" }
 
+// aven records that the server asked a node to report for an account, which it
+// does only while the node is an Aven there. It outlives that role, so that
+// traffic counted before a route was removed is still accepted.
+type aven struct {
+	NodeID        string    `gorm:"primaryKey;size:64"`
+	AccountID     string    `gorm:"primaryKey;size:128;index"`
+	LastOfferedAt time.Time `gorm:"not null;index"`
+}
+
+func (aven) TableName() string { return "karst_traffic_audit_avens" }
+
 // Accounts says which account a live node belongs to (node.Store).
 type Accounts interface {
 	AccountsByHandle(handles []string) (map[string]string, error)
@@ -115,6 +148,8 @@ type Store struct {
 	// mappings caches published versions: a mapping is immutable, and rosters
 	// are rendered for every Estavelle every few seconds.
 	mappings sync.Map
+	// offers holds when this process last wrote each aven record.
+	offers sync.Map
 }
 
 func NewStore(db *gorm.DB, accounts Accounts, relays Relays, retention time.Duration) (*Store, error) {
@@ -124,7 +159,7 @@ func NewStore(db *gorm.DB, accounts Accounts, relays Relays, retention time.Dura
 	if retention <= 0 || retention > MaxRetention {
 		return nil, fmt.Errorf("traffic audit: retention must be positive and at most %s", MaxRetention)
 	}
-	if err := db.AutoMigrate(&Sample{}, &batch{}, &usage.EstavelleMapping{}); err != nil {
+	if err := db.AutoMigrate(&Sample{}, &batch{}, &aven{}, &usage.EstavelleMapping{}); err != nil {
 		return nil, fmt.Errorf("traffic audit: migrate: %w", err)
 	}
 	return &Store{db: db, accounts: accounts, relays: relays, retention: retention, now: time.Now}, nil
@@ -153,18 +188,77 @@ func (s *Store) MappingVersions(ctx context.Context, accounts []string) (map[str
 	return out, nil
 }
 
+// OfferAven records that a node is an Aven of an account and returns the
+// reference it must quote in its rows.
+func (s *Store) OfferAven(ctx context.Context, nodeID, account string) (string, error) {
+	versions, err := s.MappingVersions(ctx, []string{account})
+	if err != nil {
+		return "", err
+	}
+	version := versions[account]
+	if version == "" || nodeID == "" {
+		return "", errors.New("traffic audit: an aven needs a node and an account")
+	}
+	now := s.now().UTC().Truncate(time.Millisecond)
+	record := aven{NodeID: nodeID, AccountID: account, LastOfferedAt: now}
+	key := [2]string{nodeID, account}
+	if last, ok := s.offers.Load(key); ok && now.Sub(last.(time.Time)) < offerInterval {
+		return version, nil
+	}
+	if err := s.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "node_id"}, {Name: "account_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"last_offered_at"}),
+	}).Create(&record).Error; err != nil {
+		return "", fmt.Errorf("traffic audit: record aven: %w", err)
+	}
+	s.offers.Store(key, now)
+	return version, nil
+}
+
+// IsAven reports whether a node is, or within the retention period was, an
+// Aven of any account.
+func (s *Store) IsAven(ctx context.Context, nodeID string) (bool, error) {
+	return s.offered(ctx, aven{NodeID: nodeID})
+}
+
+func (s *Store) offered(ctx context.Context, match aven) (bool, error) {
+	if match.NodeID == "" {
+		return false, nil
+	}
+	var count int64
+	if err := s.db.WithContext(ctx).Model(&aven{}).Where(&match).Count(&count).Error; err != nil {
+		return false, fmt.Errorf("traffic audit: find aven: %w", err)
+	}
+	return count > 0, nil
+}
+
+// serves reports whether a reporter may add rows to an account.
+func (s *Store) serves(ctx context.Context, from Reporter, account string) (bool, error) {
+	if from.Type == Aven {
+		return s.offered(ctx, aven{NodeID: from.ID, AccountID: account})
+	}
+	return s.relays.ServesAccount(ctx, from.ID, account)
+}
+
+// Reporter is an authenticated sender of batches. An Estavelle's ID is its
+// registry ID, an Aven's its node handle.
+type Reporter struct {
+	Type ReporterType
+	ID   string
+}
+
 // Ingest stores one batch from an authenticated reporter. digest is over the
 // bytes as received. Redelivering a stored batch succeeds and adds nothing.
 // Any error other than ErrInvalid and ErrConflict is worth retrying.
-func (s *Store) Ingest(ctx context.Context, reporterID string, digest [sha256.Size]byte, in *proto.KarstTrafficAuditBatch) error {
-	if err := validate(in); err != nil {
+func (s *Store) Ingest(ctx context.Context, from Reporter, digest [sha256.Size]byte, in *proto.KarstTrafficAuditBatch) error {
+	if err := validate(from.Type, in); err != nil {
 		return err
 	}
 	// Milliseconds are what every supported database keeps, and the listing
 	// cursor compares receipt times for equality.
 	now := s.now().UTC().Truncate(time.Millisecond)
 	record := batch{
-		ReporterID:  reporterID,
+		ReporterID:  from.ID,
 		Epoch:       base64.RawURLEncoding.EncodeToString(in.GetEpoch()),
 		Sequence:    int64(in.GetSequence()),
 		Digest:      digest[:],
@@ -178,7 +272,7 @@ func (s *Store) Ingest(ctx context.Context, reporterID string, digest [sha256.Si
 	if stored, err := s.alreadyStored(s.db.WithContext(ctx), record); stored || err != nil {
 		return err
 	}
-	samples, err := s.attribute(ctx, record, in.GetRows())
+	samples, err := s.attribute(ctx, from, record, in.GetRows())
 	if err != nil {
 		return err
 	}
@@ -216,7 +310,11 @@ func (s *Store) alreadyStored(db *gorm.DB, want batch) (bool, error) {
 	return true, nil
 }
 
-func validate(in *proto.KarstTrafficAuditBatch) error {
+func validate(from ReporterType, in *proto.KarstTrafficAuditBatch) error {
+	kind := proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_ESTAVELLE_USAGE
+	if from == Aven {
+		kind = proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_AVEN_USAGE
+	}
 	// The window bounds are the reporter's claim and only displayed, but they
 	// must at least be representable in every supported database.
 	latest := time.Date(9000, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()
@@ -232,8 +330,8 @@ func validate(in *proto.KarstTrafficAuditBatch) error {
 	}
 	for _, row := range in.GetRows() {
 		switch {
-		case row.GetKind() != proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_ESTAVELLE_USAGE:
-			return fmt.Errorf("%w: unsupported row kind %d", ErrInvalid, row.GetKind())
+		case row.GetKind() != kind:
+			return fmt.Errorf("%w: row kind %d from an %s", ErrInvalid, row.GetKind(), from)
 		case len(row.GetSourceNodeId()) != sha256.Size:
 			return fmt.Errorf("%w: source node is not 32 bytes", ErrInvalid)
 		case row.GetBytesIn() > math.MaxInt64 || row.GetBytesOut() > math.MaxInt64:
@@ -268,9 +366,9 @@ func gapNames(gaps []proto.KarstTrafficAuditGap) string {
 // attribute resolves each row's account from the mapping its reporter was
 // given, which still names the right account after the node is deleted. Two
 // checks keep a reporter from writing into an account it has no part in: it
-// must carry that account's traffic, and a node that is live now must not
+// must carry, or have carried, that account's traffic, and a node that is live now must not
 // belong to another account.
-func (s *Store) attribute(ctx context.Context, record batch, rows []*proto.KarstTrafficAuditRow) ([]Sample, error) {
+func (s *Store) attribute(ctx context.Context, from Reporter, record batch, rows []*proto.KarstTrafficAuditRow) ([]Sample, error) {
 	handles := make([]string, len(rows))
 	for i, row := range rows {
 		handles[i] = base64.StdEncoding.EncodeToString(row.GetSourceNodeId())
@@ -289,6 +387,10 @@ func (s *Store) attribute(ctx context.Context, record batch, rows []*proto.Karst
 	type owner struct{ account, quarantine string }
 	owners := make(map[string]owner)
 	samples := make([]Sample, len(rows))
+	kind := KindEstavelleUsage
+	if from.Type == Aven {
+		kind = KindAvenUsage
+	}
 	for i, row := range rows {
 		version := row.GetAccountMapping()
 		own, ok := owners[version]
@@ -300,9 +402,9 @@ func (s *Store) attribute(ctx context.Context, record batch, rows []*proto.Karst
 			case err != nil:
 				return nil, fmt.Errorf("traffic audit: resolve mapping: %w", err)
 			default:
-				serves, err := s.relays.ServesAccount(ctx, record.ReporterID, mapping.AccountID)
+				serves, err := s.serves(ctx, from, mapping.AccountID)
 				if err != nil {
-					return nil, fmt.Errorf("traffic audit: check relay: %w", err)
+					return nil, fmt.Errorf("traffic audit: check reporter: %w", err)
 				}
 				if serves {
 					own.account = mapping.AccountID
@@ -317,7 +419,7 @@ func (s *Store) attribute(ctx context.Context, record batch, rows []*proto.Karst
 		}
 		samples[i] = Sample{
 			AccountID: own.account, Quarantine: own.quarantine, ReceivedAt: record.ReceivedAt,
-			Kind: KindEstavelleUsage, ReporterID: record.ReporterID, SourceNodeID: handles[i],
+			Kind: kind, ReporterID: record.ReporterID, SourceNodeID: handles[i],
 			BytesIn: int64(row.GetBytesIn()), BytesOut: int64(row.GetBytesOut()),
 			WindowStart: record.WindowStart, WindowEnd: record.WindowEnd,
 		}
@@ -334,6 +436,9 @@ func (s *Store) Prune(ctx context.Context) error {
 		}
 		if err := tx.Where("received_at < ?", cutoff).Delete(&batch{}).Error; err != nil {
 			return fmt.Errorf("traffic audit: prune batches: %w", err)
+		}
+		if err := tx.Where("last_offered_at < ?", cutoff).Delete(&aven{}).Error; err != nil {
+			return fmt.Errorf("traffic audit: prune avens: %w", err)
 		}
 		return nil
 	})

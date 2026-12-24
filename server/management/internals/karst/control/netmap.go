@@ -182,6 +182,12 @@ type NetmapHandler struct {
 		RecordRouteBytes(ctx context.Context, accountID, routeID string, report routetelemetry.RouteReport) error
 	}
 
+	// TrafficAudit records which nodes are Avens and names the account their
+	// usage reports belong to (ADR-0082). Nil offers no reporting.
+	TrafficAudit interface {
+		OfferAven(ctx context.Context, nodeID, account string) (string, error)
+	}
+
 	// Estavelles is the authenticated Ponor registry. Entries are static at this
 	// boundary until relay administration is moved into the control database.
 	RelayServices interface {
@@ -648,6 +654,7 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 	// gateway role for a route_id cannot have changed since four lines
 	// above computed it.
 	h.recordRouteObservations(ctx, self, accountID, req.GetRouteObservations(), resp.Routes, req.GetResourceObservation())
+	h.offerTrafficAudit(ctx, self, accountID, resp)
 
 	// `karst_control.proto`'s own comment on `KarstNetmapPeer.candidates`:
 	// a server MUST NOT send it to a node declaring less than schema 1,
@@ -849,6 +856,29 @@ func (h *NetmapHandler) Handle(ctx context.Context, _, identity, payload []byte)
 	}
 	h.recordControlCheck(ctx, self, node.ControlCheck{Status: "accepted"})
 	return out, nil
+}
+
+// offerTrafficAudit tells a node whether it may upload traffic audit batches,
+// and, if it is an Aven, which account reference they must carry (ADR-0082).
+// Whether it reports at all is its own operator's choice. A failure costs the
+// node only this response's offer, never its netmap.
+func (h *NetmapHandler) offerTrafficAudit(ctx context.Context, self, accountID string, resp *proto.KarstNetmapResponse) {
+	if h.TrafficAudit == nil {
+		return
+	}
+	for _, offer := range resp.GetRoutes() {
+		if offer.GetRole() != proto.KarstRouteRole_KARST_ROUTE_ROLE_AVEN || string(offer.GetAvenId()) != self {
+			continue
+		}
+		mapping, err := h.TrafficAudit.OfferAven(ctx, self, accountID)
+		if err != nil {
+			log.WithContext(ctx).WithError(err).Warnf("karst: offering traffic audit to aven %s", self)
+			return
+		}
+		resp.TrafficAuditMapping = mapping
+		break
+	}
+	resp.TrafficAuditSchema = 1
 }
 
 func (h *NetmapHandler) recordControlCheck(ctx context.Context, self string, check node.ControlCheck) {

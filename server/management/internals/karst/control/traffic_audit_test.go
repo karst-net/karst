@@ -14,16 +14,26 @@ import (
 	"github.com/stretchr/testify/require"
 	pb "google.golang.org/protobuf/proto"
 
+	"github.com/netbirdio/netbird/management/internals/karst/node"
 	"github.com/netbirdio/netbird/management/internals/karst/trafficaudit"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
 
 type fakeTrafficAudit struct {
-	reporter string
+	reporter trafficaudit.Reporter
+	avens    map[string]bool
 	err      error
 }
 
-func (f *fakeTrafficAudit) Ingest(_ context.Context, reporter string, _ [sha256.Size]byte, _ *proto.KarstTrafficAuditBatch) error {
+func (f *fakeTrafficAudit) IsAven(_ context.Context, id string) (bool, error) {
+	return f.avens[id], f.err
+}
+
+func (f *fakeTrafficAudit) OfferAven(_ context.Context, id, account string) (string, error) {
+	return id + "@" + account, f.err
+}
+
+func (f *fakeTrafficAudit) Ingest(_ context.Context, reporter trafficaudit.Reporter, _ [sha256.Size]byte, _ *proto.KarstTrafficAuditBatch) error {
 	f.reporter = reporter
 	return f.err
 }
@@ -51,7 +61,7 @@ func TestTrafficAuditHandlerAcknowledgesOnlyWhatIsSettled(t *testing.T) {
 	got := ack(body)
 	require.Equal(t, proto.KarstTrafficAuditAck_STORED, got.GetStatus())
 	require.Equal(t, digest[:], got.GetDigest())
-	require.Equal(t, relay.ID, store.reporter)
+	require.Equal(t, trafficaudit.Reporter{Type: trafficaudit.Estavelle, ID: relay.ID}, store.reporter)
 
 	for _, permanent := range []error{trafficaudit.ErrInvalid, trafficaudit.ErrConflict} {
 		store.err = permanent
@@ -68,12 +78,55 @@ func TestTrafficAuditHandlerAcknowledgesOnlyWhatIsSettled(t *testing.T) {
 	require.Error(t, err, "an acknowledgment here would delete the only copy")
 }
 
-func TestTrafficAuditHandlerRefusesAnythingButARegisteredEstavelle(t *testing.T) {
-	store := &fakeTrafficAudit{}
+func TestTrafficAuditHandlerAcceptsAnAvenUnderItsAuthenticatedIdentity(t *testing.T) {
+	key := bytes.Repeat([]byte{5}, 64)
+	store := &fakeTrafficAudit{avens: map[string]bool{node.Handle(key): true}}
 	h := &TrafficAuditHandler{Store: store, Relays: newEstavelleReportTestStore(t)}
-	for _, id := range [][]byte{nil, bytes.Repeat([]byte{9}, 32)} {
-		_, err := h.Handle(context.Background(), id, nil, nil)
+	// The node ID a client states is not what identifies it.
+	for _, claimed := range [][]byte{nil, []byte(node.Handle(key)), []byte("someone else")} {
+		store.reporter = trafficaudit.Reporter{}
+		_, err := h.Handle(context.Background(), claimed, key, nil)
+		require.NoError(t, err)
+		require.Equal(t, trafficaudit.Reporter{Type: trafficaudit.Aven, ID: node.Handle(key)}, store.reporter)
+	}
+}
+
+func TestTrafficAuditHandlerRefusesOtherNodesAndUnknownRelays(t *testing.T) {
+	aven, other := bytes.Repeat([]byte{5}, 64), bytes.Repeat([]byte{6}, 64)
+	store := &fakeTrafficAudit{avens: map[string]bool{node.Handle(aven): true}}
+	h := &TrafficAuditHandler{Store: store, Relays: newEstavelleReportTestStore(t)}
+	for _, sender := range []struct{ id, key []byte }{
+		{nil, nil},
+		{bytes.Repeat([]byte{9}, 32), aven},
+		{[]byte(node.Handle(aven)), other},
+		{[]byte(node.Handle(aven)), nil},
+	} {
+		_, err := h.Handle(context.Background(), sender.id, sender.key, nil)
 		require.Error(t, err)
 	}
 	require.Empty(t, store.reporter)
+}
+
+func TestTrafficAuditIsOfferedToAvensOnly(t *testing.T) {
+	const aven, client = proto.KarstRouteRole_KARST_ROUTE_ROLE_AVEN, proto.KarstRouteRole_KARST_ROUTE_ROLE_RECIPIENT
+	offer := func(store *fakeTrafficAudit, routes ...*proto.KarstRouteOffer) (uint32, string) {
+		resp := &proto.KarstNetmapResponse{Routes: routes}
+		before := NetmapVersion(resp)
+		(&NetmapHandler{TrafficAudit: store}).offerTrafficAudit(context.Background(), "self", "acct", resp)
+		require.Equal(t, before, NetmapVersion(resp), "an offer is not network map content")
+		return resp.GetTrafficAuditSchema(), resp.GetTrafficAuditMapping()
+	}
+
+	schema, mapping := offer(&fakeTrafficAudit{},
+		&proto.KarstRouteOffer{Role: client, AvenId: []byte("other")}, &proto.KarstRouteOffer{Role: aven, AvenId: []byte("self")})
+	require.EqualValues(t, 1, schema)
+	require.Equal(t, "self@acct", mapping)
+
+	schema, mapping = offer(&fakeTrafficAudit{}, &proto.KarstRouteOffer{Role: client, AvenId: []byte("other")})
+	require.EqualValues(t, 1, schema, "a former aven may still deliver what it holds")
+	require.Empty(t, mapping)
+
+	schema, mapping = offer(&fakeTrafficAudit{err: errors.New("database is down")}, &proto.KarstRouteOffer{Role: aven, AvenId: []byte("self")})
+	require.Zero(t, schema, "an unknown answer must not look like a withdrawn role")
+	require.Empty(t, mapping)
 }

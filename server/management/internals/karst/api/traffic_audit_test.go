@@ -65,10 +65,10 @@ func (s *trafficAuditStub) List(_ context.Context, q trafficaudit.Query) ([]traf
 	}}, next, nil
 }
 
-func (s *trafficAuditStub) Coverage(_ context.Context, q trafficaudit.Query, registered []string) ([]trafficaudit.Reporter, error) {
-	return []trafficaudit.Reporter{
-		{ID: registered[0], FirstWindowStart: &q.Start, LastWindowEnd: &q.End, Gaps: []trafficaudit.Gap{{Start: q.Start, End: q.End, Reasons: []string{"clock"}}}},
-		{ID: "silent"},
+func (s *trafficAuditStub) Coverage(_ context.Context, q trafficaudit.Query, registered []string) ([]trafficaudit.Coverage, error) {
+	return []trafficaudit.Coverage{
+		{Reporter: trafficaudit.Reporter{Type: trafficaudit.Estavelle, ID: registered[0]}, FirstWindowStart: &q.Start, LastWindowEnd: &q.End, Gaps: []trafficaudit.Gap{{Start: q.Start, End: q.End, Reasons: []string{"clock"}}}},
+		{Reporter: trafficaudit.Reporter{Type: trafficaudit.Aven, ID: "silent"}},
 	}, nil
 }
 
@@ -127,7 +127,7 @@ func TestOnlyOwnersAndAdminsReadTrafficAudit(t *testing.T) {
 
 func TestTrafficAuditListIsDescribedByTheSpecAndRecorded(t *testing.T) {
 	auditLog := &trafficAuditLog{}
-	response := getTrafficAudit(types.UserRoleOwner, &trafficAuditStub{}, auditLog, "?account=other&estavelle_id=relay&"+trafficAuditPeriod)
+	response := getTrafficAudit(types.UserRoleOwner, &trafficAuditStub{}, auditLog, "?account=other&reporter_id=relay&"+trafficAuditPeriod)
 	require.Equal(t, http.StatusOK, response.Code)
 	require.NotContains(t, response.Body.String(), "987654", "row IDs are shared by all accounts")
 	var body map[string]any
@@ -136,9 +136,11 @@ func TestTrafficAuditListIsDescribedByTheSpecAndRecorded(t *testing.T) {
 	schema := responseSchema(spec, "/traffic-audit", "GET", "200")
 	assertDeclaredResponseFields(t, spec, schema, body, "traffic audit")
 	records := body["records"].([]any)
+	require.Equal(t, "estavelle", records[0].(map[string]any)["reporter_type"])
+	require.Equal(t, "aven", body["reporters"].([]any)[1].(map[string]any)["reporter_type"])
 	require.Equal(t, "1152921504606846976", records[0].(map[string]any)["bytes_in"])
 	require.Equal(t, "1.1", body["next_cursor"])
-	require.Equal(t, []string{`viewer traffic_audit.query start=2026-10-01T00:00:00Z end=2026-10-02T00:00:00Z node_id="" estavelle_id="relay"`}, auditLog.entries)
+	require.Equal(t, []string{`viewer traffic_audit.query start=2026-10-01T00:00:00Z end=2026-10-02T00:00:00Z node_id="" reporter_id="relay"`}, auditLog.entries)
 }
 
 func TestTrafficAuditExportsEveryPage(t *testing.T) {
@@ -155,7 +157,7 @@ func TestTrafficAuditExportsEveryPage(t *testing.T) {
 	rows, err := csv.NewReader(response.Body).ReadAll()
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
-	require.Equal(t, "+node=", rows[1][2])
+	require.Equal(t, "+node=", rows[1][3])
 	require.Len(t, auditLog.entries, 2)
 	require.True(t, strings.HasSuffix(auditLog.entries[1], "format=csv"))
 }

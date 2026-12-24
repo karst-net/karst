@@ -742,6 +742,7 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 			RegionAllow:         regionAllowStore,
 			EphemeralAnchors:    ephemeralAnchorStore,
 			RouteTelemetry:      routeTelemetryStore,
+			TrafficAudit:        trafficAuditStore,
 			History:             metricHistoryStore,
 		},
 		bedrock:         &control.BedrockHandler{Log: bedrockLog, Peers: peers},
