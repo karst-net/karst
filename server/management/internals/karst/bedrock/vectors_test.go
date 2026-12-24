@@ -507,6 +507,15 @@ func TestVectors(t *testing.T) {
 		}
 	}
 
+	// A node-sign naming one node's handle over another node's identity key.
+	// The quorum is genuine; the handle is not the one the key derives to, so
+	// the pair names alice while authorizing bob's control-channel key —
+	// spec §6.1's self-certifying handle.
+	mismatchedHandle := NewBuilder()
+	f.rootQuorum(t, mismatchedHandle, 1000, OpGenesis, f.genesisBody())
+	f.authQuorum(t, mismatchedHandle, 1100, OpNodeSign,
+		NodeSignBody(f.alice.Handle, f.bob.Identity, f.alice.Keys.KemPublicKey, 0, 0))
+
 	for _, tc := range []struct {
 		name, why string
 		entries   []Entry
@@ -522,6 +531,7 @@ func TestVectors(t *testing.T) {
 		{"anchor key duplicates an authority key", "a key in two lists must not be accepted — ADR-0016", anchorKeyDuplicatesAuthority.Entries()},
 		{"anchor does not advance audit_seq", "truncation-then-reanchor must not verify — ADR-0016", staleAnchor.Entries()},
 		{"anchor-list index used to sign a node-sign", "the concatenated signer space is for anchor alone — ADR-0016", anchorIndexOnNodeSign.Entries()},
+		{"node-sign handle not derived from its identity key", "the handle must be the hash of the identity key it names — spec §6.1", mismatchedHandle.Entries()},
 	} {
 		if _, err := VerifyLog(tc.entries); err == nil {
 			t.Fatalf("rejected case %q verified in Go; the vector would be wrong", tc.name)
