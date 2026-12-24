@@ -58,6 +58,12 @@ test("the policy is strict", () => {
   }
 });
 
+test.afterEach(async ({ page }) => {
+  // A page can still be loading when its assertions pass. Finish intercepted
+  // requests before Playwright disposes the context and its fetched responses.
+  await page.unrouteAll({ behavior: "wait" });
+});
+
 const preview = `http://127.0.0.1:${process.env.KARST_CONSOLE_PREVIEW_PORT ?? "4174"}`;
 
 /** Serve every preview response with the prod headers, and collect what the
