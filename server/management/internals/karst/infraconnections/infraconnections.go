@@ -70,6 +70,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 
+	"github.com/netbirdio/netbird/management/internals/karst/egress"
 	"github.com/netbirdio/netbird/management/internals/karst/geo"
 	"github.com/netbirdio/netbird/util/crypt"
 )
@@ -525,6 +526,9 @@ type Store struct {
 	db          *gorm.DB
 	enc         *crypt.FieldEncrypt
 	allocations AllocationReferenceChecker
+	// egress limits where a tenant-supplied LXD address may connect (see
+	// package egress); nil allows public addresses only.
+	egress *egress.Policy
 	// subnetZone looks up a subnet's availability zone name -- awsSubnetZone,
 	// except in tests.
 	subnetZone func(ctx context.Context, rawSecret, region, subnetID string) (string, error)
@@ -538,6 +542,14 @@ type Store struct {
 // existing callers.
 func (s *Store) SetAllocationReferenceChecker(checker AllocationReferenceChecker) {
 	s.allocations = checker
+}
+
+// SetEgressPolicy sets which addresses an LXD connection's discovery may
+// reach (see package egress). Called once, at boot, from the operator's
+// KARST_EGRESS_ALLOW_PRIVATE setting; the default allows public addresses
+// only.
+func (s *Store) SetEgressPolicy(policy *egress.Policy) {
+	s.egress = policy
 }
 
 // NewStore migrates the table. enc must be non-nil -- see
