@@ -1437,3 +1437,150 @@ fn reconfiguring_swaps_the_filter_with_the_roster() {
         "the new filter must take effect with the new roster"
     );
 }
+
+/// The hub of [`config_for_two_peers`] as the Aven for 10.99.0.0/24, with "two"
+/// known to the control plane as the node `[7; 32]`.
+fn aven_config(tag: &str) -> Config {
+    use karst_control_client::transport::pb;
+    let mut config = config_for_two_peers(tag);
+    config.aven_forwarding = true;
+    config.peers[1].node_id = handle_of(&[7; 32]).into_bytes();
+    config.route_offers = vec![karstd::route_offer::Offer::from_wire(
+        pb::KarstRouteOffer {
+            route_id: "lan".to_owned(),
+            prefix: "10.99.0.0/24".to_owned(),
+            aven_id: b"hub".to_vec(),
+            metric: 100,
+            kind: pb::KarstRouteKind::Subnet as i32,
+            role: pb::KarstRouteRole::Aven as i32,
+            ..Default::default()
+        },
+        b"hub",
+    )
+    .expect("offer")];
+    config
+}
+
+fn handle_of(id: &[u8; 32]) -> String {
+    use base64ct::Encoding as _;
+    base64ct::Base64::encode_string(id)
+}
+
+/// A session between the hub and its spoke, and a way to pass packets.
+struct AvenPair {
+    hub: Engine,
+    spoke: Engine,
+    reasm_hub: Reassembler,
+    now: u64,
+}
+
+impl AvenPair {
+    fn new(tag: &str, hub: Config, count: bool) -> Self {
+        let hub = Engine::new(&Arc::new(hub));
+        if count {
+            hub.count_forwarded_usage();
+        }
+        let mut spoke = config_for_spoke(&format!("{tag}-spoke"));
+        // What a route offer adds on the recipient.
+        let lan: karstd::Prefix = "10.99.0.0/24".parse().unwrap();
+        spoke.peers[0].allowed_ips.push(lan);
+        spoke.routes =
+            karstd::routing::AllowedIps::build(spoke.peers[0].allowed_ips.iter().map(|p| (*p, 0)))
+                .expect("no conflicts");
+        let spoke = Engine::new(&Arc::new(spoke));
+        let mut reasm_hub = Reassembler::new(ReasmConfig::default());
+        let mut reasm_spoke = Reassembler::new(ReasmConfig::default());
+        let spoke_addr: SocketAddr = "127.0.0.1:51823".parse().unwrap();
+        let hub_addr: SocketAddr = A_ADDR.parse().unwrap();
+        let msg1 = spoke.connect_all(0, seed);
+        let msg2 = deliver(&hub, &mut reasm_hub, spoke_addr, msg1, 1);
+        let confirm = deliver(&spoke, &mut reasm_spoke, hub_addr, msg2, 2);
+        deliver(&hub, &mut reasm_hub, spoke_addr, confirm, 3);
+        assert!(hub.established(1) && spoke.established(0));
+        Self {
+            hub,
+            spoke,
+            reasm_hub,
+            now: 4,
+        }
+    }
+
+    /// The spoke sends `payload` bytes to `dst` through the hub.
+    fn up(&mut self, dst: [u8; 4], payload: usize) {
+        self.now += 1;
+        let p = packet([10, 77, 0, 3], dst, &vec![1; payload]);
+        let out = self.spoke.outbound(&p, self.now);
+        let from = "127.0.0.1:51823".parse().unwrap();
+        let got = deliver(&self.hub, &mut self.reasm_hub, from, out, self.now);
+        assert_eq!(got.packets, vec![p], "the hub must accept it");
+    }
+
+    /// The hub sends the spoke `payload` bytes that came from `src`.
+    fn down(&mut self, src: [u8; 4], payload: usize) {
+        self.now += 1;
+        let p = packet(src, [10, 77, 0, 3], &vec![1; payload]);
+        assert!(!self.hub.outbound(&p, self.now).datagrams.is_empty());
+    }
+}
+
+#[test]
+fn an_aven_counts_what_each_node_sends_and_receives_through_it() {
+    let mut pair = AvenPair::new("aven1", aven_config("aven1"), true);
+    pair.up([10, 99, 0, 9], 100);
+    pair.up([10, 99, 0, 8], 13);
+    pair.down([10, 99, 0, 9], 500);
+    assert_eq!(
+        pair.hub.drain_forwarded_usage(),
+        [([7; 32], 100 + 13 + 40, 520)],
+        "IP packet lengths, without the tunnel's padding or overhead"
+    );
+    assert_eq!(pair.hub.drain_forwarded_usage(), [], "drained");
+}
+
+#[test]
+fn traffic_with_the_aven_itself_is_not_forwarded_traffic() {
+    // An exit's prefix contains the Aven's own overlay address.
+    let mut config = aven_config("aven2");
+    config.route_offers[0].prefix = "0.0.0.0/0".parse().unwrap();
+    let mut pair = AvenPair::new("aven2", config, true);
+    pair.up([10, 77, 0, 1], 100);
+    pair.down([10, 77, 0, 1], 100);
+    assert_eq!(pair.hub.drain_forwarded_usage(), []);
+    pair.up([10, 99, 0, 9], 100);
+    assert_eq!(pair.hub.drain_forwarded_usage(), [([7; 32], 120, 0)]);
+}
+
+#[test]
+fn nothing_is_counted_unless_asked_for_and_only_on_an_aven() {
+    let mut off = AvenPair::new("aven3", aven_config("aven3"), false);
+    off.up([10, 99, 0, 9], 100);
+    assert_eq!(off.hub.drain_forwarded_usage(), []);
+
+    let mut config = aven_config("aven4");
+    config.route_offers.clear();
+    let mut plain = AvenPair::new("aven4", config, true);
+    plain.down([10, 99, 0, 9], 100);
+    assert_eq!(plain.hub.drain_forwarded_usage(), []);
+}
+
+#[test]
+fn a_node_removed_from_the_netmap_keeps_its_last_bytes() {
+    let mut pair = AvenPair::new("aven5", aven_config("aven5"), true);
+    pair.up([10, 99, 0, 9], 100);
+    let mut without = aven_config("aven5b");
+    without.peers.truncate(1);
+    without.routes = karstd::routing::AllowedIps::build(vec![(without.peers[0].allowed_ips[0], 0)])
+        .expect("no conflicts");
+    pair.hub.reconfigure(&Arc::new(without));
+    assert_eq!(pair.hub.drain_forwarded_usage(), [([7; 32], 120, 0)]);
+    assert_eq!(pair.hub.drain_forwarded_usage(), []);
+}
+
+#[test]
+fn a_netmap_change_does_not_disturb_the_counts() {
+    let mut pair = AvenPair::new("aven6", aven_config("aven6"), true);
+    pair.up([10, 99, 0, 9], 100);
+    pair.hub.reconfigure(&Arc::new(aven_config("aven6b")));
+    pair.up([10, 99, 0, 9], 100);
+    assert_eq!(pair.hub.drain_forwarded_usage(), [([7; 32], 240, 0)]);
+}

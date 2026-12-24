@@ -278,6 +278,8 @@ type router struct {
 	// reach it without threading it through `router.Handle`.
 	routes *routeRegistry
 	relays *relayRegistry
+	// usage is set with `--usage-audit`.
+	usage *usageAudit
 }
 
 // sessionRecorder adapts router's node.Store to control.SessionRecorder, the
@@ -330,6 +332,11 @@ func (r *router) Handle(ctx context.Context, nodeID, identityPub, payload []byte
 			return nil, errors.New("compliance permits are not configured on this fixture")
 		}
 		return r.permit.handler.Handle(ctx, nodeID, identityPub, body)
+	case control.KindTrafficAudit:
+		if r.usage == nil {
+			return nil, errors.New("traffic audit is not configured on this fixture")
+		}
+		return r.usage.handler.Handle(ctx, nodeID, identityPub, body)
 	case kindBedrock:
 		if r.bedrock == nil {
 			return nil, errors.New("bedrock is not configured on this fixture")
@@ -514,6 +521,12 @@ func buildNetmapServer(preload int, dnsZone string, sshPolicy string, gatewayVer
 	// until a test changes it through `/relays`.
 	r.relays = newRelayRegistry(account, relayEntries())
 	r.netmap.RelayStore = r.relays
+	if usageAuditMode() {
+		if r.usage, err = newUsageAudit(db, nodes); err != nil {
+			return nil, fmt.Errorf("usage audit: %w", err)
+		}
+		r.netmap.TrafficAudit = r.usage.store
+	}
 
 	// A prebuilt Bedrock log is the cross-implementation path: Rust produces
 	// the bytes an offline ceremony would import and this Go server only

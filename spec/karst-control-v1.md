@@ -554,11 +554,13 @@ from the hash. No existing version value changes.
 
 ### 5.6 Traffic audit upload
 
-Request kind **8** carries one `KarstTrafficAuditBatch` from an Estavelle that
-has opted in to per-node usage auditing (ADR-0082). As with every request, the
-plaintext is the kind byte followed by the protobuf body. The reporter is the
-channel's authenticated identity, which MUST be a registered Estavelle; the
-batch does not name one.
+Request kind **8** carries one `KarstTrafficAuditBatch` from an Estavelle or an
+Aven that has opted in to per-node usage auditing (ADR-0082). As with every
+request, the plaintext is the kind byte followed by the protobuf body. The
+reporter is the channel's authenticated identity; the batch does not name one.
+It MUST be a registered Estavelle, or a node to which the server has offered
+reporting (below). An Estavelle reports only `ESTAVELLE_USAGE` rows and an Aven
+only `AVEN_USAGE` rows; the server rejects a batch with any other.
 
 A batch is identified by reporter, `epoch` (16 random bytes per reporter run)
 and `sequence`. A reporter MUST resend a batch byte for byte until it is
@@ -576,9 +578,22 @@ digest is not that of the batch it sent.
 | No reply, stream closed | Temporary failure | Keep the batch and retry |
 
 A row names a node by its 32-byte handle and its account by an opaque
-reference: the `audit_mapping` value the server published for that client in
-the Estavelle's roster. The Estavelle never learns the account it stands for.
+reference. For an Estavelle that is the `audit_mapping` value the server
+published for that client in the roster; for an Aven it is
+`traffic_audit_mapping`. A reporter never learns the account it stands for.
 A batch without rows is valid, and shows that the reporter was running.
+
+Two `KarstNetmapResponse` fields offer reporting to a node:
+
+| `traffic_audit_schema` | `traffic_audit_mapping` | Meaning |
+| --- | --- | --- |
+| 1 | Set | The node is an Aven for at least one route, and may report with this reference |
+| 1 | Empty | The node is not an Aven now. The server still accepts what it counted before |
+| 0 | Empty | Unsupported, or the server cannot tell now. The node MUST NOT upload, and SHOULD keep collecting |
+
+Both are sent even when `unchanged` is set and are excluded from the netmap
+version. A node MUST take them only from a live response, never from its cache,
+and MUST NOT upload on a connection that has not carried schema 1.
 
 ## 6. Key schedule
 

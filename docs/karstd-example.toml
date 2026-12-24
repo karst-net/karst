@@ -119,3 +119,11 @@ allowed_ips = ["10.77.0.3/32"]
 # server_verify_pin = "…hex…"
 # identity_key_file = "/etc/karst/identity.key"
 # setup_key = "…"
+#
+# On a node that serves subnet or exit routes, report how much each node uses
+# it, without destinations. Off unless this table is present. See
+# operations/traffic-audit.md.
+#
+# [traffic_audit]
+# spool_dir = "/var/lib/karst/traffic-audit"
+# window_secs = 300
