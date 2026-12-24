@@ -157,17 +157,22 @@ and received through the aven and when, readable by the account's owners and
 administrators. It is off by default and names no destinations. See
 [traffic audit](operations/traffic-audit.md).
 
-**Logging of destinations is decided but not available yet**
-([ADR-0082](adr/0082-aven-estavelle-traffic-and-usage-audit-logging.md)).
-Today Karst itself keeps no record of the destinations an aven sees. Once
-that part ships, an aven's operator will be able to turn it on
-for a specific exit or subnet grant. For traffic through that grant, the
-destination address and port, the TLS SNI hostname where one is visible, byte
-counts and times would then be stored by the control plane for a bounded period
-and be readable by authorized account administrators. That is a different
-privacy posture from an intermediary seeing traffic as it passes, even though
-the aven already sees the same data. It will be off by default, and a device
-that does not route through that aven produces no record.
+**For a subnet, the destinations you reach can be recorded too.** This takes
+both an aven whose operator has it report, and an administrator who asks for it
+on a policy grant for that subnet. The control plane then stores each address,
+port and protocol a device reached there, with byte counts and times, for 90
+days unless the operator chose another period up to 365. The account's owners
+and administrators can read them, and each read is itself logged. That is a
+different privacy posture from an intermediary seeing traffic as it passes,
+even though the aven already sees the same data. No host names or content are
+stored, and a device that does not route through such an aven produces no
+record. `karst status` lists the subnets where this may apply to the device as
+`destinations_may_be_recorded_in`.
+
+**Internet destinations through an exit are not recorded by Karst today.**
+[ADR-0082](adr/0082-aven-estavelle-traffic-and-usage-audit-logging.md) accepts
+adding that, off by default and per grant, including the TLS SNI hostname where
+one is visible. This section will change when it ships.
 
 On macOS (ADR-0036, revised 2026-11-02), a self-service install has two
 front doors that no longer require the same credential: `sudo karst aven
