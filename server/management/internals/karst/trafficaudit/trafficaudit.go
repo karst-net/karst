@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -54,6 +55,8 @@ const (
 	// KindAvenSubnetFlow is one node's bytes to one destination through an
 	// Aven's subnet route.
 	KindAvenSubnetFlow = "aven_subnet_flow"
+	// KindAvenExitFlow is the same through an exit route.
+	KindAvenExitFlow = "aven_exit_flow"
 )
 
 // sampleKinds names what each type of reporter may send.
@@ -62,6 +65,7 @@ var sampleKinds = map[ReporterType]map[proto.KarstTrafficAuditKind]string{
 	Aven: {
 		proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_AVEN_USAGE:       KindAvenUsage,
 		proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_AVEN_SUBNET_FLOW: KindAvenSubnetFlow,
+		proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_AVEN_EXIT_FLOW:   KindAvenExitFlow,
 	},
 }
 
@@ -80,6 +84,14 @@ func (s Sample) ReporterType() ReporterType {
 	}
 	return Aven
 }
+
+func isFlow(kind string) bool { return kind == KindAvenSubnetFlow || kind == KindAvenExitFlow }
+
+// host is what sni.rs in karstd sends. A client chooses the name, so nothing
+// that a spreadsheet or terminal could interpret is let through.
+var host = regexp.MustCompile(`^[a-z0-9_][a-z0-9._-]*$`)
+
+func validHost(name string) bool { return len(name) <= 253 && host.MatchString(name) }
 
 // offerInterval is how often a continuing Aven's record is refreshed.
 const offerInterval = time.Hour
@@ -114,13 +126,15 @@ type Sample struct {
 	WindowStart  time.Time `gorm:"not null"`
 	WindowEnd    time.Time `gorm:"not null"`
 
-	// Set on KindAvenSubnetFlow only. The address is stored as the node used
+	// Set on the flow kinds only. The address is stored as the node used
 	// it: names are mutable and belong to whoever displays this.
 	DestinationIP   string `gorm:"size:45;not null;default:''"`
 	DestinationPort uint16 `gorm:"not null;default:0"`
 	Protocol        uint8  `gorm:"not null;default:0"`
 	FirstSeen       *time.Time
 	LastSeen        *time.Time
+	// SNIHost is set on KindAvenExitFlow only, where TLS showed a name.
+	SNIHost string `gorm:"column:sni_host;size:253;not null;default:''"`
 }
 
 func (Sample) TableName() string { return "karst_traffic_audit_samples" }
@@ -354,9 +368,11 @@ func validate(from ReporterType, in *proto.KarstTrafficAuditBatch) error {
 			return fmt.Errorf("%w: source node is not 32 bytes", ErrInvalid)
 		case row.GetBytesIn() > math.MaxInt64 || row.GetBytesOut() > math.MaxInt64:
 			return fmt.Errorf("%w: byte count out of range", ErrInvalid)
-		case kind != KindAvenSubnetFlow && (len(row.GetDstIp()) != 0 || row.GetDstPort() != 0 || row.GetProtocol() != 0 || row.GetFirstSeenUs() != 0 || row.GetLastSeenUs() != 0):
+		case row.GetSniHost() != "" && (kind != KindAvenExitFlow || !validHost(row.GetSniHost())):
+			return fmt.Errorf("%w: host name", ErrInvalid)
+		case !isFlow(kind) && (len(row.GetDstIp()) != 0 || row.GetDstPort() != 0 || row.GetProtocol() != 0 || row.GetFirstSeenUs() != 0 || row.GetLastSeenUs() != 0):
 			return fmt.Errorf("%w: usage row with a destination", ErrInvalid)
-		case kind != KindAvenSubnetFlow:
+		case !isFlow(kind):
 		case len(row.GetDstIp()) != 4 && len(row.GetDstIp()) != 16:
 			return fmt.Errorf("%w: destination is not an address", ErrInvalid)
 		case row.GetDstPort() > math.MaxUint16 || row.GetProtocol() > math.MaxUint8:
@@ -453,6 +469,7 @@ func (s *Store) attribute(ctx context.Context, from Reporter, record batch, rows
 			samples[i].DestinationIP = address.Unmap().String()
 			samples[i].DestinationPort, samples[i].Protocol = uint16(row.GetDstPort()), uint8(row.GetProtocol())
 			samples[i].FirstSeen, samples[i].LastSeen = &first, &last
+			samples[i].SNIHost = row.GetSniHost()
 		}
 	}
 	return samples, nil

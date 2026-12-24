@@ -1346,6 +1346,7 @@ fn run_engine(
                                             gateway_active,
                                             gateway_error.as_deref(),
                                             &installed_routes,
+                                            &engine_ctl.recorded_routes(),
                                         ),
                                         discovery: DiscoveryJson::of(disco_ctl),
                                     }),
@@ -4076,7 +4077,12 @@ fn exit_offer_is_present(route_offers: &[crate::route_offer::Offer], route_id: &
 }
 
 /// One `[[offers]]` row of `karst aven exit list`.
-fn write_exit_offer(out: &mut String, offer: &crate::route_offer::Offer, active: bool) {
+fn write_exit_offer(
+    out: &mut String,
+    offer: &crate::route_offer::Offer,
+    active: bool,
+    recorded: bool,
+) {
     use std::fmt::Write as _;
 
     let _ = writeln!(out, "[[offers]]");
@@ -4095,6 +4101,17 @@ fn write_exit_offer(out: &mut String, offer: &crate::route_offer::Offer, active:
     // operator-visible reason a selected exit is failing closed right now
     // instead of routing.
     let _ = writeln!(out, "offline = {}", offer.aven_offline);
+    // ADR-0082: said here so that it is known before consenting.
+    let _ = writeln!(out, "destinations_may_be_recorded = {recorded}");
+}
+
+/// What `ExitUse` adds to its answer for an exit that may record.
+fn exit_recording_notice(recorded: &[String], route_id: &str) -> &'static str {
+    if recorded.iter().any(|id| id == route_id) {
+        "destinations_may_be_recorded = true\n"
+    } else {
+        ""
+    }
 }
 
 /// Handle the three local-consent commands against the current authenticated
@@ -4146,9 +4163,10 @@ fn exit_node_command(
                 let offered = exit_offer_is_present(&config.route_offers, route_id);
                 let _ = writeln!(out, "selected_offered = {offered}");
             }
+            let recorded = engine.recorded_routes();
             for offer in config.route_offers.iter().filter(eligible) {
                 let active = installed && selected.as_deref() == Some(offer.route_id.as_str());
-                write_exit_offer(&mut out, offer, active);
+                write_exit_offer(&mut out, offer, active, recorded.contains(&offer.route_id));
             }
             out
         }
@@ -4170,13 +4188,14 @@ fn exit_node_command(
             if let Err(error) = state.select(route_id) {
                 return format!("error = {:?}\n", error.to_string());
             }
+            let notice = exit_recording_notice(&engine.recorded_routes(), route_id);
             // #591: when another exit's gateway still owns the default prefix
             // in the running config, routing to it now would send this
             // node's traffic to the wrong exit. The refresh loop rebuilds the
             // config for the new selection on its next tick and applies it.
             if !exit_owned_by(config, route_id) {
                 state.request_apply();
-                return format!("selected = {route_id:?}\napplying = true\n");
+                return format!("selected = {route_id:?}\napplying = true\n{notice}");
             }
             if let Err(error) = reconcile_exit(
                 routes,
@@ -4189,7 +4208,7 @@ fn exit_node_command(
             ) {
                 return format!("error = {:?}\n", error.to_string());
             }
-            format!("selected = {route_id:?}\n")
+            format!("selected = {route_id:?}\n{notice}")
         }
         ipc::Command::ExitDisable => {
             let Some(selection) = selection else {
@@ -5838,6 +5857,9 @@ struct RouteJson {
     active: bool,
     /// ADR-0074 (issue #629): see `exit_node_command`'s `ExitList` arm.
     offline: bool,
+    /// An Aven may record which destinations this device reaches through it
+    /// (ADR-0082). To be shown before asking for consent to an exit.
+    destinations_may_be_recorded: bool,
 }
 
 fn routing_json(
@@ -5847,6 +5869,7 @@ fn routing_json(
     gateway_active: bool,
     gateway_error: Option<&str>,
     installed_routes: &std::collections::BTreeSet<(std::net::IpAddr, u8)>,
+    recorded: &[String],
 ) -> RoutingJson {
     let active_exit = active_exit_route(config, selected_exit, exit_route_installed);
     let routes = config
@@ -5879,6 +5902,7 @@ fn routing_json(
                 keep_route: offer.keep_route,
                 active,
                 offline: offer.aven_offline,
+                destinations_may_be_recorded: recorded.contains(&offer.route_id),
             }
         })
         .collect();
@@ -6853,7 +6877,10 @@ fn refresh_netmap(
             }
             // ADR-0082, only while there is nothing else to do: the netmap
             // comes first, and one batch per quiet tick is plenty.
-            engine.set_recorded_networks(client.traffic_audit_recorded());
+            engine.set_recorded_networks(
+                client.traffic_audit_recorded(),
+                client.traffic_audit_recorded_routes(),
+            );
             if let Some((auditor, _)) = &mut audit {
                 engine.set_audit_scopes(client.traffic_audit_scopes());
                 auditor.collect(client.traffic_audit_role(), || {
@@ -8126,6 +8153,7 @@ mod route_tests {
                 false,
                 None,
                 &BTreeSet::new(),
+                &[],
             ),
             discovery: super::DiscoveryJson {
                 reflectors: 1,
@@ -8180,7 +8208,15 @@ mod route_tests {
         assert_eq!(rows.len(), 1);
         assert!(rows[0].contains("offline = true"));
 
-        let json = super::routing_json(&cfg, Some("exit-eu"), false, false, None, &BTreeSet::new());
+        let json = super::routing_json(
+            &cfg,
+            Some("exit-eu"),
+            false,
+            false,
+            None,
+            &BTreeSet::new(),
+            &[],
+        );
         assert!(json.routes[0].offline);
 
         let engine = one_peer_engine(None);
@@ -8245,17 +8281,26 @@ mod route_tests {
         assert!(rows[0].contains(r#"name = "aven-demo-exit-or""#));
         assert!(!rows[1].contains("name ="));
 
-        let json = super::routing_json(&cfg, None, false, false, None, &BTreeSet::new());
+        let recorded = [cfg.route_offers[0].route_id.clone()];
+        let json = super::routing_json(&cfg, None, false, false, None, &BTreeSet::new(), &recorded);
+        assert!(json.routes[0].destinations_may_be_recorded);
+        assert!(!json.routes[1].destinations_may_be_recorded);
+        let notice = super::exit_recording_notice(&recorded, &cfg.route_offers[0].route_id);
+        assert_eq!(notice, "destinations_may_be_recorded = true\n");
+        let other = super::exit_recording_notice(&recorded, &cfg.route_offers[1].route_id);
+        assert_eq!(other, "");
         let value = serde_json::to_value(&json).expect("serialize");
         assert_eq!(value["routes"][0]["name"], "aven-demo-exit-or");
         assert!(value["routes"][1].get("name").is_none());
 
         // `karst aven exit list`, the CLI's way to pick one.
         let mut rows = String::new();
-        super::write_exit_offer(&mut rows, &cfg.route_offers[0], false);
+        super::write_exit_offer(&mut rows, &cfg.route_offers[0], false, true);
+        assert!(rows.contains("destinations_may_be_recorded = true"));
         assert!(rows.contains(r#"name = "aven-demo-exit-or""#));
         let mut unnamed = String::new();
-        super::write_exit_offer(&mut unnamed, &cfg.route_offers[1], false);
+        super::write_exit_offer(&mut unnamed, &cfg.route_offers[1], false, false);
+        assert!(unnamed.contains("destinations_may_be_recorded = false"));
         assert!(!unnamed.contains("name ="));
     }
 

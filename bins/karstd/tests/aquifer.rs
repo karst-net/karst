@@ -4465,6 +4465,102 @@ fn an_aven_reports_what_each_node_sent_through_it() {
     assert_eq!(reporters[0]["Type"], "aven", "{last}");
 }
 
+/// ADR-0082: an exit Aven whose exit an administrator asked to have audited
+/// reports the host name a real TLS client sends, here in a `ClientHello` too
+/// long for one packet. The device can learn that before consenting.
+#[test]
+#[ignore = "needs root, network namespaces and a Go toolchain"]
+fn an_exit_aven_reports_the_hosts_a_node_asked_for() {
+    if !have_prerequisites() {
+        return;
+    }
+    let (mut net, _pins, _ca) = start_routing_topology_with(
+        "exitaudit",
+        "\n[traffic_audit]\nspool_dir = \"audit\"\nwindow_secs = 10\n",
+        &["--usage-audit", "--audit", "0.0.0.0/0"].map(str::to_owned),
+    );
+    let aven_handle = fixture_handle_for(&overlay_peer_address(&net, "b", NS_B));
+    assert!(fixture_create_route(&RouteOfferBody {
+        route_id: "internet",
+        prefix: "0.0.0.0/0",
+        aven_handle: &aven_handle,
+        metric: 100,
+        masquerade: true,
+        keep_route: false,
+        enabled: None,
+    }));
+    let sock = net.dir.join("run").join("b.sock");
+    let exit = |args: &[&str]| {
+        let out = Command::new("ip")
+            .args(["netns", "exec", NS_B, &bin("karst"), "aven", "exit"])
+            .args(args)
+            .args(["--socket", &sock.to_string_lossy()])
+            .output()
+            .expect("run `karst aven exit`");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let disclosed = "destinations_may_be_recorded = true";
+    wait_for(
+        &net,
+        "the exit to be offered as one that may be recorded",
+        Duration::from_secs(30),
+        || exit(&["list"]).contains(disclosed),
+    );
+    wait_for(
+        &net,
+        "node A to learn that it is an Aven",
+        Duration::from_secs(30),
+        || net.log("a.log").contains("reporting per-node usage"),
+    );
+    let consent = exit(&["use", "internet"]);
+    assert!(
+        consent.contains("selected") && consent.contains(disclosed),
+        "{consent}"
+    );
+
+    // It need not answer in TLS: the client has sent its hello by then.
+    let listener = format!(
+        "import socket,time\n\
+         s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\n\
+         s.bind(('{DEST_HOST}',22)); s.listen(8)\n\
+         while True:\n c,_=s.accept(); time.sleep(0.5); c.sendall(b'not TLS'); c.close()\n"
+    );
+    net.spawn_service(NS_DEST, "python3", &["-c", &listener], "listener.log");
+    let connect = format!(
+        "import socket,ssl,sys\n\
+         c=ssl._create_unverified_context()\n\
+         c.set_alpn_protocols(['x'*200+str(i) for i in range(8)])\n\
+         s=socket.create_connection(('{DEST_HOST}',22),timeout=5)\n\
+         try: c.wrap_socket(s,server_hostname='Audited.Example')\n\
+         except ssl.SSLError: sys.exit(0)\n"
+    );
+    wait_for(
+        &net,
+        "node B to reach a host through the exit",
+        Duration::from_secs(30),
+        || sh(&["ip", "netns", "exec", NS_B, "python3", "-c", &connect]),
+    );
+    let flows = || -> Vec<serde_json::Value> {
+        let usage = fixture_usage();
+        let samples = usage["samples"].as_array().cloned().unwrap_or_default();
+        samples
+            .into_iter()
+            .filter(|s| s["Kind"] == "aven_exit_flow" && s["SNIHost"] == "audited.example")
+            .collect()
+    };
+    wait_for(
+        &net,
+        "the host name to be reported",
+        Duration::from_secs(40),
+        || !flows().is_empty(),
+    );
+    for flow in flows() {
+        assert_eq!(flow["DestinationIP"], DEST_HOST, "{flow}");
+        assert_eq!(flow["DestinationPort"], 22, "{flow}");
+        assert!(flow["BytesIn"].as_u64() > Some(1600), "{flow}");
+    }
+}
+
 fn fixture_usage() -> serde_json::Value {
     let url = format!("http://{IP_PUB}:{CONTROL_PORT}/usage");
     let out = Command::new("ip")

@@ -488,3 +488,35 @@ func TestDestinationsAreAcceptedOnlyWhereTheyBelong(t *testing.T) {
 		require.ErrorIs(t, e.send(t, "aven", window(1, epoch0, r)), ErrInvalid, name)
 	}
 }
+
+func exitRow(seed byte, mapping string, host string) *proto.KarstTrafficAuditRow {
+	r := flowRow(seed, mapping, netip.MustParseAddr("203.0.113.7"), 443)
+	r.Kind = proto.KarstTrafficAuditKind_KARST_TRAFFIC_AUDIT_KIND_AVEN_EXIT_FLOW
+	r.SniHost = host
+	return r
+}
+
+func TestHostNamesAreStoredFilteredAndChecked(t *testing.T) {
+	e := newEnv(t)
+	account := e.mapping(t, "a")
+	_, err := e.OfferAven(context.Background(), "aven", "a")
+	require.NoError(t, err)
+	longest := strings.Repeat("a", 253)
+	require.NoError(t, e.send(t, "aven", window(1, epoch0, exitRow(1, account, "a.example"), exitRow(1, account, longest), exitRow(1, account, ""))))
+	require.Len(t, e.list(t, "a"), 3)
+	q := e.lastDay("a")
+	q.SNIHost = "a.example"
+	samples, _, err := e.List(context.Background(), q)
+	require.NoError(t, err)
+	require.Len(t, samples, 1)
+	require.Equal(t, KindAvenExitFlow, samples[0].Kind)
+	require.Equal(t, "a.example", samples[0].SNIHost)
+	require.Equal(t, Aven, samples[0].ReporterType())
+
+	for _, host := range []string{"A.example", "-x", "=cmd", "a b", "a\n", "\u00e9.example", longest + "a"} {
+		require.ErrorIs(t, e.send(t, "aven", window(2, epoch0, exitRow(1, account, host))), ErrInvalid, host)
+	}
+	subnet := flowRow(1, account, netip.MustParseAddr("10.0.0.5"), 443)
+	subnet.SniHost = "a.example"
+	require.ErrorIs(t, e.send(t, "aven", window(2, epoch0, subnet)), ErrInvalid)
+}

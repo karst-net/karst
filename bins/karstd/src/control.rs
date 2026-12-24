@@ -427,6 +427,8 @@ pub struct Client {
     traffic_audit_scopes: Vec<pb::KarstTrafficAuditScope>,
     /// Networks where Avens may record this node's own destinations.
     traffic_audit_recorded: Vec<String>,
+    /// The offered routes that lead there.
+    traffic_audit_recorded_routes: Vec<String>,
     /// Notified whenever the held connection's reader task decodes a push
     /// envelope. Outlives any one `Connection` — created once here and handed
     /// to every `Connection::open` call — so a caller `select!`ing on it does
@@ -657,6 +659,7 @@ impl Client {
             traffic_audit_role: crate::traffic_audit::Role::Unknown,
             traffic_audit_scopes: Vec::new(),
             traffic_audit_recorded: Vec::new(),
+            traffic_audit_recorded_routes: Vec::new(),
             pushed: Arc::new(tokio::sync::Notify::new()),
             push_telemetry: Arc::new(karst_control_client::transport::PushTelemetry::default()),
             sync_timeout: SYNC_TIMEOUT,
@@ -716,6 +719,12 @@ impl Client {
     #[must_use]
     pub fn traffic_audit_recorded(&self) -> &[String] {
         &self.traffic_audit_recorded
+    }
+
+    /// The IDs of the offered routes that lead to them.
+    #[must_use]
+    pub fn traffic_audit_recorded_routes(&self) -> &[String] {
+        &self.traffic_audit_recorded_routes
     }
 
     /// Whether [`Self::upload_traffic_audit`] can be called now.
@@ -1513,6 +1522,7 @@ impl Client {
         });
         let audit_scopes = resp.traffic_audit_scopes.clone();
         let audit_recorded = resp.traffic_audit_recorded_cidrs.clone();
+        let audit_recorded_routes = resp.traffic_audit_recorded_route_ids.clone();
         // Extracted before `resp` is consumed below, the same way
         // `compliance_schema` is -- `Netmap` never tracks live compliance
         // state itself; `to_wire_full`'s own hardcoded zeros are why ("never
@@ -1536,6 +1546,7 @@ impl Client {
                     self.traffic_audit_scopes = audit_scopes;
                 }
                 self.traffic_audit_recorded = audit_recorded;
+                self.traffic_audit_recorded_routes = audit_recorded_routes;
                 self.compliance_ingestion_schema = compliance_schema;
                 self.compliance_permit_schema = permit_schema;
                 self.permit_context = permit_context;

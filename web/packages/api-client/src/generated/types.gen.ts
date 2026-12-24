@@ -185,7 +185,7 @@ export type TrafficAuditGap = {
     start: string;
     end: string;
     /**
-     * not_received: no report covers this period. unclean_restart: the reporter stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing. destinations_omitted: there were too many destinations to keep, so some aven_subnet_flow records are missing.
+     * not_received: no report covers this period. unclean_restart: the reporter stopped without saving its last counts. clock: its clock moved, so times are approximate. rejected_batch: an earlier report was refused and its records are missing. destinations_omitted: there were too many destinations to keep, so some aven_subnet_flow or aven_exit_flow records are missing.
      */
     reasons: Array<'not_received' | 'unclean_restart' | 'clock' | 'rejected_batch' | 'destinations_omitted' | 'unknown'>;
 };
@@ -210,9 +210,9 @@ export type TrafficAuditReporter = {
 
 export type TrafficAuditRecord = {
     /**
-     * Bytes in an aven_subnet_flow record are also part of the same node's aven_usage record.
+     * Bytes in an aven_subnet_flow or aven_exit_flow record are also part of the same node's aven_usage record.
      */
-    kind: 'estavelle_usage' | 'aven_usage' | 'aven_subnet_flow';
+    kind: 'estavelle_usage' | 'aven_usage' | 'aven_subnet_flow' | 'aven_exit_flow';
     reporter_type: 'estavelle' | 'aven';
     /**
      * An Estavelle's registry ID, or an Aven's node ID.
@@ -240,7 +240,7 @@ export type TrafficAuditRecord = {
      */
     bytes_out: string;
     /**
-     * The address as the node used it. This and the fields below are present on aven_subnet_flow records only.
+     * The address as the node used it. This and the fields below are present on aven_subnet_flow and aven_exit_flow records only.
      */
     destination_ip?: string;
     /**
@@ -259,6 +259,10 @@ export type TrafficAuditRecord = {
      * Last packet within the window
      */
     last_seen?: string;
+    /**
+     * On aven_exit_flow records only: the server name in the TLS handshake, as the client claimed it. Absent for other protocols, including HTTP/3. With Encrypted Client Hello it can be the name of a shared front end.
+     */
+    sni_host?: string;
 };
 
 export type TrafficAuditExport = {
@@ -6421,11 +6425,15 @@ export type ListTrafficAuditData = {
          * One Estavelle or Aven.
          */
         reporter_id?: string;
-        kind?: 'estavelle_usage' | 'aven_usage' | 'aven_subnet_flow';
+        kind?: 'estavelle_usage' | 'aven_usage' | 'aven_subnet_flow' | 'aven_exit_flow';
         /**
-         * One exact address. Only aven_subnet_flow records have destinations.
+         * One exact address. Only aven_subnet_flow and aven_exit_flow records have destinations.
          */
         destination_ip?: string;
+        /**
+         * One exact host name.
+         */
+        sni_host?: string;
         destination_port?: number;
         limit?: number;
         /**
@@ -6466,11 +6474,15 @@ export type ExportTrafficAuditData = {
          * One Estavelle or Aven.
          */
         reporter_id?: string;
-        kind?: 'estavelle_usage' | 'aven_usage' | 'aven_subnet_flow';
+        kind?: 'estavelle_usage' | 'aven_usage' | 'aven_subnet_flow' | 'aven_exit_flow';
         /**
-         * One exact address. Only aven_subnet_flow records have destinations.
+         * One exact address. Only aven_subnet_flow and aven_exit_flow records have destinations.
          */
         destination_ip?: string;
+        /**
+         * One exact host name.
+         */
+        sni_host?: string;
         destination_port?: number;
     };
     url: '/traffic-audit/export';
