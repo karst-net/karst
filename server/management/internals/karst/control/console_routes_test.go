@@ -680,6 +680,13 @@ func consoleRouter(t *testing.T) *mux.Router {
 	permissionsManager := permissions.NewManager(s)
 	domainManager := meshdomainmanager.NewManager(s, am, permissionsManager)
 
+	// The fixture account operates the deployment, so its administrator may
+	// also change the deployment-wide settings (regions, ephemeral anchors,
+	// scaling mode). A tenant admin's refusal is covered in
+	// karstapi's operator_test.go.
+	karstapi.SetOperatorAccounts([]string{consoleAccountID})
+	t.Cleanup(func() { karstapi.SetOperatorAccounts(nil) })
+
 	router := mux.NewRouter()
 	karstapi.RegisterEndpoints(nodes, am, am, auditLog, policyStore, relayStore,
 		bedrockStore, bedrockLog, am, permissionsManager, domainManager, nil, nil, "", knownEventsStore,

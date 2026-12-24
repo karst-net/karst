@@ -36,6 +36,7 @@ import (
 	"go.opentelemetry.io/otel"
 
 	"github.com/netbirdio/netbird/management/cmd"
+	karstapi "github.com/netbirdio/netbird/management/internals/karst/api"
 	"github.com/netbirdio/netbird/management/internals/karst/bedrock"
 	"github.com/netbirdio/netbird/management/internals/karst/bootstrap"
 	"github.com/netbirdio/netbird/management/internals/karst/ephemeralanchor"
@@ -108,6 +109,15 @@ const karstAllowedRegionsEnv = "KARST_ALLOWED_REGIONS_FILE"
 // any zone — the identical fail-closed default karstAllowedRegionsEnv's own
 // doc comment describes, not a special case.
 const karstEphemeralAnchorsEnv = "KARST_EPHEMERAL_ANCHORS_FILE"
+
+// karstOperatorAccountsEnv names the accounts that operate this deployment,
+// as a comma-separated list of account ids. Owners and admins of these
+// accounts, acting in their own account, are the only callers who may
+// change the settings every tenant shares over the API: the region
+// allowlist, the ephemeral anchors and their schedule, and the scaling
+// mode (ADR-0033 tenant isolation). Unset means nobody may change them
+// over the API; the two *_FILE settings above still apply at boot.
+const karstOperatorAccountsEnv = "KARST_OPERATOR_ACCOUNTS"
 
 // karstScalerAdvisorURLEnv names ADR-0045 §7 Phase 1 PR 5's own
 // server-to-server dial target: where karst-scaler advise's own loopback
@@ -267,6 +277,17 @@ func main() {
 		fmt.Fprintf(os.Stderr, "karst: %v\n", err)
 		os.Exit(1)
 	}
+	operatorAccounts, err := karstapi.ParseOperatorAccounts(os.Getenv(karstOperatorAccountsEnv))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "karst: %s: %v\n", karstOperatorAccountsEnv, err)
+		os.Exit(1)
+	}
+	if len(operatorAccounts) == 0 {
+		log.Infof("karst: %s is unset, so regions, ephemeral anchors and the scaling mode cannot be changed over the API", karstOperatorAccountsEnv)
+	} else {
+		log.Infof("karst: %d operator account(s) may change deployment-wide settings", len(operatorAccounts))
+	}
+	karstapi.SetOperatorAccounts(operatorAccounts)
 	scalerAdvisorURL := strings.TrimSuffix(os.Getenv(karstScalerAdvisorURLEnv), "/")
 	estavelleAllocateControlAPIBase := strings.TrimSuffix(os.Getenv(karstEstavelleAllocateControlAPIBaseEnv), "/")
 	estavelleAllocateControlAPICACertPEM := os.Getenv(karstEstavelleAllocateControlAPICACertPEMEnv)

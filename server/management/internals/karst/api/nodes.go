@@ -655,8 +655,8 @@ type regionAllowReadWriter interface {
 // ephemeralAnchorReadWriter is the ADR-0045 §4d ephemeral-anchor editor
 // surface -- a future console editor's CRUD, and the surface
 // bins/karst-anchor-scheduler polls (a UserRoleAdvisor-scoped PAT reaches
-// this cleanly: like /regions above, this route carries only the blanket
-// KarstControl auth check below, no extra per-handler role check).
+// the reads cleanly: like /regions above, GET carries only the blanket
+// KarstControl auth check below; writes add requireDeploymentOperator).
 type ephemeralAnchorReadWriter interface {
 	Anchors(ctx context.Context) ([]ephemeralanchor.AnchorEntry, error)
 	AddAnchor(ctx context.Context, entry ephemeralanchor.AnchorEntry) error
@@ -3147,7 +3147,10 @@ type ephemeralAnchorSchedule struct {
 // deployment-wide region allowlist (package regionallow) -- the same
 // list/create/delete shape as locationsList/locationsCreate/
 // locationsDelete, keyed by the pair's own natural (provider, region) key
-// rather than a generated id.
+// rather than a generated id. Unlike locations, this list is shared by
+// every tenant, so the writes also require requireDeploymentOperator: a
+// tenant's own admin grant is not enough to change another tenant's
+// allowlist (ADR-0033).
 func (h *handler) regionsList(w http.ResponseWriter, r *http.Request) {
 	if _, err := nbcontext.GetUserAuthFromContext(r.Context()); err != nil {
 		util.WriteError(r.Context(), err, w)
@@ -3182,6 +3185,10 @@ func (h *handler) regionsCreate(w http.ResponseWriter, r *http.Request) {
 		util.WriteError(r.Context(), err, w)
 		return
 	}
+	if err := requireDeploymentOperator(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
 	if h.regions == nil {
 		util.WriteError(r.Context(), status.Errorf(status.PreconditionFailed, "region allowlist store is not configured"), w)
 		return
@@ -3209,6 +3216,10 @@ func (h *handler) regionsDelete(w http.ResponseWriter, r *http.Request) {
 		util.WriteError(r.Context(), err, w)
 		return
 	}
+	if err := requireDeploymentOperator(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
 	if h.regions == nil {
 		util.WriteError(r.Context(), status.Errorf(status.PreconditionFailed, "region allowlist store is not configured"), w)
 		return
@@ -3228,7 +3239,9 @@ func (h *handler) regionsDelete(w http.ResponseWriter, r *http.Request) {
 // §4d's ephemeral-anchor list and duty-cycle schedule (package
 // ephemeralanchor) -- the same list/create/delete shape regionsList/
 // regionsCreate/regionsDelete use above, keyed by each anchor's own
-// natural label rather than a generated id.
+// natural label rather than a generated id. Reads stay open to any
+// KarstControl reader (bins/karst-anchor-scheduler polls them with an
+// Advisor PAT); writes require requireDeploymentOperator, as for regions.
 func (h *handler) ephemeralAnchorsList(w http.ResponseWriter, r *http.Request) {
 	if _, err := nbcontext.GetUserAuthFromContext(r.Context()); err != nil {
 		util.WriteError(r.Context(), err, w)
@@ -3251,6 +3264,10 @@ func (h *handler) ephemeralAnchorsList(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) ephemeralAnchorsCreate(w http.ResponseWriter, r *http.Request) {
 	if _, err := nbcontext.GetUserAuthFromContext(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
+	if err := requireDeploymentOperator(r.Context()); err != nil {
 		util.WriteError(r.Context(), err, w)
 		return
 	}
@@ -3279,6 +3296,10 @@ func (h *handler) ephemeralAnchorsCreate(w http.ResponseWriter, r *http.Request)
 }
 func (h *handler) ephemeralAnchorsDelete(w http.ResponseWriter, r *http.Request) {
 	if _, err := nbcontext.GetUserAuthFromContext(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
+	if err := requireDeploymentOperator(r.Context()); err != nil {
 		util.WriteError(r.Context(), err, w)
 		return
 	}
@@ -3317,6 +3338,10 @@ func (h *handler) ephemeralAnchorsScheduleSet(w http.ResponseWriter, r *http.Req
 		util.WriteError(r.Context(), err, w)
 		return
 	}
+	if err := requireDeploymentOperator(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
 	if h.ephemeralAnchors == nil {
 		util.WriteError(r.Context(), status.Errorf(status.PreconditionFailed, "ephemeral anchor store is not configured"), w)
 		return
@@ -3347,10 +3372,10 @@ type scalingModeWire struct {
 // karstAuthorization's blanket module-Read gate: both the console's NOC
 // view and karst-scaler's own tick (authenticated as whatever role its
 // PAT belongs to) need to read this with no elevated role, the same way
-// nocComponents itself needs none. PUT is admin-only purely through that
-// same middleware's Update-operation check -- regionsCreate/
-// regionsDelete/ephemeralAnchorsScheduleSet rely on it identically, with
-// no second handler-level check.
+// nocComponents itself needs none. PUT needs that middleware's
+// Update-operation check and, because this one value is shared by every
+// tenant, requireDeploymentOperator as well -- the same second check
+// regionsCreate/regionsDelete and every ephemeral-anchor write make.
 func (h *handler) scalingModeGet(w http.ResponseWriter, r *http.Request) {
 	if _, err := nbcontext.GetUserAuthFromContext(r.Context()); err != nil {
 		util.WriteError(r.Context(), err, w)
@@ -3370,6 +3395,10 @@ func (h *handler) scalingModeGet(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) scalingModeSet(w http.ResponseWriter, r *http.Request) {
 	if _, err := nbcontext.GetUserAuthFromContext(r.Context()); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
+	if err := requireDeploymentOperator(r.Context()); err != nil {
 		util.WriteError(r.Context(), err, w)
 		return
 	}

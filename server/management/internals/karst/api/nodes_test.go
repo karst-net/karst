@@ -2305,10 +2305,14 @@ func TestNOCRouteComponentCarriesEgressAndIngress(t *testing.T) {
 // TestScalingModeDefaultsToAutomatedAndRoundTrips covers issue #380: GET
 // needs no elevated role beyond karstAuthorization's own module-Read
 // gate (NOC here, standing in for the console's NOC view or
-// karst-scaler's own tick), PUT is admin-only through that same
-// middleware's Update-operation check, and an invalid mode value is
+// karst-scaler's own tick), PUT needs that same middleware's
+// Update-operation check plus an operator account, and an invalid mode value is
 // rejected rather than silently stored.
 func TestScalingModeDefaultsToAutomatedAndRoundTrips(t *testing.T) {
+	// The scaling mode is shared by every tenant, so only an operator
+	// account may set it (see operator_test.go for the tenant case).
+	SetOperatorAccounts([]string{"account-a"})
+	t.Cleanup(func() { SetOperatorAccounts(nil) })
 	db, err := gorm.Open(sqlite.Open("file:scaling-mode-api?mode=memory&cache=shared"), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
 	scalingModeStore, err := scalingmode.NewStore(db)

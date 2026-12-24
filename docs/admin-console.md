@@ -264,8 +264,10 @@ name-based migration is performed.
   deployment-wide setting, defaulting to `automated` so every existing
   `karst-scaler drive` deployment keeps today's behavior on upgrade. `GET`
   needs no elevated role beyond the blanket module-Read gate every
-  read-capable console role already has; `PUT` is admin-only through that
-  same gate's Update check. `karst-scaler drive` fetches it fresh every
+  read-capable console role already has; `PUT` needs that same gate's
+  Update check and an owner or admin of an account listed in
+  `KARST_OPERATOR_ACCOUNTS`, because every tenant shares this one value.
+  The region allowlist and ephemeral-anchor writes have the same rule. `karst-scaler drive` fetches it fresh every
   tick and fails that tick closed (logs and retries next tick, actuating
   neither mode) if the fetch fails or the value is unrecognized, rather
   than guessing a stale mode. No console settings UI for this yet — a
