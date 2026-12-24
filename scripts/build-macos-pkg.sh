@@ -69,11 +69,29 @@
 # Either identity may be left unset and will then be looked up in the keychain.
 # Notarization runs only if all three notary variables are set: it is slow and
 # rate-limited, so a per-push notarization queue is a per-push wait.
+#
+# ## Two phases
+#
+# With no phase flag this does everything in one run, which is what a
+# developer at their own Mac wants. CI splits it in two so the Apple
+# credentials are never in reach of the compile:
+#
+#   --stage-only   compile and stage the unsigned tree under dist/macos, then
+#                  stop. This runs every dependency's `build.rs`, proc macros
+#                  and SwiftPM's own build, so it must run before the signing
+#                  keychain exists and with no Apple secret in its environment.
+#   --from-stage   take that staged tree and only sign, package, notarize and
+#                  hash it. Nothing is compiled, so no dependency's build code
+#                  runs while the keychain is open.
+#
+# `--require-signing` applies to whichever phase signs: pass it with
+# `--from-stage` (or with no phase flag), not with `--stage-only`.
 
 set -euo pipefail
 
 arch=""
 require_signing=0
+phase=all
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch)
@@ -88,8 +106,18 @@ while [ $# -gt 0 ]; do
       require_signing=1
       shift
       ;;
+    --stage-only)
+      [ "$phase" = all ] || { echo "error: --stage-only and --from-stage are exclusive" >&2; exit 2; }
+      phase=stage-only
+      shift
+      ;;
+    --from-stage)
+      [ "$phase" = all ] || { echo "error: --stage-only and --from-stage are exclusive" >&2; exit 2; }
+      phase=from-stage
+      shift
+      ;;
     *)
-      echo "usage: $0 --arch <arm64|x86_64> [--require-signing]" >&2
+      echo "usage: $0 --arch <arm64|x86_64> [--require-signing] [--stage-only | --from-stage]" >&2
       exit 2
       ;;
   esac
@@ -99,7 +127,7 @@ case "$arch" in
   arm64)  rust_target=aarch64-apple-darwin ;;
   x86_64) rust_target=x86_64-apple-darwin ;;
   *)
-    echo "usage: $0 --arch <arm64|x86_64> [--require-signing]" >&2
+    echo "usage: $0 --arch <arm64|x86_64> [--require-signing] [--stage-only | --from-stage]" >&2
     echo "error: --arch is required and must be arm64 or x86_64" >&2
     exit 2
     ;;
@@ -160,149 +188,164 @@ bundle_version="$(date -u +%Y%m%d%H%M%S)"
 # routing lockdown, tracked as its own follow-up rather than blocking this.
 dist="$root/dist/macos"
 stage_status="$dist/root-status-$arch"
-rm -rf "$stage_status"
-mkdir -p "$dist" \
-  "$stage_status/Applications" "$stage_status/Library/LaunchAgents" \
-  "$stage_status/usr/local/bin"
-
-cp "$root/packaging/macos/uninstall.sh" "$stage_status/usr/local/bin/karst-uninstall"
-chmod 0755 "$stage_status/usr/local/bin/karst-uninstall"
-
-# ── the menu-bar status app (Swift) ─────────────────────────────────────────
-#
-# One `--arch` rather than two: a single-arch `swift build` lands its binary
-# under `.build/<arch>-apple-macosx/release/`, not the `.build/apple/...`
-# layout a multi-arch (`--arch` passed twice) build uses for its fat binary.
-# `--show-bin-path` asks SwiftPM for that directory directly instead of this
-# script hardcoding a path that is a SwiftPM implementation detail.
-echo "==> building KarstStatus ($arch)"
-(cd "$root/packaging/macos/KarstStatus" && swift build -c release --arch "$arch" "${swift_build_flags[@]}")
-status_bin_dir="$(cd "$root/packaging/macos/KarstStatus" && swift build -c release --arch "$arch" "${swift_build_flags[@]}" --show-bin-path)"
-status_bin="$status_bin_dir/KarstStatus"
-[ -x "$status_bin" ] \
-  || { echo "error: KarstStatus build did not produce $status_bin" >&2; exit 1; }
-lipo -info "$status_bin"
-
 app="$stage_status/Applications/Karst.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$status_bin" "$app/Contents/MacOS/KarstStatus"
-chmod 0755 "$app/Contents/MacOS/KarstStatus"
-cp "$root/packaging/macos/KarstStatus/Info.plist" "$app/Contents/Info.plist"
-# The template ships "0.0.0" — see its own comment.
-# CFBundleShortVersionString is the human-readable marketing version
-# (Gatekeeper/Spotlight read this one); CFBundleVersion is the
-# always-increasing build identifier sysextd's own replace-logic needs —
-# see bundle_version's own comment for why these can't share a value.
-# Preserve prerelease labels for the UI; Apple's marketing version is numeric.
-"$root/scripts/macos-app-version.sh" "$app/Contents/Info.plist" "$version" "$bundle_version"
-
-cp "$root/packaging/macos/dev.karst.karststatus.plist" "$stage_status/Library/LaunchAgents/"
-chmod 0644 "$stage_status/Library/LaunchAgents/dev.karst.karststatus.plist"
-
-# ── the packet-tunnel system extension (Swift) ───────────────────────────────
-#
-# ADR-0026 item 7. A system extension ships embedded inside its host app's
-# bundle — Apple's own distribution requirement, not a Karst layout choice —
-# at Contents/Library/SystemExtensions/<bundle-id>.systemextension/, which is
-# why this stages into $app rather than a component of its own. Built and
-# staged the same way KarstStatus is above: single-`--arch` swift build,
-# `--show-bin-path` for the binary, the Info.plist template version-patched
-# with `plutil -replace`.
-#
-# `karst-ffi` first (ADR-0029/ADR-0030): KarstPacketTunnel's own Package.swift
-# links `libkarst_ffi.a` via `KARST_FFI_LIB_DIR`
-# (Sources/KarstFFI/karst_ffi.swift's own header comment has the full
-# reasoning), which `swift build` below needs already built and pointed at,
-# not produced as a side effect of building the Swift target itself.
-# `--features network-extension` even though the *committed* Swift bindings
-# (generated on Linux, without it — same file's header comment again) only
-# cover `enroll_invitation` today: the extra compiled symbols this adds
-# (`EngineHandle`) are simply unreferenced until a future regeneration adds
-# their Swift side, and an unreferenced symbol in a static library links
-# fine — only a *missing* one would break this build.
-#
-# `MACOSX_DEPLOYMENT_TARGET` matches Package.swift's `.macOS(.v13)` and
-# Distribution.xml's `<os-version min="13.0"/>` — without it, `rustc`/`cc`
-# target whichever SDK version this runner's Xcode happens to default to
-# (14.5 as of the runner this was first verified against), and `swift
-# build`'s own link step warns, once per object file in `libkarst_ffi.a`,
-# that each one "was built for newer 'macOS' version ... than being linked."
-# Harmless — nothing here actually requires macOS 14 API surface — but
-# noisy enough (500+ lines, one per compilation unit `aws-lc-sys` produces)
-# to bury a real warning if one ever appears alongside it.
-echo "==> building karst-ffi ($arch)"
-(cd "$root" && MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release \
-    --target "$rust_target" --package karst-ffi --features network-extension)
-export KARST_FFI_LIB_DIR="$root/target/$rust_target/release"
-
-# The `karst` CLI: the local administrator's exit-node consent path, and
-# status/bugreport against the extension's embedded engine (ADR-0036). It
-# talks to the extension's root-only admin socket, so it is only useful under
-# sudo; it is not a daemon and installs no LaunchDaemon.
-echo "==> building karst CLI ($arch)"
-(cd "$root" && MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release \
-    --target "$rust_target" --package karst-cli)
-cp "$root/target/$rust_target/release/karst" "$stage_status/usr/local/bin/karst"
-chmod 0755 "$stage_status/usr/local/bin/karst"
-
-echo "==> building KarstPacketTunnel ($arch)"
-(cd "$root/packaging/macos/KarstPacketTunnel" && swift build -c release --arch "$arch" "${swift_build_flags[@]}")
-packettunnel_bin_dir="$(cd "$root/packaging/macos/KarstPacketTunnel" && swift build -c release --arch "$arch" "${swift_build_flags[@]}" --show-bin-path)"
-packettunnel_bin="$packettunnel_bin_dir/KarstPacketTunnel"
-[ -x "$packettunnel_bin" ] \
-  || { echo "error: KarstPacketTunnel build did not produce $packettunnel_bin" >&2; exit 1; }
-lipo -info "$packettunnel_bin"
-
-# `dev.karst.packettunnel` — KarstPacketTunnel/Info.plist's own
-# `CFBundleIdentifier` — is this bundle's directory name too: macOS requires
-# a system extension's bundle to be named `<bundle-id>.systemextension`
-# exactly, not merely to declare that identifier inside its Info.plist.
 systemextension="$app/Contents/Library/SystemExtensions/dev.karst.packettunnel.systemextension"
-mkdir -p "$systemextension/Contents/MacOS"
-cp "$packettunnel_bin" "$systemextension/Contents/MacOS/KarstPacketTunnel"
-chmod 0755 "$systemextension/Contents/MacOS/KarstPacketTunnel"
-cp "$root/packaging/macos/KarstPacketTunnel/Info.plist" "$systemextension/Contents/Info.plist"
-plutil -replace CFBundleShortVersionString -string "$pkg_version" "$systemextension/Contents/Info.plist"
-plutil -replace CFBundleVersion -string "$bundle_version" "$systemextension/Contents/Info.plist"
+mkdir -p "$dist"
 
-# ── the app icon ─────────────────────────────────────────────────────────
-#
-# `sips` and `iconutil` are macOS-only (no Linux equivalent, hence this
-# runs here rather than at asset-creation time) — every size an .icns can
-# hold, generated from the one 1024x1024 master rather than committing all
-# ten as separate files. `CFBundleIconFile` (Info.plist) names the result
-# without its extension; Launch Services appends .icns itself.
-echo "==> building AppIcon.icns"
-iconset="$dist/AppIcon-$arch.iconset"
-rm -rf "$iconset"
-mkdir -p "$iconset"
-icon_src="$root/packaging/macos/KarstStatus/Resources/AppIcon.png"
-for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$icon_src" --out "$iconset/icon_${size}x${size}.png" >/dev/null
-  double=$((size * 2))
-  sips -z "$double" "$double" "$icon_src" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
-rm -rf "$iconset"
+# `--from-stage` picks up where a `--stage-only` run of this same
+# architecture stopped, so nothing below is rebuilt: it only signs, packages
+# and notarizes. See "Two phases" at the top for why.
+if [ "$phase" = from-stage ]; then
+  [ -x "$app/Contents/MacOS/KarstStatus" ] && [ -x "$systemextension/Contents/MacOS/KarstPacketTunnel" ] \
+    || { echo "error: --from-stage needs a staged tree at $stage_status; run --stage-only first" >&2; exit 1; }
+else
+  rm -rf "$stage_status"
+  mkdir -p "$dist" \
+    "$stage_status/Applications" "$stage_status/Library/LaunchAgents" \
+    "$stage_status/usr/local/bin"
 
-# ── the menu-bar state icons ─────────────────────────────────────────────
-#
-# One flat PNG per `AppDelegate.swift` `MarkState` case
-# (`Bundle.main.path(forResource: "menu-<state>", ofType: "png")`) — a
-# plain bundled resource, not a SwiftPM `resources:` entry: `Bundle.module`'s
-# lookup differs depending on whether this is running from inside an .app
-# bundle or a bare `swift build` binary, and this sidesteps that entirely.
-# Flat assets, not something this script or AppDelegate.swift generates at
-# runtime: a composited/vector-drawn menu bar icon was tried and rejected on
-# real hardware for reading poorly at menu bar size. The first three are
-# hand-drawn; the other four are derived from them, once, by
-# scripts/macos-menu-marks.swift (#657). Keep this list in step with
-# `MarkState.all` (MenuBarState.swift).
-echo "==> staging menu bar state icons"
-for state in loading not-running no-peers unreachable direct out-of-sync out-of-sync-unreachable; do
-  cp "$root/packaging/macos/KarstStatus/Resources/menu-$state.png" \
-    "$app/Contents/Resources/menu-$state.png"
-done
+  cp "$root/packaging/macos/uninstall.sh" "$stage_status/usr/local/bin/karst-uninstall"
+  chmod 0755 "$stage_status/usr/local/bin/karst-uninstall"
+
+  # ── the menu-bar status app (Swift) ─────────────────────────────────────────
+  #
+  # One `--arch` rather than two: a single-arch `swift build` lands its binary
+  # under `.build/<arch>-apple-macosx/release/`, not the `.build/apple/...`
+  # layout a multi-arch (`--arch` passed twice) build uses for its fat binary.
+  # `--show-bin-path` asks SwiftPM for that directory directly instead of this
+  # script hardcoding a path that is a SwiftPM implementation detail.
+  echo "==> building KarstStatus ($arch)"
+  (cd "$root/packaging/macos/KarstStatus" && swift build -c release --arch "$arch" "${swift_build_flags[@]}")
+  status_bin_dir="$(cd "$root/packaging/macos/KarstStatus" && swift build -c release --arch "$arch" "${swift_build_flags[@]}" --show-bin-path)"
+  status_bin="$status_bin_dir/KarstStatus"
+  [ -x "$status_bin" ] \
+    || { echo "error: KarstStatus build did not produce $status_bin" >&2; exit 1; }
+  lipo -info "$status_bin"
+
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+  cp "$status_bin" "$app/Contents/MacOS/KarstStatus"
+  chmod 0755 "$app/Contents/MacOS/KarstStatus"
+  cp "$root/packaging/macos/KarstStatus/Info.plist" "$app/Contents/Info.plist"
+  # The template ships "0.0.0" — see its own comment.
+  # CFBundleShortVersionString is the human-readable marketing version
+  # (Gatekeeper/Spotlight read this one); CFBundleVersion is the
+  # always-increasing build identifier sysextd's own replace-logic needs —
+  # see bundle_version's own comment for why these can't share a value.
+  # Preserve prerelease labels for the UI; Apple's marketing version is numeric.
+  "$root/scripts/macos-app-version.sh" "$app/Contents/Info.plist" "$version" "$bundle_version"
+
+  cp "$root/packaging/macos/dev.karst.karststatus.plist" "$stage_status/Library/LaunchAgents/"
+  chmod 0644 "$stage_status/Library/LaunchAgents/dev.karst.karststatus.plist"
+
+  # ── the packet-tunnel system extension (Swift) ───────────────────────────────
+  #
+  # ADR-0026 item 7. A system extension ships embedded inside its host app's
+  # bundle — Apple's own distribution requirement, not a Karst layout choice —
+  # at Contents/Library/SystemExtensions/<bundle-id>.systemextension/, which is
+  # why this stages into $app rather than a component of its own. Built and
+  # staged the same way KarstStatus is above: single-`--arch` swift build,
+  # `--show-bin-path` for the binary, the Info.plist template version-patched
+  # with `plutil -replace`.
+  #
+  # `karst-ffi` first (ADR-0029/ADR-0030): KarstPacketTunnel's own Package.swift
+  # links `libkarst_ffi.a` via `KARST_FFI_LIB_DIR`
+  # (Sources/KarstFFI/karst_ffi.swift's own header comment has the full
+  # reasoning), which `swift build` below needs already built and pointed at,
+  # not produced as a side effect of building the Swift target itself.
+  # `--features network-extension` even though the *committed* Swift bindings
+  # (generated on Linux, without it — same file's header comment again) only
+  # cover `enroll_invitation` today: the extra compiled symbols this adds
+  # (`EngineHandle`) are simply unreferenced until a future regeneration adds
+  # their Swift side, and an unreferenced symbol in a static library links
+  # fine — only a *missing* one would break this build.
+  #
+  # `MACOSX_DEPLOYMENT_TARGET` matches Package.swift's `.macOS(.v13)` and
+  # Distribution.xml's `<os-version min="13.0"/>` — without it, `rustc`/`cc`
+  # target whichever SDK version this runner's Xcode happens to default to
+  # (14.5 as of the runner this was first verified against), and `swift
+  # build`'s own link step warns, once per object file in `libkarst_ffi.a`,
+  # that each one "was built for newer 'macOS' version ... than being linked."
+  # Harmless — nothing here actually requires macOS 14 API surface — but
+  # noisy enough (500+ lines, one per compilation unit `aws-lc-sys` produces)
+  # to bury a real warning if one ever appears alongside it.
+  echo "==> building karst-ffi ($arch)"
+  (cd "$root" && MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release \
+      --target "$rust_target" --package karst-ffi --features network-extension)
+  export KARST_FFI_LIB_DIR="$root/target/$rust_target/release"
+
+  # The `karst` CLI: the local administrator's exit-node consent path, and
+  # status/bugreport against the extension's embedded engine (ADR-0036). It
+  # talks to the extension's root-only admin socket, so it is only useful under
+  # sudo; it is not a daemon and installs no LaunchDaemon.
+  echo "==> building karst CLI ($arch)"
+  (cd "$root" && MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release \
+      --target "$rust_target" --package karst-cli)
+  cp "$root/target/$rust_target/release/karst" "$stage_status/usr/local/bin/karst"
+  chmod 0755 "$stage_status/usr/local/bin/karst"
+
+  echo "==> building KarstPacketTunnel ($arch)"
+  (cd "$root/packaging/macos/KarstPacketTunnel" && swift build -c release --arch "$arch" "${swift_build_flags[@]}")
+  packettunnel_bin_dir="$(cd "$root/packaging/macos/KarstPacketTunnel" && swift build -c release --arch "$arch" "${swift_build_flags[@]}" --show-bin-path)"
+  packettunnel_bin="$packettunnel_bin_dir/KarstPacketTunnel"
+  [ -x "$packettunnel_bin" ] \
+    || { echo "error: KarstPacketTunnel build did not produce $packettunnel_bin" >&2; exit 1; }
+  lipo -info "$packettunnel_bin"
+
+  # `dev.karst.packettunnel` — KarstPacketTunnel/Info.plist's own
+  # `CFBundleIdentifier` — is this bundle's directory name too: macOS requires
+  # a system extension's bundle to be named `<bundle-id>.systemextension`
+  # exactly, not merely to declare that identifier inside its Info.plist.
+  mkdir -p "$systemextension/Contents/MacOS"
+  cp "$packettunnel_bin" "$systemextension/Contents/MacOS/KarstPacketTunnel"
+  chmod 0755 "$systemextension/Contents/MacOS/KarstPacketTunnel"
+  cp "$root/packaging/macos/KarstPacketTunnel/Info.plist" "$systemextension/Contents/Info.plist"
+  plutil -replace CFBundleShortVersionString -string "$pkg_version" "$systemextension/Contents/Info.plist"
+  plutil -replace CFBundleVersion -string "$bundle_version" "$systemextension/Contents/Info.plist"
+
+  # ── the app icon ─────────────────────────────────────────────────────────
+  #
+  # `sips` and `iconutil` are macOS-only (no Linux equivalent, hence this
+  # runs here rather than at asset-creation time) — every size an .icns can
+  # hold, generated from the one 1024x1024 master rather than committing all
+  # ten as separate files. `CFBundleIconFile` (Info.plist) names the result
+  # without its extension; Launch Services appends .icns itself.
+  echo "==> building AppIcon.icns"
+  iconset="$dist/AppIcon-$arch.iconset"
+  rm -rf "$iconset"
+  mkdir -p "$iconset"
+  icon_src="$root/packaging/macos/KarstStatus/Resources/AppIcon.png"
+  for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$icon_src" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -z "$double" "$double" "$icon_src" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+  rm -rf "$iconset"
+
+  # ── the menu-bar state icons ─────────────────────────────────────────────
+  #
+  # One flat PNG per `AppDelegate.swift` `MarkState` case
+  # (`Bundle.main.path(forResource: "menu-<state>", ofType: "png")`) — a
+  # plain bundled resource, not a SwiftPM `resources:` entry: `Bundle.module`'s
+  # lookup differs depending on whether this is running from inside an .app
+  # bundle or a bare `swift build` binary, and this sidesteps that entirely.
+  # Flat assets, not something this script or AppDelegate.swift generates at
+  # runtime: a composited/vector-drawn menu bar icon was tried and rejected on
+  # real hardware for reading poorly at menu bar size. The first three are
+  # hand-drawn; the other four are derived from them, once, by
+  # scripts/macos-menu-marks.swift (#657). Keep this list in step with
+  # `MarkState.all` (MenuBarState.swift).
+  echo "==> staging menu bar state icons"
+  for state in loading not-running no-peers unreachable direct out-of-sync out-of-sync-unreachable; do
+    cp "$root/packaging/macos/KarstStatus/Resources/menu-$state.png" \
+      "$app/Contents/Resources/menu-$state.png"
+  done
+fi
+
+if [ "$phase" = stage-only ]; then
+  echo "==> staged $stage_status (unsigned); run again with --from-stage to sign and package"
+  exit 0
+fi
 
 # ── signing the binaries ────────────────────────────────────────────────────
 # The policy argument is not decoration. `-p codesigning` lists only identities
