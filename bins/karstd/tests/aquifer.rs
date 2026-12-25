@@ -2237,14 +2237,32 @@ fn restart_node(net: &mut Aquifer, tag: &str, ns: &str) {
     wait_for_control_sync(net, tag, ns);
 }
 
+/// [`restart_node`], for a row that goes on to require the move from relay to
+/// direct: also returns whether either node was on the relay meanwhile.
+///
+/// The pair can go direct before the restarted node reports that it is in
+/// sync, so a row that starts looking only then can miss the relay (#835).
+fn restart_node_watching_relay(net: &mut Aquifer, tag: &str, ns: &str) -> bool {
+    net.stop_node(tag, ns);
+    start_node(net, tag, ns);
+    let mut saw_relay = false;
+    wait_for_control_sync_while(net, tag, ns, || saw_relay |= either_on_relay(net));
+    saw_relay
+}
+
 /// Wait until `tag`'s daemon answers `karst status` and reports
 /// `control_synchronized = true`.
 ///
 /// `start_node_with_executable` removes the control socket before launching,
 /// so any answer at all comes from the new process, never the one it
-/// replaced. Polled every 100 ms: a row that goes on to watch the relayed
-/// phase must not lose it here.
+/// replaced.
 fn wait_for_control_sync(net: &Aquifer, tag: &str, ns: &str) {
+    wait_for_control_sync_while(net, tag, ns, || {});
+}
+
+/// [`wait_for_control_sync`], calling `look` before each check. Checks every
+/// 100 ms, so that `look` can catch a short-lived state.
+fn wait_for_control_sync_while(net: &Aquifer, tag: &str, ns: &str, mut look: impl FnMut()) {
     wait_for_every(
         net,
         &format!(
@@ -2253,7 +2271,10 @@ fn wait_for_control_sync(net: &Aquifer, tag: &str, ns: &str) {
         ),
         Duration::from_secs(30),
         Duration::from_millis(100),
-        || field(&status(net, tag, ns), "control_synchronized").as_deref() == Some("true"),
+        || {
+            look();
+            field(&status(net, tag, ns), "control_synchronized").as_deref() == Some("true")
+        },
     );
 }
 
@@ -2988,12 +3009,12 @@ fn run(shape: Shape) {
     );
 
     // Restart A so its first netmap includes B.
-    restart_node(&mut net, "a", NS_A);
+    let saw_relay = restart_node_watching_relay(&mut net, "a", NS_A);
 
     // Both begin on the relay: neither has an address for the other, because
     // the server never learned one. This is finding 12's whole point — a peer
     // with no endpoint is reachable, not dropped.
-    converge_and_assert_endpoints(&net, shape, Transition::Observe);
+    converge_and_assert_endpoints(&net, shape, Transition::Observe { saw_relay });
     exchange_tcp_under_the_acl(&mut net);
 }
 
@@ -3005,12 +3026,19 @@ fn transports(net: &Aquifer) -> (Option<String>, Option<String>) {
     )
 }
 
+/// Whether either node would send to its peer through the relay right now.
+fn either_on_relay(net: &Aquifer) -> bool {
+    let (a, b) = transports(net);
+    a.as_deref() == Some("relay") || b.as_deref() == Some("relay")
+}
+
 /// What [`converge`] asks of a pair that goes direct.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Transition {
     /// Require having seen the pair on the relay first: for the topology
-    /// rows, whose subject is the move from relay to direct.
-    Observe,
+    /// rows, whose subject is the move from relay to direct. `saw_relay` is
+    /// what [`restart_node_watching_relay`] returned.
+    Observe { saw_relay: bool },
     /// Only require the direct path. On a flat network the relayed phase can
     /// be over in well under a second, since a push hands each node the
     /// other's candidates as it arrives, and a row about something else (an
@@ -3032,11 +3060,13 @@ enum Transition {
 ///
 /// Every caller restarts through [`restart_node`] first, which returns only
 /// once the new process answers `karst status`: so every reading this
-/// function counts, `saw_relay` included, is taken after the restart.
+/// function takes is from after the restart. The relayed phase can be over by
+/// then, which is why [`Transition::Observe`] brings in what was seen during
+/// the restart.
 fn converge(net: &Aquifer, shape: Shape, transition: Transition) {
     match shape.expect() {
         Expect::Direct => {
-            let mut saw_relay = false;
+            let mut saw_relay = matches!(transition, Transition::Observe { saw_relay: true });
             // Every 100 ms rather than every half second: the relayed phase
             // this has to see can be short (#714).
             wait_for_every(
