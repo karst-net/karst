@@ -17,6 +17,9 @@ on:
       - 'bindings/go/karst/**'
       - '.github/workflows/go-embed-build.yml'
 
+permissions:
+  contents: read
+
 jobs:
   go-bindings:
     name: bindings/go/karst build and vet

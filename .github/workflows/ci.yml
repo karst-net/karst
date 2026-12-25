@@ -941,10 +941,12 @@ jobs:
       # have no fixed version to upgrade to, and the action cannot express an
       # exception. The script names them individually and fails on anything
       # else — including on an exception that has gone stale.
+      # Pinned like osv-scanner above, so a new govulncheck release changes
+      # what this gate means only through a commit here.
       - name: Install govulncheck
         working-directory: .
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: No called vulnerabilities
         working-directory: .
@@ -1184,7 +1186,7 @@ jobs:
         run: |
           cd deploy/compose
           docker compose logs --no-color --tail=200 control || true
-          docker compose logs --no-color --tail=200 relay || true
+          docker compose logs --no-color --tail=200 estavelle || true
 
   walkthrough-c:
     name: Walkthrough path C (systemd)
@@ -1370,7 +1372,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with: { toolchain: nightly-2026-10-31 }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo install --locked cargo-fuzz
+      - run: cargo install --locked cargo-fuzz --version 0.13.2
       - run: cargo fuzz build
       # Seed the corpus with genuine protocol messages. Without this the
       # handshake target stalls at the length check: random mutation will never
@@ -1399,7 +1401,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo install --locked cargo-fuzz
+      - run: cargo install --locked cargo-fuzz --version 0.13.2
       - name: Confirm the pin is still needed
         run: |
           if cargo fuzz build; then
