@@ -390,11 +390,19 @@ type scanRelayEnrollAccounts struct {
 	consumeAccountID string
 	consumeKeyID     string
 	consumeErr       error
+
+	// mintCalls and consumeCalls, when set, count calls, so a test can
+	// show a refused request never reached the minter or spent a key.
+	mintCalls    *int
+	consumeCalls *int
 }
 
 func (scanRelayEnrollAccounts) UpdateAccountPeers(context.Context, string, types.UpdateReason) {}
 
 func (s scanRelayEnrollAccounts) MintEstavelleEnrollKey(context.Context, string, string, time.Duration) (string, error) {
+	if s.mintCalls != nil {
+		*s.mintCalls++
+	}
 	if s.mintErr != nil {
 		return "", s.mintErr
 	}
@@ -402,6 +410,9 @@ func (s scanRelayEnrollAccounts) MintEstavelleEnrollKey(context.Context, string,
 }
 
 func (s scanRelayEnrollAccounts) ConsumeEstavelleEnrollKey(context.Context, string) (string, string, error) {
+	if s.consumeCalls != nil {
+		*s.consumeCalls++
+	}
 	if s.consumeErr != nil {
 		return "", "", s.consumeErr
 	}
@@ -578,6 +589,42 @@ func TestRelayEnrollTokensCreate_ScalerAndAdminCanMintAdvisorCannot(t *testing.T
 	}
 }
 
+// The token is a bearer credential for an unauthenticated endpoint, so its
+// lifetime is capped: a request outside 0..maxEstavelleEnrollTokenSecs is
+// refused before anything is minted, including a count of seconds large
+// enough to overflow time.Duration and wrap under the cap.
+func TestRelayEnrollTokensCreate_CapsTheLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		body     string
+		wantCode int
+	}{
+		{"default", `{"pool_id":"aws-use1"}`, http.StatusCreated},
+		{"at the cap", fmt.Sprintf(`{"expires_in_secs":%d}`, maxEstavelleEnrollTokenSecs), http.StatusCreated},
+		{"over the cap", fmt.Sprintf(`{"expires_in_secs":%d}`, maxEstavelleEnrollTokenSecs+1), http.StatusBadRequest},
+		{"negative", `{"expires_in_secs":-1}`, http.StatusBadRequest},
+		{"overflows a duration", `{"expires_in_secs":18446744074}`, http.StatusBadRequest},
+		{"wraps to a small duration", `{"expires_in_secs":9223372037}`, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := mux.NewRouter()
+			mints := 0
+			accounts := scanRelayEnrollAccounts{mintToken: "RELAY-ENROLL-SECRET", mintCalls: &mints}
+			RegisterEndpoints(fakeNodes{}, fakePeers{}, nil, nil, nil, scanRelays{}, nil, nil, accounts, scanPermissions{role: types.UserRoleScaler}, nil, nil, nil, "", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, router)
+			req := httptest.NewRequest(http.MethodPost, estavelleEnrollTokensPath, strings.NewReader(tc.body))
+			req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{AccountId: "account-a", UserId: "user-a"})
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, req)
+			require.Equal(t, tc.wantCode, response.Code, response.Body.String())
+			if tc.wantCode == http.StatusCreated {
+				require.Equal(t, 1, mints)
+			} else {
+				require.Zero(t, mints, "a refused lifetime must not mint a key")
+			}
+		})
+	}
+}
+
 // The Scaler role's own Create grant on modules.KarstControl is coarser
 // than its actual job (see roles.Scaler's own doc comment) — this proves
 // karstAuthorization's hard allowlist, not that grant, is what keeps it
@@ -597,7 +644,8 @@ func TestScalerRoleCannotReachAnyOtherKarstRoute(t *testing.T) {
 // session at all — the exact gap a scaled-up relay with nothing but its
 // minted token needs bridged.
 func TestRelaysEnroll(t *testing.T) {
-	entryBody := `{"address":"10.0.0.5:443","tls_server_name":"relay.example.test","identity_key":"a-public-key","region":"aws-use1"}`
+	identityKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, estavellereg.IdentityKeySize))
+	entryBody := `{"address":"10.0.0.5:443","tls_server_name":"relay.example.test","identity_key":"` + identityKey + `","region":"aws-use1"}`
 
 	t.Run("no bearer token is unauthenticated", func(t *testing.T) {
 		router := mux.NewRouter()
@@ -656,6 +704,30 @@ func TestRelaysEnroll(t *testing.T) {
 		require.Equal(t, "cd02", set["control_verify_pin"])
 		require.Contains(t, set, "identity_key", "the registered estavelle must still be flattened into the body")
 	})
+
+	// The key is one-off: a body that cannot register a relay must be
+	// refused before the key is spent, so the relay can retry with it.
+	for _, bad := range []struct {
+		name, body string
+		wantCode   int
+	}{
+		{"malformed JSON", `{"address":`, http.StatusBadRequest},
+		{"an identity key that is not a public key", `{"address":"10.0.0.5:443","tls_server_name":"relay.example.test","identity_key":"a-public-key"}`, http.StatusUnprocessableEntity},
+		{"a DNS name as the address", `{"address":"relay.example.test:443","tls_server_name":"relay.example.test","identity_key":"` + identityKey + `"}`, http.StatusUnprocessableEntity},
+	} {
+		t.Run(bad.name+" is refused without spending the token", func(t *testing.T) {
+			router := mux.NewRouter()
+			consumes := 0
+			accounts := scanRelayEnrollAccounts{consumeAccountID: "account-from-token", consumeKeyID: "key-1", consumeCalls: &consumes}
+			RegisterEndpoints(fakeNodes{}, fakePeers{}, nil, nil, nil, scanRelays{}, nil, nil, accounts, scanPermissions{role: types.UserRoleUser}, nil, nil, nil, "", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, router)
+			req := httptest.NewRequest(http.MethodPost, "/karst/v1/estavelles/enroll", strings.NewReader(bad.body))
+			req.Header.Set("Authorization", "Bearer the-real-secret")
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, req)
+			require.Equal(t, bad.wantCode, response.Code, response.Body.String())
+			require.Zero(t, consumes, "an invalid body must not spend the one-off key")
+		})
+	}
 
 	t.Run("an already-registered relay is a precondition failure, same as estavellesCreate", func(t *testing.T) {
 		router := mux.NewRouter()

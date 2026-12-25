@@ -86,3 +86,21 @@ func TestMintRelayEnrollKey_RequiresAnAccount(t *testing.T) {
 	_, err = manager.MintEstavelleEnrollKey(context.Background(), "", "", time.Minute)
 	require.Error(t, err)
 }
+
+// The token is a bearer credential, so no caller may ask for one that
+// outlives maxEstavelleEnrollKeyExpiry.
+func TestMintRelayEnrollKey_CapsTheExpiry(t *testing.T) {
+	manager, _, err := createManager(t)
+	require.NoError(t, err)
+	account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: "relay-enroll-user"})
+	require.NoError(t, err)
+
+	_, err = manager.MintEstavelleEnrollKey(context.Background(), account.Id, "", maxEstavelleEnrollKeyExpiry)
+	require.NoError(t, err, "the cap itself is allowed")
+
+	_, err = manager.MintEstavelleEnrollKey(context.Background(), account.Id, "", maxEstavelleEnrollKeyExpiry+time.Second)
+	require.Error(t, err, "a lifetime above the cap must be refused")
+
+	_, err = manager.MintEstavelleEnrollKey(context.Background(), account.Id, "", 30*24*time.Hour)
+	require.Error(t, err, "a lifetime above the cap must be refused")
+}
