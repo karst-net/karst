@@ -3,7 +3,7 @@
 
 import { StrictMode, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { EmptyState, Observed, Enrollment } from "@karst-net/ui";
+import { EmptyState, Observed, Enrollment, safeLinkUrl } from "@karst-net/ui";
 import "@karst-net/tokens/theme.css";
 import "./styles.css";
 import { api, type Access, type Device, type ReleaseAsset, type Session } from "./api";
@@ -15,6 +15,10 @@ const routes: Array<[Route, string]> = [["devices", "My devices"], ["download", 
 const current = (): Route => routes.find(([key]) => location.hash === `#/${key}`)?.[0] ?? "devices";
 function Resource<T>({ load, children }: { load: () => Promise<T>; children: (value: T, reload: () => void) => ReactNode }) { const [value, setValue] = useState<T>(); const [error, setError] = useState<string>(); const reload = () => { setError(undefined); load().then(setValue).catch((e: Error) => setError(e.message)); }; useEffect(reload, []); if (error) return <p role="alert">{error} <button onClick={reload}>Retry</button></p>; return value === undefined ? <p>Loading…</p> : children(value, reload); }
 function Devices() { const [notice, setNotice] = useState(""); const [renaming, setRenaming] = useState<Device>(); const [name, setName] = useState(""); return <Resource load={api.devices}>{(devices, reload) => <section><h2>My devices</h2><p className="lede">Only devices signed in as you appear here.</p>{notice && <p role="status">{notice}</p>}<Enrollment metadata={api.enrollmentMetadata} issue={api.enroll} />{renaming && <form onSubmit={(event) => { event.preventDefault(); void api.rename(renaming.handle, name).then(() => { setNotice("Device renamed."); setRenaming(undefined); reload(); }).catch((e: Error) => setNotice(e.message)); }}><label>New device name <input autoFocus value={name} onChange={(event) => setName(event.target.value)} /></label><button type="submit">Save name</button><button type="button" onClick={() => setRenaming(undefined)}>Cancel</button></form>}{devices.length ? <table><thead><tr><th>Name</th><th>Platform</th><th>Last seen</th><th>Actions</th></tr></thead><tbody>{devices.map((device) => <tr key={device.handle}><td><strong>{device.name}</strong></td><td>{device.platform}</td><td><Observed at={device.last_seen_at} /></td><td><button onClick={() => { setRenaming(device); setName(device.name); }}>Rename</button> <button className="danger" onClick={() => { if (confirm(`Revoke ${device.name}? Its live session will be disconnected.`)) void api.revoke(device.handle).then(() => { setNotice("Device revoked."); reload(); }); }}>Revoke</button></td></tr>)}</tbody></table> : <EmptyState title="No devices">Add a device to connect to Karst.</EmptyState>}</section>}</Resource>; }
+/** Release asset URLs come from the server's manifest. Only https or
+ *  same-origin URLs become download links; anything else shows as plain
+ *  text so a bad manifest entry can't become a `javascript:` link. */
+function AssetLink({ url, className, children }: { url: string; className?: string; children: ReactNode }) { const href = safeLinkUrl(url); return href ? <a className={className} href={href} download>{children}</a> : <span>{children} (link unavailable: not a secure address)</span>; }
 function Download() {
   // The browser will not tell a page its CPU architecture — `navigator.platform`
   // is deprecated and lies, and userAgentData.getHighEntropyValues is
@@ -30,10 +34,10 @@ function Download() {
     return <section>
       <h2>Download Karst</h2>
       <p>Your browser appears to be running <strong>{platform}</strong>.</p>
-      {mine.length ? <table><thead><tr><th>Package</th><th>Architecture</th><th>SHA-256</th></tr></thead><tbody>{mine.map((asset) => <tr key={asset.name}><td><a className="download" href={asset.url} download>{asset.format === "pkg" ? "Installer" : asset.format} — {asset.name}</a></td><td>{asset.arch}</td><td><code>{asset.sha256}</code></td></tr>)}</tbody></table>
+      {mine.length ? <table><thead><tr><th>Package</th><th>Architecture</th><th>SHA-256</th></tr></thead><tbody>{mine.map((asset) => <tr key={asset.name}><td><AssetLink className="download" url={asset.url}>{asset.format === "pkg" ? "Installer" : asset.format} — {asset.name}</AssetLink></td><td>{asset.arch}</td><td><code>{asset.sha256}</code></td></tr>)}</tbody></table>
         : <p role="alert">No installer is published for {platform} yet.</p>}
       <p>Verify the file before installing: <code>{platform === "windows" ? "Get-FileHash <file> -Algorithm SHA256" : "sha256sum <file>"}</code>. Compare the output with the checksum above. <a href="/docs/install.html">Installation and verification guide</a></p>
-      {others.length > 0 && <details><summary>Other platforms</summary><ul>{others.map((asset) => <li key={asset.name}><a href={asset.url} download>{asset.name}</a> — {asset.platform} {asset.arch}</li>)}</ul></details>}
+      {others.length > 0 && <details><summary>Other platforms</summary><ul>{others.map((asset) => <li key={asset.name}><AssetLink url={asset.url}>{asset.name}</AssetLink> — {asset.platform} {asset.arch}</li>)}</ul></details>}
     </section>;
   }}</Resource>;
 }
