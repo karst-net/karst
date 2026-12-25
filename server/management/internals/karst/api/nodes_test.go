@@ -146,6 +146,8 @@ func (f fakeNodes) Get(handle string) (*node.Identity, error) {
 
 func (f fakeNodes) RespondingHandles([]string) (map[string]struct{}, error) { return nil, nil }
 
+func (f fakeNodes) LastSeen(string) (*time.Time, error) { return nil, nil }
+
 func (f fakeNodes) SessionObservations(string) ([]node.SessionObservation, error) { return nil, nil }
 
 // nodesWithSessions is fakeNodes plus real per-reporter session observations,

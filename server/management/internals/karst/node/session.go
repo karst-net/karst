@@ -165,6 +165,13 @@ func (s *Store) CloseSessionsForHandle(handle string, at time.Time) error {
 //
 // Called once at startup. The close time is each row's own last-seen time, not
 // now: see the field comment on LastSeenAt.
+//
+// Before a device's old sessions are dropped, the newest last-seen time among
+// them is kept on its identity (Identity.SessionsLastSeenAt), so a device that
+// has been away for longer than the retention window still reports when it
+// was last seen rather than appearing never to have been seen (#832). The
+// carry and the delete share one transaction: a failure part-way leaves the
+// rows to be pruned on the next start, not gone with nothing kept.
 func (s *Store) RecoverSessions(now time.Time) (recovered int64, pruned int64, err error) {
 	result := s.db.Model(&DeviceSession{}).
 		Where("ended_at IS NULL").
@@ -173,11 +180,76 @@ func (s *Store) RecoverSessions(now time.Time) (recovered int64, pruned int64, e
 		return 0, 0, fmt.Errorf("node: recover sessions: %w", result.Error)
 	}
 	cutoff := now.UTC().Add(-SessionRetention)
-	prune := s.db.Where("ended_at IS NOT NULL AND ended_at < ?", cutoff).Delete(&DeviceSession{})
-	if prune.Error != nil {
-		return result.RowsAffected, 0, fmt.Errorf("node: prune sessions: %w", prune.Error)
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		const expired = "ended_at IS NOT NULL AND ended_at < ?"
+		var rows []DeviceSession
+		if err := tx.Select("handle", "last_seen_at").Where(expired, cutoff).Find(&rows).Error; err != nil {
+			return fmt.Errorf("node: read expired sessions: %w", err)
+		}
+		// Reduced here rather than with MAX(): an aggregate over a time
+		// column comes back as text from SQLite, and the per-device result
+		// is small either way.
+		newest := make(map[string]time.Time)
+		for _, row := range rows {
+			if seen, ok := newest[row.Handle]; !ok || row.LastSeenAt.After(seen) {
+				newest[row.Handle] = row.LastSeenAt
+			}
+		}
+		for handle, seen := range newest {
+			// Only forward: a value carried by an earlier prune can be newer
+			// than these rows only if the clock moved backwards, and then the
+			// newer record is still the better answer.
+			err := tx.Model(&Identity{}).
+				Where("handle = ? AND (sessions_last_seen_at IS NULL OR sessions_last_seen_at < ?)", handle, seen.UTC()).
+				Update("sessions_last_seen_at", seen.UTC()).Error
+			if err != nil {
+				return fmt.Errorf("node: keep last seen: %w", err)
+			}
+		}
+		prune := tx.Where(expired, cutoff).Delete(&DeviceSession{})
+		if prune.Error != nil {
+			return fmt.Errorf("node: prune sessions: %w", prune.Error)
+		}
+		pruned = prune.RowsAffected
+		return nil
+	})
+	if err != nil {
+		return result.RowsAffected, 0, err
 	}
-	return result.RowsAffected, prune.RowsAffected, nil
+	return result.RowsAffected, pruned, nil
+}
+
+// LastSeen is when the coordination server last heard from a device on its
+// control channel, or nil if it never has (#832).
+//
+// It is the newest of the device's session last-seen times, which advance on
+// every request karstd makes, and of the value [Store.RecoverSessions] kept
+// from sessions that retention has since deleted. It is deliberately not the
+// peer record's status: only the inherited NetBird sync updates that, and a
+// Karst node never uses it, so it stays at the enrollment time forever.
+//
+// An unknown handle is not an error and has never been seen.
+func (s *Store) LastSeen(handle string) (*time.Time, error) {
+	var latest *time.Time
+	var kept []Identity
+	if err := s.db.Select("sessions_last_seen_at").Where("handle = ?", handle).Limit(1).Find(&kept).Error; err != nil {
+		return nil, fmt.Errorf("node: last seen: %w", err)
+	}
+	if len(kept) == 1 && kept[0].SessionsLastSeenAt != nil {
+		seen := kept[0].SessionsLastSeenAt.UTC()
+		latest = &seen
+	}
+	var sessions []DeviceSession
+	if err := s.db.Select("last_seen_at").Where("handle = ?", handle).Order("last_seen_at DESC").Limit(1).Find(&sessions).Error; err != nil {
+		return nil, fmt.Errorf("node: last seen: %w", err)
+	}
+	if len(sessions) == 1 {
+		seen := sessions[0].LastSeenAt.UTC()
+		if latest == nil || seen.After(*latest) {
+			latest = &seen
+		}
+	}
+	return latest, nil
 }
 
 // ConnectedHandles reports which of the given devices currently hold a live
