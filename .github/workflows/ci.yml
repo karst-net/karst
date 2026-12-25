@@ -907,6 +907,10 @@ jobs:
         run: go test -race ./management/internals/karst/...
       - name: Mesh domain identity and delegated authorization
         run: go test -race -count=1 ./management/internals/modules/meshdomain/... ./management/server/permissions/
+      # The shared auth middleware is where ADR-0037's ?account= override is
+      # applied and kept read-only; nothing else in CI runs its tests.
+      - name: Auth middleware
+        run: go test -race -count=1 ./management/server/http/middleware/...
       - name: Device usage operator controls
         run: go test -race ./management/cmd/karstusage ./management/cmd/admin
       - name: Device usage SQL integration

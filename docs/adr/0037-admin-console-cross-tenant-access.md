@@ -117,6 +117,17 @@ exists. No self-service granting in this pass — see Alternatives rejected.
    client-side `?account=` value is exactly as trustworthy as the request's
    JWT, no more.
 
+6. **Cross-tenant access is read-only, and the real actor is recorded.**
+   A granted `?account=` override applies only to GET, HEAD and OPTIONS;
+   the shared auth middleware refuses it on any other method with 403
+   before account resolution or a handler runs, and
+   `ValidateUserPermissions` denies every non-Read operation for that
+   request's own actor. A granted read keeps the caller's own `UserId`,
+   records the account it authenticated into as `UserAuth.HomeAccountId`,
+   and is logged with both. (Added after the Dec 2026 review: the caller
+   holds no role in the account it views, so its home role must never be
+   what authorizes a change there.)
+
 ### Alternatives rejected
 
 - **Design real multi-account membership now** (same identity holding

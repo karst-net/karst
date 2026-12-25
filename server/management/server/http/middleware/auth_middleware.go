@@ -87,6 +87,10 @@ func (m *AuthMiddleware) Handler(h http.Handler) http.Handler {
 		switch authType {
 		case "bearer":
 			if err := m.checkJWTFromRequest(r, authHeader); err != nil {
+				if errors.Is(err, errChildAccountReadOnly) {
+					util.WriteError(r.Context(), err, w)
+					return
+				}
 				log.WithContext(r.Context()).Errorf("Error when validating JWT: %s", err.Error())
 				util.WriteError(r.Context(), status.Errorf(status.Unauthorized, "token invalid"), w)
 				return
@@ -126,11 +130,8 @@ func (m *AuthMiddleware) checkJWTFromRequest(r *http.Request, authHeaderParts []
 		return err
 	}
 
-	if impersonate, ok := r.URL.Query()["account"]; ok && len(impersonate) == 1 {
-		if m.isValidChildAccount(ctx, userAuth.UserId, userAuth.AccountId, impersonate[0]) {
-			userAuth.AccountId = impersonate[0]
-			userAuth.IsChild = true
-		}
+	if err := m.applyChildAccount(r, &userAuth); err != nil {
+		return err
 	}
 
 	// Email is now extracted in ToUserAuth (from claims or userinfo endpoint)
@@ -209,16 +210,71 @@ func (m *AuthMiddleware) checkPATFromRequest(r *http.Request, authHeaderParts []
 		IsPAT:          true,
 	}
 
-	if impersonate, ok := r.URL.Query()["account"]; ok && len(impersonate) == 1 {
-		if m.isValidChildAccount(r.Context(), userAuth.UserId, userAuth.AccountId, impersonate[0]) {
-			userAuth.AccountId = impersonate[0]
-			userAuth.IsChild = true
-		}
+	if err := m.applyChildAccount(r, &userAuth); err != nil {
+		return err
 	}
 
 	// propagates ctx change to upstream middleware
 	*r = *nbcontext.SetUserAuthInRequest(r, userAuth)
 	return nil
+}
+
+// errChildAccountReadOnly refuses a state-changing request made through the
+// ?account= override. ADR-0037 grants are for viewing another account: the
+// caller has no role in that account, so nothing it could change there
+// would be checked against a role that was ever meant to apply to it.
+var errChildAccountReadOnly = status.Errorf(status.PermissionDenied, "cross-tenant account access is read-only")
+
+// applyChildAccount applies the ?account= override (ADR-0037) to userAuth
+// when isValidChildAccount grants it, and keeps that access read-only.
+//
+// A granted override on a GET, HEAD or OPTIONS request switches the request
+// to the child account and records who really made it: UserId stays the
+// caller's own identity, HomeAccountId keeps the account it authenticated
+// into, and the access is logged with both. A granted override on any other
+// method is refused with errChildAccountReadOnly before the request reaches
+// account resolution or a handler, and the attempt is logged too. A request
+// whose override is not granted keeps its own account, as before.
+func (m *AuthMiddleware) applyChildAccount(r *http.Request, userAuth *auth.UserAuth) error {
+	requested, ok := r.URL.Query()["account"]
+	if !ok || len(requested) != 1 || m.isValidChildAccount == nil {
+		return nil
+	}
+
+	ctx := r.Context()
+	homeAccountID := userAuth.AccountId
+	if !m.isValidChildAccount(ctx, userAuth.UserId, homeAccountID, requested[0]) {
+		return nil
+	}
+
+	fields := log.Fields{
+		"actor_user_id":     userAuth.UserId,
+		"actor_account_id":  homeAccountID,
+		"target_account_id": requested[0],
+		"method":            r.Method,
+		"path":              r.URL.Path,
+		"pat":               userAuth.IsPAT,
+	}
+
+	if !isReadOnlyMethod(r.Method) {
+		log.WithContext(ctx).WithFields(fields).Warn("cross-tenant account access refused: write through ?account= override")
+		return errChildAccountReadOnly
+	}
+
+	log.WithContext(ctx).WithFields(fields).Info("cross-tenant account access")
+	userAuth.HomeAccountId = homeAccountID
+	userAuth.AccountId = requested[0]
+	userAuth.IsChild = true
+	return nil
+}
+
+func isReadOnlyMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	default:
+		return false
+	}
 }
 
 func isTerraformRequest(r *http.Request) bool {
