@@ -20,10 +20,10 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1,
     SE_FILE_OBJECT,
 };
+#[cfg(test)]
+use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
 use windows_sys::Win32::Security::{
-    CreateWellKnownSid, EqualSid, GetAce, WinAuthenticatedUserSid, WinBuiltinUsersSid, WinWorldSid,
-    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE, WELL_KNOWN_SID_TYPE,
+    GetAce, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, FlushFileBuffers, WriteFile, CREATE_NEW, FILE_SHARE_DELETE,
@@ -232,30 +232,13 @@ pub(crate) fn flush(handle: &OwnedHandle) -> io::Result<()> {
     Ok(())
 }
 
-/// `ACCESS_ALLOWED_ACE_TYPE` (winnt.h, value `0`). `windows-sys` exposes it
-/// only under `Win32::System::SystemServices`, a module nothing else here
-/// needs enabling for one integer literal, so it is named locally instead.
-const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
-
-/// The identities a default or careless Windows ACL grants access to —
-/// Everyone (`S-1-1-0`), Authenticated Users (`S-1-5-11`), and the local
-/// Users group (`S-1-5-32-545`) — checked against a file's DACL by
-/// [`dacl_is_broadly_accessible`]. This is the Windows counterpart to
-/// Unix's `mode & 0o077 != 0`: a *specific other* named account granted
-/// access is out of scope here for the same reason Unix's 9-bit mode does
-/// not distinguish one extra named grant from another either (POSIX ACLs
-/// are not checked there, and are not the model this crate implements
-/// here).
-const WIDE_PRINCIPALS: [WELL_KNOWN_SID_TYPE; 3] =
-    [WinWorldSid, WinAuthenticatedUserSid, WinBuiltinUsersSid];
-
-/// Whether `name`'s DACL grants any access at all to one of
-/// [`WIDE_PRINCIPALS`] — i.e. whether the file is *not* restricted to its
-/// owner and administrators.
+/// Whether `name`'s DACL grants any access at all to a broad principal
+/// ([`crate::acl`] says which) — i.e. whether the file is *not* restricted
+/// to its owner and administrators.
 ///
 /// # Errors
 /// An [`io::Error`] from the last Win32 error if the security descriptor
-/// cannot be read, or a well-known SID cannot be constructed.
+/// cannot be read, or an ACE cannot be fetched from it.
 pub(crate) fn dacl_is_broadly_accessible(name: &[u16]) -> io::Result<bool> {
     let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
@@ -283,43 +266,66 @@ pub(crate) fn dacl_is_broadly_accessible(name: &[u16]) -> io::Result<bool> {
     // `descriptor` owns the memory `dacl` points into for as long as this
     // function runs; dropping it any earlier would leave `dacl` dangling
     // for every read below.
-    let _descriptor = SecurityDescriptor::from_raw(descriptor);
+    let descriptor = SecurityDescriptor::from_raw(descriptor);
+    // SAFETY: `dacl` is null or points into `descriptor`'s memory, which
+    // lives until the end of this function.
+    unsafe { dacl_grants_broad_access(dacl, &descriptor) }
+}
 
+impl SecurityDescriptor {
+    /// [`dacl_is_broadly_accessible`]'s verdict for this in-memory
+    /// descriptor's DACL — so a test can check an ACE type a file system
+    /// may not store (an object ACE, say) by building it from SDDL alone.
+    ///
+    /// # Errors
+    /// An [`io::Error`] from the last Win32 error.
+    #[cfg(test)]
+    pub(crate) fn dacl_is_broadly_accessible(&self) -> io::Result<bool> {
+        let mut present = 0;
+        let mut defaulted = 0;
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        // SAFETY: `self.0` is a live descriptor this type owns. `present`,
+        // `dacl` and `defaulted` are live, uniquely borrowed output slots.
+        let ok = unsafe {
+            GetSecurityDescriptorDacl(self.0, &raw mut present, &raw mut dacl, &raw mut defaulted)
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if present == 0 {
+            // No DACL in the descriptor at all: as for a null one.
+            return Ok(true);
+        }
+        // SAFETY: `dacl` is null or points into `self`'s memory, which
+        // outlives this call.
+        unsafe { dacl_grants_broad_access(dacl, self) }
+    }
+}
+
+/// Walk `dacl` and ask [`crate::acl::grants_broad_access`] about each
+/// entry. `_owner` only ties the borrow: `dacl` points into it.
+///
+/// # Safety
+/// `dacl` must be null or point at a well-formed `ACL` inside `_owner`'s
+/// memory.
+///
+/// # Errors
+/// An [`io::Error`] from the last Win32 error if `GetAce` fails, or
+/// `InvalidData` if an entry claims to run past the end of the ACL.
+unsafe fn dacl_grants_broad_access(
+    dacl: *const ACL,
+    _owner: &SecurityDescriptor,
+) -> io::Result<bool> {
     // No DACL at all is Windows' "no protection" — the counterpart of Unix
     // mode `0777`, and certainly not restricted.
     if dacl.is_null() {
         return Ok(true);
     }
-
-    let mut wide_sids = Vec::with_capacity(WIDE_PRINCIPALS.len());
-    for kind in WIDE_PRINCIPALS {
-        let mut buffer = [0u8; SECURITY_MAX_SID_SIZE as usize];
-        let mut size = SECURITY_MAX_SID_SIZE;
-        // SAFETY: `buffer` is a live, uniquely borrowed output buffer sized
-        // per `SECURITY_MAX_SID_SIZE`'s documented meaning (the largest any
-        // SID can be). `size` is a live, uniquely borrowed `u32` the callee
-        // both reads (as the buffer's capacity) and writes (the SID's
-        // actual size). `domainsid` is null, which the API documents as
-        // valid for every well-known SID this module asks for — none of
-        // `WIDE_PRINCIPALS` is domain-relative.
-        let ok = unsafe {
-            CreateWellKnownSid(
-                kind,
-                std::ptr::null_mut(),
-                buffer.as_mut_ptr().cast(),
-                &raw mut size,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        wide_sids.push(buffer);
-    }
-
-    // SAFETY: `dacl` is a live pointer into `_descriptor`'s memory for the
-    // remainder of this function. `AceCount` is the field the ACL header
-    // itself documents as the number of entries that follow it.
-    let count = unsafe { (*dacl).AceCount };
+    // SAFETY: `dacl` is a live pointer into `_owner`'s memory (the caller's
+    // contract). `AceCount` and `AclSize` are the fields the ACL header
+    // itself documents as the number of entries and the bytes they and the
+    // header occupy.
+    let (count, acl_size) = unsafe { ((*dacl).AceCount, usize::from((*dacl).AclSize)) };
     for index in 0..u32::from(count) {
         let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
         // SAFETY: `dacl` is valid as above; `index` is within
@@ -332,30 +338,23 @@ pub(crate) fn dacl_is_broadly_accessible(name: &[u16]) -> io::Result<bool> {
         // SAFETY: `ace` was just filled by `GetAce` and points at a live
         // `ACE_HEADER` — every ACE type starts with one — for the duration
         // of this read.
-        let ace_type = unsafe { (*ace.cast::<ACE_HEADER>()).AceType };
-        if ace_type != ACCESS_ALLOWED_ACE_TYPE {
-            // A DENY or audit ACE grants nothing by itself, so only ALLOW
-            // entries can widen access and need checking.
-            continue;
+        let ace_size = usize::from(unsafe { (*ace.cast::<ACE_HEADER>()).AceSize });
+        // Hand the parser exactly this entry's bytes, and only if they lie
+        // wholly inside the ACL, so no read can run past `_owner`'s memory
+        // however the entry is formed.
+        let offset = ace.addr().wrapping_sub(dacl.addr());
+        if offset >= acl_size || ace_size > acl_size - offset {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "an ACE runs past the end of its ACL",
+            ));
         }
-        // SAFETY: `GetAce` documents an `ACCESS_ALLOWED_ACE_TYPE` entry's
-        // memory as laid out exactly as `ACCESS_ALLOWED_ACE` — header, mask,
-        // then the SID's bytes starting at `SidStart`.
-        let allowed = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
-        if allowed.Mask == 0 {
-            continue;
-        }
-        let sid: PSID = (&raw const allowed.SidStart).cast_mut().cast();
-        for wide in &mut wide_sids {
-            let wide_sid: PSID = wide.as_mut_ptr().cast();
-            // SAFETY: `sid` points into `dacl`'s live memory (valid for
-            // this call); `wide_sid` points at a local buffer this
-            // function just filled via `CreateWellKnownSid` above. Both are
-            // well-formed SIDs for the duration of this call.
-            let equal = unsafe { EqualSid(sid, wide_sid) };
-            if equal != 0 {
-                return Ok(true);
-            }
+        // SAFETY: `ace .. ace + ace_size` was just checked to lie inside the
+        // `AclSize` bytes starting at `dacl`, all of which are live in
+        // `_owner` and not written to while this slice exists.
+        let bytes = unsafe { std::slice::from_raw_parts(ace.cast::<u8>(), ace_size) };
+        if crate::acl::grants_broad_access(bytes) {
+            return Ok(true);
         }
     }
     Ok(false)

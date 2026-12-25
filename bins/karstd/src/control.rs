@@ -121,9 +121,9 @@ impl std::fmt::Display for Error {
             #[cfg(windows)]
             Self::InsecureAcl { path } => write!(
                 f,
-                "{} holds key material and its ACL grants access to Everyone, \
-                 Authenticated Users, or the local Users group; restrict it to \
-                 its owner and Administrators",
+                "{} holds key material and its ACL grants access to a broad \
+                 group such as Everyone, Authenticated Users, Users or Guests; \
+                 restrict it to its owner and Administrators",
                 path.display()
             ),
             Self::Server(m) => write!(f, "server: {m}"),

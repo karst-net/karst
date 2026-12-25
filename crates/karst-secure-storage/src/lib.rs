@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright the Karst contributors.
 
-#![cfg(windows)]
 // ADR-0003's reasoning — confine `unsafe` to one audited module rather than
 // scatter it — applies here too: `sys_windows` carries the sole
 // `allow(unsafe_code)`.
@@ -25,11 +24,19 @@
 //! check plays for `bins/karstd/src/config.rs`'s and
 //! `bins/karstd/src/control.rs`'s own secret files.
 //!
-//! Windows-only by construction (`#![cfg(windows)]` above empties this
-//! crate on every other target), so `karstd`'s `Cargo.toml` depends on it
-//! only under `[target.'cfg(target_os = "windows")'.dependencies]`.
+//! Windows-only by construction (every item below is `cfg(windows)`, so
+//! the crate is empty on every other target), so `karstd`'s `Cargo.toml`
+//! depends on it only under
+//! `[target.'cfg(target_os = "windows")'.dependencies]`. The one exception
+//! is `acl`'s pure ACE parsing, which also builds under `cfg(test)` so its
+//! tests run on every target, not only the Windows CI job.
 
+#[cfg(any(windows, test))]
+mod acl;
+#[cfg(windows)]
 mod storage;
+#[cfg(windows)]
 mod sys_windows;
 
+#[cfg(windows)]
 pub use storage::{create_secure_dir, is_restricted, SecureFile};
