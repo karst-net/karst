@@ -187,7 +187,7 @@ impl Selector {
 /// So a candidate is measured on consecutive rounds, enough of them for the
 /// hysteresis to be able to act, and then the connection is let go. One
 /// candidate at a time: measuring alternatives costs a Ponor connection each —
-/// TLS and an ML-DSA-65 handshake — and a node that held one to every relay in
+/// TLS and an ML-DSA-87 handshake — and a node that held one to every relay in
 /// the registry would be paying the cost §9.1 exists to avoid.
 #[derive(Debug, Default)]
 pub struct Rotation {
@@ -210,7 +210,7 @@ pub struct Rotation {
 /// One more than the hysteresis needs. **The extra round pays for the first
 /// measurement, which is spoiled by construction**: the probe is queued on a
 /// connection that is still being established, so its round trip includes a TCP
-/// handshake, a TLS 1.3 exchange and an ML-DSA-65 signature. That inflation is
+/// handshake, a TLS 1.3 exchange and an ML-DSA-87 signature. That inflation is
 /// in the safe direction — it argues against switching — but without the extra
 /// round it would also make a genuinely faster relay unadoptable.
 pub const PROBE_ROUNDS: u32 = HYSTERESIS_SAMPLES + 1;
@@ -827,7 +827,7 @@ mod tests {
             s.observe(id(1), 90);
             if let Some(candidate) = r.round(&candidates) {
                 // The first probe rides a connection still being established,
-                // so its round trip carries a TCP, TLS and ML-DSA-65 handshake.
+                // so its round trip carries a TCP, TLS and ML-DSA-87 handshake.
                 s.observe(candidate, if round == 0 { 400 } else { 10 });
             }
             if s.select().1 {

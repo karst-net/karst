@@ -942,8 +942,8 @@ fn utc(secs: i64) -> String {
 /// A key's SHA-256 fingerprint, in the shape §8 of the spec asks for.
 ///
 /// This is the representation a human is meant to compare. The keys themselves
-/// are 48 bytes (root) and 1 952 bytes (authority, node); the latter renders as
-/// 3 904 hex characters, which is not something anyone checks by eye.
+/// are ML-DSA-87 keys of 2 592 bytes (root, authority and node alike), which
+/// render as 5 184 hex characters, not something anyone checks by eye.
 fn fingerprint(public: &[u8]) -> String {
     use sha2::{Digest as _, Sha256};
     let mut h = Sha256::new();

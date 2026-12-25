@@ -111,7 +111,7 @@ pub enum Tier {
 /// that produced it.
 ///
 /// An index rather than a public key: the log already defines the list, and
-/// four bytes cost 1 948 fewer than repeating an ML-DSA-65 key on every entry.
+/// four bytes cost 2 588 fewer than repeating an ML-DSA-87 key on every entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
     pub signer_index: u32,
@@ -295,7 +295,7 @@ pub struct Genesis {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeSign {
     pub handle: String,
-    /// The ML-DSA-65 control-channel key the handle derives from.
+    /// The ML-DSA-87 control-channel key the handle derives from.
     pub identity_key: Vec<u8>,
     /// The static keys PHREATIC authenticates against — spec §6.1.
     pub kem_public_key: Vec<u8>,
@@ -304,7 +304,7 @@ pub struct NodeSign {
     pub expiry: i64,
 }
 
-/// Derive the stable handle for an ML-DSA-65 identity key.
+/// Derive the stable handle for an ML-DSA-87 identity key.
 ///
 /// The same construction as `karst-control-client`'s `handle::handle` and the
 /// Go side's `node.Handle`. Duplicated here rather than depended upon: this

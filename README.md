@@ -47,7 +47,7 @@ B: endpoint = "10.99.0.1:51820"   state = "established"  transport = "direct"
 |---|---|
 | **PHREATIC** — handshake and datapath ([spec](spec/phreatic-v1.md)) | Draft 0.2. ML-KEM-1024, fragmentation, stateless-under-load responder, rekey |
 | **KARST-CONTROL** — control channel ([spec](spec/karst-control-v1.md)) | Draft 0.1. Enrollment, netmap, per-pair PSKs and disco keys, encrypted cache |
-| **Ponor** — estavelle ([spec](spec/ponor-v1.md)) | Draft 0.1. TLS 1.3 with `X25519MLKEM768` enforced, ML-DSA-65 estavelle identity, structural admission |
+| **Ponor** — estavelle ([spec](spec/ponor-v1.md)) | Draft 0.1. TLS 1.3 with `X25519MLKEM768` enforced, ML-DSA-87 estavelle identity, structural admission |
 | **Resurgence** — NAT traversal ([spec](spec/aven-v1.md)) | Draft 0.1. Probing, path selection with hysteresis, candidate exchange, server-reflexive discovery |
 | `karstd` — node agent | TUN or userspace datapath, stateful packet filter, discovery, estavelle client |
 | `karst-estavelle` — estavelle server | Forwarding, presence, rate limiting, Resurgence reflector |
@@ -71,10 +71,15 @@ B: endpoint = "10.99.0.1:51820"   state = "established"  transport = "direct"
 Mobile clients (iOS and Android), FreeBSD, and other platforms are not
 supported beta targets.
 
-**1315 Rust tests** and **406 Go tests** run unprivileged; a further suite runs
-under `sudo` with real network namespaces (`just test-privileged`), including a
-twelve-row NAT matrix and **twelve end-to-end aquifer topologies** — each one a
-whole aquifer, and each ending in a TCP conversation under an ACL. That suite
+**About 2,000 Rust tests** and **over 3,000 Go tests** run unprivileged on Linux; a
+further suite runs under `sudo` with real network namespaces
+(`just test-privileged`), including a thirteen-check NAT matrix and
+**thirteen end-to-end aquifer topologies** — each one a whole aquifer, and each
+ending in a TCP conversation under an ACL. (Counted in December 2026: `#[test]`
+functions in the workspace, less the `#[ignore]`d privileged ones and those
+that build only on macOS or Windows; `go test -list` across `server/`, about
+1,350 of them in Karst's own `internals/karst` packages; and the `run(Shape::…)`
+cases in `bins/karstd/tests/aquifer.rs`, 13 of the 36 tests there.) That suite
 also carries ADR-0012's userspace release gate, which runs its daemon with **no
 capabilities at all** and reads the kernel's record back to prove it.
 
@@ -150,8 +155,8 @@ A security project that advertises only its wins is not trustworthy.
 - **One topology that should connect directly still does not.** A symmetric
   NAT facing a port-restricted cone — a CGNAT subscriber talking to somebody on
   a home router — is reachable in principle (`aven-v1.md` §7.7) and unbuilt in
-  the daemon. Seven of ten topologies go direct; of the three that do not, two
-  have no direct path to find at all.
+  the daemon. Eight of the eleven pairings in the table above go direct; of the
+  three that do not, two have no direct path to find at all.
 - **Wire formats are not stable.** Adding the estavelle's reflector was a flag day
   (`ponor-v1.md` §13.10), and there will be others before 1.0.
 

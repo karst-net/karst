@@ -107,7 +107,7 @@ var (
 	ErrContext = errors.New("identity: context string exceeds 255 bytes")
 )
 
-// Key is a node's ML-DSA-65 identity keypair.
+// Key is a node's ML-DSA-87 identity keypair.
 type Key struct {
 	priv *mldsa.PrivateKey
 }

@@ -12,11 +12,10 @@ import (
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
 
-// Ed25519 stands in for ML-DSA-65 in these tests. It has the same shape — a
-// detached signature over a message, verified against a public key — and Go
-// has no stdlib ML-DSA as of 1.25. Nothing here depends on the signature
-// scheme's parameters; when the ML-DSA library is chosen, only testSigner
-// changes. See ADR-0011.
+// Ed25519 stands in for ML-DSA-87 in these tests. It has the same shape — a
+// detached signature over a message, verified against a public key — and
+// nothing here depends on the signature scheme's parameters, so only
+// testSigner would change to run these against `crypto/mldsa`. See ADR-0011.
 type testSigner struct {
 	pub  ed25519.PublicKey
 	priv ed25519.PrivateKey

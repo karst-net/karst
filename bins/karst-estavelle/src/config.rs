@@ -48,7 +48,7 @@ pub struct Config {
     #[serde(default = "default_listen")]
     pub listen: SocketAddr,
 
-    /// The relay's ML-DSA-65 identity seed. Created on first run.
+    /// The relay's ML-DSA-87 identity seed. Created on first run.
     ///
     /// Its own path, never a node's: §5.2 forbids sharing a key between the
     /// two roles even when the processes share a host.

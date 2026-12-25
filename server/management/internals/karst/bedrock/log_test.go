@@ -56,7 +56,7 @@ type testNode struct {
 	Keys     PeerKeys
 }
 
-// The identity key is a pattern rather than a real ML-DSA-65 key, and that is
+// The identity key is a pattern rather than a real ML-DSA-87 key, and that is
 // sound: nothing verifies a signature under a node's identity key. The chain
 // checks its length and that the handle is the one it derives to, and a pattern
 // satisfies both exactly as a real key would. It also keeps the fixture from

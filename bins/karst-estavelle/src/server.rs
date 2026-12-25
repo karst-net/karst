@@ -950,7 +950,7 @@ pub(crate) async fn after_established<S: Stream>(
     // §7.7: after `RelayAuth`, before any `RecvPacket`. Sent here rather than
     // through the hub's queue because the ordering is the security argument —
     // the client has verified `sig_relay` by now, so the key it is about to
-    // receive comes from the ML-DSA-65 identity the netmap pinned.
+    // receive comes from the ML-DSA-87 identity the netmap pinned.
     if let Some(offer) = ctx.reflect_offer(&admitted) {
         if stream.write_all(&offer).await.is_err() {
             return;
@@ -1414,7 +1414,7 @@ async fn dial_mesh(
     let remote = stream.peer_addr().map_err(|e| format!("peer_addr: {e}"))?;
 
     // The name is only what TLS validates against the configured CA; §4.2 puts
-    // the identity check on the ML-DSA-65 signature below, not here. It comes
+    // the identity check on the ML-DSA-87 signature below, not here. It comes
     // from the roster rather than from the address, because a relay behind a
     // load balancer is dialed at one and presents the other.
     let server_name = rustls::pki_types::ServerName::try_from(name.to_owned())

@@ -5,7 +5,7 @@
 //!
 //! TLS authenticates the HTTPS endpoint and protects the hop. It does **not**
 //! authenticate the relay: that remains [`crate::relay::Session`]'s pinned
-//! ML-DSA-65 Ponor handshake. Keeping the two checks separate is §4.2's
+//! ML-DSA-87 Ponor handshake. Keeping the two checks separate is §4.2's
 //! central rule, especially for self-hosted relays behind shared TLS
 //! termination.
 

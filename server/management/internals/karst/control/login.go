@@ -45,7 +45,7 @@ type PeerLoginer interface {
 // forked server's database.
 //
 // The bridge between the two identity models is one line: the peer handle
-// passed to LoginPeer is a hash of the node's ML-DSA-65 key, base64-encoded to
+// passed to LoginPeer is a hash of the node's ML-DSA-87 key, base64-encoded to
 // the same 44 characters a WireGuard key occupies (see package node). The
 // business layer never inspects it, so it does not care what produced it.
 type LoginHandler struct {
@@ -78,7 +78,7 @@ type enrollmentAttemptLimiter struct {
 
 // Handle implements Handler.
 //
-// identity is the ML-DSA-65 public key the node proved possession of during
+// identity is the ML-DSA-87 public key the node proved possession of during
 // the handshake — not a claim from the request body. Everything below derives
 // the peer handle from that key rather than from anything the request says,
 // so a request cannot ask to be someone else.

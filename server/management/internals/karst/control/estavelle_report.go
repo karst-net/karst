@@ -43,7 +43,7 @@ type estavelleTelemetryStore interface {
 // pushed over its own KARST-CONTROL-v1 channel session -- ADR-0078.
 //
 // Unlike ADR-0021's HTTP handler, this carries no second, bespoke
-// signature to check: the channel's own ML-DSA-65-authenticated handshake
+// signature to check: the channel's own ML-DSA-87-authenticated handshake
 // (checked in channel.Accept, before Service ever calls Handle) already
 // proved possession of the identity key identityLookup resolved nodeID to.
 // What remains here is exactly what the HTTP handler's FindByID/

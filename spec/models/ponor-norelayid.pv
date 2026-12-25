@@ -46,8 +46,8 @@
 
 (* ─── Types ────────────────────────────────────────────────────────────── *)
 
-type sskey.       (* ML-DSA-65 signing key *)
-type spkey.       (* ML-DSA-65 verification key *)
+type sskey.       (* ML-DSA-87 signing key *)
+type spkey.       (* ML-DSA-87 verification key *)
 
 free c: channel.
 

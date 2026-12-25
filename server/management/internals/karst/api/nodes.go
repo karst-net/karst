@@ -1459,7 +1459,7 @@ func (h *handler) meAccess(w http.ResponseWriter, r *http.Request) {
 }
 
 // fingerprints renders a key list the way a human compares one — SHA-256, as
-// spec §8 asks for. An ML-DSA-65 key is 3 904 hex characters and nobody checks
+// spec §8 asks for. An ML-DSA-87 key is 5 184 hex characters and nobody checks
 // one by eye, so the console is given the digest and never the key.
 func fingerprints(keys [][]byte) []string {
 	out := make([]string, 0, len(keys))

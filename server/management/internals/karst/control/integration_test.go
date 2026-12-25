@@ -132,7 +132,7 @@ func realAccountManager(t *testing.T, idpManager ...idp.Manager) (*nbserver.Defa
 }
 
 // TestRegistrationAgainstTheRealAccountManager is the end-to-end proof: a Karst
-// node with an ML-DSA-65 identity registers over the post-quantum channel and
+// node with an ML-DSA-87 identity registers over the post-quantum channel and
 // a peer row lands in the database keyed by its handle.
 func TestRegistrationAgainstTheRealAccountManager(t *testing.T) {
 	am, s, _ := realAccountManager(t)

@@ -65,7 +65,7 @@ mkdir -p "$state/tls" "$state/netbird"
 #
 # Self-signed is not a compromise here. ponor-v1.md §4.2 declines to trust
 # certificates for estavelle identity at all — a node authenticates an
-# estavelle by the ML-DSA-65 key pinned in its netmap — so this certificate
+# estavelle by the ML-DSA-87 key pinned in its netmap — so this certificate
 # only has to get a TLS session established. Replace it with a CA-issued one
 # if you like; it changes nothing about who the estavelle is proved to be.
 # ---------------------------------------------------------------------------

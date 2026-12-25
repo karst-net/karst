@@ -426,7 +426,7 @@ struct Roster {
     /// could actually dial**, which means present in the netmap's registry.
     ///
     /// A relay id alone names nothing dialable: reaching one needs its address,
-    /// its TLS name and the ML-DSA-65 key its identity is pinned to, and all
+    /// its TLS name and the ML-DSA-87 key its identity is pinned to, and all
     /// three come from the registry. Filtering here rather than at the point of
     /// use means the routing decision cannot produce a destination the
     /// transport will silently drop.
