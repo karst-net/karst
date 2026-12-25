@@ -579,15 +579,17 @@ test("access history requires a reviewed change before restoration", async ({ pa
 const uncovered = ["node-0001-karst-fixture-handle", "node-0049-karst-fixture-handle"];
 const setUncovered = (page: Page, handles: string[]) =>
   page.request.put("http://127.0.0.1:4010/__mock__/bedrock/uncovered", { data: { uncovered_handles: handles } });
-const setFixture = (page: Page, empty: boolean) =>
-  page.request.put("http://127.0.0.1:4010/__mock__/fixture", { data: { empty } });
+const resetFixture = (page: Page) =>
+  page.request.put("http://127.0.0.1:4010/__mock__/fixture", { data: {} });
 const setEmbeddedIdpEnabled = (page: Page, enabled: boolean) =>
   page.request.put("http://127.0.0.1:4010/__mock__/embedded-idp", { data: { enabled } });
 
-test.afterEach(async ({ page }) => { await setUncovered(page, uncovered); await setFixture(page, false); await setEmbeddedIdpEnabled(page, true); });
+test.afterEach(async ({ page }) => { await setUncovered(page, uncovered); await resetFixture(page); await setEmbeddedIdpEnabled(page, true); });
 
 test("empty-account list views explain what happens next", async ({ page }) => {
-  await setFixture(page, true);
+  // Empty for this page's requests only. Emptying the shared mock also took
+  // away the signed-in user from tests running in other workers (#836).
+  await page.setExtraHTTPHeaders({ "x-mock-empty-account": "true" });
   for (const [route, title] of [["machines", "No devices yet"], ["users", "No users"], ["audit", "No audit events"], ["groups", "No groups"], ["estavelles", "No estavelles configured"], ["identity-providers", "No identity providers configured"]]) {
     await page.goto(`/#/${route}`);
     await expect(page.getByRole("heading", { name: title })).toBeVisible();

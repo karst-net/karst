@@ -1573,6 +1573,17 @@ jobs:
         run: |
           corepack pnpm --filter console exec playwright install --with-deps chromium
           corepack pnpm --filter console test:e2e
+      # Playwright writes each failed test's page state (error-context.md) and
+      # screenshot here. Without them a flaky failure only says what it did
+      # not find, not what the page showed instead (#836).
+      - name: Upload console browser test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: console-e2e-results-${{ github.sha }}-${{ github.run_attempt }}
+          path: web/console/test-results
+          if-no-files-found: ignore
+          retention-days: 14
       # The portal has had a Playwright suite since it was written and CI has
       # never run it — only the console's. Seven tests, including the axe sweep
       # over all four routes, reporting to nobody. Same shape as finding 48: a

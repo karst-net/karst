@@ -32,6 +32,9 @@ const seedIdentityProviders = () => [
 ];
 
 let fixture = buildFixture();
+// What an account with nothing in it reads. Never assigned to `fixture`: see
+// the x-mock-empty-account header in the request handler.
+const emptyFixture = buildFixture({ empty: true });
 let relayCaps = new Map();
 let billingPayments = new Map();
 let paymentNotices = new Map();
@@ -311,6 +314,13 @@ const server = http.createServer((request, response) => {
   const url = new URL(request.url, `http://${request.headers.host ?? "localhost"}`);
   const method = request.method ?? "GET";
   const path = url.pathname;
+  // A test can see an empty account per request with an
+  // x-mock-empty-account: true header (set via page.setExtraHTTPHeaders).
+  // Emptying the shared state instead removed the signed-in user for every
+  // other Playwright worker too, so a concurrent test's GET /users/current
+  // got a 404 and the page it was waiting on never rendered (#836).
+  const emptyAccount = request.headers["x-mock-empty-account"] === "true";
+  const view = emptyAccount ? emptyFixture : fixture;
 
   if (path === "/releases/manifest.json" && method === "GET") return json(response, 200, { assets: releaseAssets });
 
@@ -341,21 +351,22 @@ const server = http.createServer((request, response) => {
   if (path === "/__mock__/embedded-idp" && method === "PUT") {
     return readBody(request).then((body) => { account.settings.identity_provider_management_enabled = Boolean(body.enabled); return json(response, 200, account); });
   }
+  // Resets the shared fixture to its seed. There is deliberately no way to
+  // empty it: other workers share it. Use the x-mock-empty-account header.
   if (path === "/__mock__/fixture" && method === "PUT") {
-    return readBody(request).then((body) => {
-      const empty = Boolean(body.empty);
-      fixture = buildFixture({ empty });
+    return readBody(request).then(() => {
+      fixture = buildFixture();
       setupKeys = [];
       invitations = [];
-      domains = seedDomains(empty);
+      domains = seedDomains();
       domainBindings = [];
-      users = empty ? [] : seedUsers();
-      groups = empty ? [] : seedGroups();
+      users = seedUsers();
+      groups = seedGroups();
       sinks = [];
-      identityProviders = empty ? [] : seedIdentityProviders();
+      identityProviders = seedIdentityProviders();
       routes = fixture.routes.map((route) => ({ ...route }));
       nameservers = fixture.nameservers.map((group) => ({ ...group }));
-      tokens = empty ? {} : seedTokens();
+      tokens = seedTokens();
       bedrock.mode = "advisory";
       return json(response, 200, fixture);
     });
@@ -393,7 +404,7 @@ const server = http.createServer((request, response) => {
     const current = users.find((user) => user.is_current) ?? users[0];
     return current ? json(response, 200, current) : error(response, 404, "not_found", "no current user");
   }
-  if (path === "/api/users" && method === "GET") return json(response, 200, users);
+  if (path === "/api/users" && method === "GET") return json(response, 200, emptyAccount ? [] : users);
   if (path === "/api/users" && method === "POST") {
     return readBody(request).then((draft) => {
       if (!draft.email) return error(response, 422, "invalid_argument", "email is required");
@@ -431,7 +442,7 @@ const server = http.createServer((request, response) => {
 
   if (path === "/api/accounts" && method === "GET") return json(response, 200, [account]);
 
-  if (path === "/api/identity-providers" && method === "GET") return json(response, 200, identityProviders);
+  if (path === "/api/identity-providers" && method === "GET") return json(response, 200, emptyAccount ? [] : identityProviders);
   if (path === "/api/identity-providers" && method === "POST") {
     return readBody(request).then((draft) => {
       if (!draft.name) return error(response, 422, "invalid_argument", "name is required");
@@ -446,7 +457,7 @@ const server = http.createServer((request, response) => {
   if (identityProviderMatch && method === "PUT") return readBody(request).then((body) => replace(identityProviders, identityProviderMatch[1], { type: body.type, name: body.name, issuer: body.issuer ?? "", client_id: body.client_id }, response));
   if (identityProviderMatch && method === "DELETE") return remove(identityProviders, identityProviderMatch[1], response);
 
-  if (path === "/api/groups" && method === "GET") return json(response, 200, groups);
+  if (path === "/api/groups" && method === "GET") return json(response, 200, emptyAccount ? [] : groups);
   if (path === "/api/groups" && method === "POST") {
     return readBody(request).then((draft) => {
       if (!draft.name) return error(response, 422, "invalid_argument", "name is required");
@@ -618,7 +629,7 @@ const server = http.createServer((request, response) => {
   const nodeMatch = karst.match(/^\/nodes\/([^/]+)(?:\/(paths|posture|compliance))?$/);
   const relayMatch = karst.match(/^\/estavelles\/([^/]+)(?:\/health)?$/);
 
-  if (method === "GET" && karst === "/nodes") return json(response, 200, page(fixture.nodes, url));
+  if (method === "GET" && karst === "/nodes") return json(response, 200, page(view.nodes, url));
   if (nodeMatch) {
     const index = fixture.nodes.findIndex((item) => item.handle === nodeMatch[1]);
     if (index < 0) return error(response, 404, "not_found", "node not found");
@@ -693,7 +704,7 @@ const server = http.createServer((request, response) => {
     relayPublication = { mode: value.mode };
     return json(response, 200, relayPublication);
   });
-  if (method === "GET" && karst === "/estavelle-services") return json(response, 200, relayServices.map((service) => ({ ...service, ponor_present: fixture.relays.some((entry) => entry.id === service.ponor_id) })));
+  if (method === "GET" && karst === "/estavelle-services") return json(response, 200, emptyAccount ? [] : relayServices.map((service) => ({ ...service, ponor_present: fixture.relays.some((entry) => entry.id === service.ponor_id) })));
   if (method === "POST" && karst === "/estavelle-services") return readBody(request).then((service) => {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(service.id ?? "") || !fixture.relays.some((entry) => entry.id === service.ponor_id)) return error(response, 422, "invalid_argument", "valid service name and registered Ponor endpoint required");
     if (relayServices.some((entry) => entry.id === service.id)) return error(response, 409, "already_exists", "service already exists");
@@ -825,7 +836,7 @@ const server = http.createServer((request, response) => {
     return remove(relayAllocations, allocationMatch[1], response);
   }
 
-  if (method === "GET" && karst === "/estavelles") return json(response, 200, fixture.relays);
+  if (method === "GET" && karst === "/estavelles") return json(response, 200, view.relays);
   if (method === "POST" && karst === "/estavelles") {
     return readBody(request).then((entry) => {
       if (!entry.address || !entry.identity_key) return error(response, 422, "invalid_argument", "address and identity_key are required");
@@ -1110,7 +1121,7 @@ const server = http.createServer((request, response) => {
   if (method === "GET" && karst === "/posture") return json(response, 200, { as_of: fixture.asOf, window_start: "2026-08-22T20:27:00Z", observed_sessions: 252, eligible_sessions: 247, pq_covered_sessions: 241, lattice_only_sessions: 6, stale_nodes: 3, suites: { "ML-KEM-768 + X25519": 241, "ML-KEM-768 + X25519 (no PSK)": 6 } });
   if (method === "GET" && karst === "/posture/sessions") return json(response, 200, page(fixture.nodes.map((node) => ({ node_handle: node.handle, peer_handle: fixture.nodes[0].handle, ...node.posture })), url));
   if (method === "GET" && karst === "/audit") {
-    const entries = fixture.audit.filter((entry) => (!url.searchParams.get("actor") || entry.actor === url.searchParams.get("actor")) && (!url.searchParams.get("action") || entry.action === url.searchParams.get("action")));
+    const entries = view.audit.filter((entry) => (!url.searchParams.get("actor") || entry.actor === url.searchParams.get("actor")) && (!url.searchParams.get("action") || entry.action === url.searchParams.get("action")));
     return json(response, 200, { ...page(entries, url), anchor: { last_anchored_sequence: null, last_anchored_at: null, entries_since_anchor: 42, contradicts_anchor: false } });
   }
   if (method === "GET" && karst === "/audit/export") {

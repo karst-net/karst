@@ -9,7 +9,9 @@ const previewPort = process.env.KARST_CONSOLE_PREVIEW_PORT ?? "4174";
 
 export default defineConfig({
   testDir: "./e2e",
-  use: { baseURL: `http://127.0.0.1:${webPort}` },
+  // A failed test keeps a screenshot beside its error-context.md, which CI
+  // uploads, so a flaky failure shows what the page had on screen.
+  use: { baseURL: `http://127.0.0.1:${webPort}`, screenshot: "only-on-failure" },
   webServer: [
     { command: "node ../tools/karst-api-mock.mjs", url: `http://127.0.0.1:${apiPort}/api/karst/v1/nodes`, reuseExistingServer: !process.env.CI },
     { command: `corepack pnpm dev --host 127.0.0.1 --port ${webPort}`, url: `http://127.0.0.1:${webPort}`, reuseExistingServer: !process.env.CI },
