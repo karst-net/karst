@@ -31,6 +31,7 @@ export function createAuth(basePath = "/") {
 
   function getManager(config: AuthConfig): UserManager {
     if (manager) return manager;
+    dropLegacyLocalState();
     manager = new UserManager({
       authority: config.oidcAuthority,
       client_id: config.oidcClientId,
@@ -39,6 +40,13 @@ export function createAuth(basePath = "/") {
       response_type: "code",
       scope: "openid profile email",
       automaticSilentRenew: true,
+      // The sign-in state holds the PKCE code_verifier. oidc-client-ts keeps
+      // it in localStorage by default, where it outlives the tab and any
+      // login that never comes back. It has to survive the full-page
+      // redirect to the identity provider and back, so in-memory storage
+      // can't hold it; sessionStorage does, scoped to this tab and gone
+      // when the tab closes. Tokens stay in memory only.
+      stateStore: new WebStorageStateStore({ store: sessionStorage }),
       userStore: new WebStorageStateStore({ store: new InMemoryWebStorage() }),
       post_logout_redirect_uri: `${location.origin}${basePath}`,
     });
@@ -49,6 +57,22 @@ export function createAuth(basePath = "/") {
       void renewOnce(config).then((renewed) => { if (!renewed) login(config); });
     });
     return manager;
+  }
+
+  /** Earlier builds left sign-in state (with its PKCE verifier) in
+   *  localStorage under oidc-client-ts's default "oidc." prefix, and an
+   *  abandoned login never removed it. Nothing reads it any more. */
+  function dropLegacyLocalState(): void {
+    try {
+      const stale: string[] = [];
+      for (let index = 0; index < localStorage.length; index++) {
+        const key = localStorage.key(index);
+        if (key?.startsWith("oidc.")) stale.push(key);
+      }
+      for (const key of stale) localStorage.removeItem(key);
+    } catch {
+      // Storage can be unavailable (privacy modes, sandboxed frames); there is nothing to clean then.
+    }
   }
 
   function accessToken(): string | undefined {

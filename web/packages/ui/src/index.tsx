@@ -3,6 +3,8 @@
 
 import { useEffect, useId, useRef, type ReactNode } from "react";
 
+export { safeLinkUrl } from "./links";
+
 export type StatusState = "healthy" | "warning" | "danger" | "unknown";
 
 const statusText: Record<StatusState, string> = { healthy: "Healthy", warning: "Needs attention", danger: "Problem", unknown: "Unknown" };

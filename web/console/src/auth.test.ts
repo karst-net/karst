@@ -7,9 +7,11 @@ const oidc = vi.hoisted(() => ({
   signinRedirect: vi.fn(),
   signinRedirectCallback: vi.fn(),
   expired: undefined as (() => void) | undefined,
+  settings: undefined as undefined | { stateStore?: { store: unknown }; userStore?: { store: unknown } },
 }));
 vi.mock("oidc-client-ts", () => ({
   UserManager: class {
+    constructor(settings: typeof oidc.settings) { oidc.settings = settings; }
     signinSilent = oidc.signinSilent;
     signinRedirect = oidc.signinRedirect;
     signinRedirectCallback = oidc.signinRedirectCallback;
@@ -19,8 +21,19 @@ vi.mock("oidc-client-ts", () => ({
     };
   },
   InMemoryWebStorage: class {},
-  WebStorageStateStore: class {},
+  WebStorageStateStore: class { constructor(options: { store: unknown }) { this.store = options.store; } store: unknown },
 }));
+
+function fakeStorage(entries: Record<string, string>) {
+  return {
+    entries,
+    get length() { return Object.keys(entries).length; },
+    key: (index: number) => Object.keys(entries)[index] ?? null,
+    getItem: (key: string) => entries[key] ?? null,
+    setItem: (key: string, value: string) => { entries[key] = value; },
+    removeItem: vi.fn((key: string) => { delete entries[key]; }),
+  };
+}
 
 const config = { oidcAuthority: "https://identity.test", oidcClientId: "console" };
 const user = (expired = false) => ({ expired, access_token: expired ? "expired" : "valid" });
@@ -29,9 +42,11 @@ let apiFetch: Mock<(url: string, init?: RequestInit) => Promise<Response>>;
 beforeEach(() => {
   vi.clearAllMocks();
   oidc.expired = undefined;
+  oidc.settings = undefined;
   oidc.signinRedirect.mockResolvedValue(undefined);
   vi.stubGlobal("location", { origin: "https://console.test", pathname: "/", hash: "#/machines" });
   vi.stubGlobal("sessionStorage", { setItem: vi.fn() });
+  vi.stubGlobal("localStorage", fakeStorage({}));
   apiFetch = vi.fn().mockResolvedValue(new Response("{}"));
   vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => url === "/config.json"
     ? Promise.resolve(Response.json(config)) : apiFetch(url, init)));
@@ -137,4 +152,34 @@ test("unconfigured development requests still reach the mock API", async () => {
   await auth.authenticatedFetch("/api/accounts");
   expect(apiFetch).toHaveBeenCalledTimes(1);
   expect(oidc.signinSilent).not.toHaveBeenCalled();
+});
+
+test("the PKCE sign-in state lives in sessionStorage, never localStorage, and tokens stay in memory", async () => {
+  const auth = createAuth();
+  oidc.signinSilent.mockResolvedValue(user());
+  await auth.bootstrap(config);
+  expect(oidc.settings?.stateStore?.store).toBe(sessionStorage);
+  expect(oidc.settings?.stateStore?.store).not.toBe(localStorage);
+  expect(oidc.settings?.userStore?.store).not.toBe(sessionStorage);
+  expect(oidc.settings?.userStore?.store).not.toBe(localStorage);
+});
+
+test("sign-in state that earlier builds left in localStorage is removed, other keys are kept", async () => {
+  const storage = fakeStorage({
+    "oidc.6f1c2b": JSON.stringify({ code_verifier: "left-over" }),
+    "oidc.9a0d7e": JSON.stringify({ code_verifier: "left-over-too" }),
+    "karst.theme": "dark",
+  });
+  vi.stubGlobal("localStorage", storage);
+  const auth = createAuth();
+  oidc.signinSilent.mockResolvedValue(user());
+  await auth.bootstrap(config);
+  expect(Object.keys(storage.entries)).toEqual(["karst.theme"]);
+});
+
+test("unavailable localStorage doesn't stop sign-in", async () => {
+  vi.stubGlobal("localStorage", { get length(): number { throw new DOMException("denied", "SecurityError"); } });
+  const auth = createAuth();
+  oidc.signinSilent.mockResolvedValue(user());
+  await expect(auth.bootstrap(config)).resolves.toBe("authenticated");
 });

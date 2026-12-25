@@ -3,6 +3,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import type { EstavelleCapDraft } from "@karst-net/api-client";
+import { safeLinkUrl } from "@karst-net/ui";
 import { api, ApiError } from "../api";
 import { Failure, Notice, Rows, useMutation, useResource } from "../common";
 
@@ -153,7 +154,7 @@ export function Billing() {
         <p>Payment status: <strong>{payment.value.state.replaceAll("_", " ")}</strong>.</p>
         {payment.value.state === "past_due" && <p role="alert"><strong>Payment failed.</strong> Your service remains active during the 14-day grace period. Check this page for updated payment status or use the checkout link below.</p>}
         {payment.value.state === "not_queued" && <button type="button" onClick={() => { setMessage(undefined); void runPayment(() => api.queueBillingPayment(reportMonth), "Paddle checkout request queued. Refresh payment status to see the checkout link."); }}>Prepare Paddle checkout</button>}
-        {payment.value.checkout_url && (payment.value.state === "checkout" || payment.value.state === "past_due") && <p><a href={payment.value.checkout_url} target="_blank" rel="noreferrer">Continue to Paddle checkout</a></p>}
+        {payment.value.checkout_url && (payment.value.state === "checkout" || payment.value.state === "past_due") && <CheckoutLink url={payment.value.checkout_url} />}
         {payment.value.state === "ready" && <p>The checkout request is queued. Refresh after it has been processed.</p>}
         {payment.value.state === "submitting" && <p>Paddle is preparing the checkout.</p>}
         {payment.value.state === "reconcile" && <p>The payment result is being reconciled. Do not submit another payment while this is unresolved.</p>}
@@ -184,4 +185,13 @@ export function Billing() {
       <Notice message={paymentMessage ?? message} />
     </section>
   </section>;
+}
+
+/** The checkout URL comes from the server (Paddle, via the billing worker).
+ *  It only becomes a link when it is https or same-origin, so a bad or
+ *  hostile value can't turn the button into a `javascript:` URL. */
+export function CheckoutLink({ url }: { url: string }) {
+  const href = safeLinkUrl(url);
+  if (!href) return <p role="alert">The checkout link from the server isn't a secure https address, so it isn't shown. Contact support to pay this invoice.</p>;
+  return <p><a href={href} target="_blank" rel="noopener noreferrer">Continue to Paddle checkout</a></p>;
 }
