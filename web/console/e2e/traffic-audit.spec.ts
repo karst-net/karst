@@ -61,6 +61,7 @@ test("Internet destinations show host names and what they do not show", async ({
   await expect(caveat).toHaveCount(0);
 
   await page.getByLabel("Record type").selectOption("aven_exit_flow");
+  await page.getByLabel("Destination address").fill("");
   await search(page);
   await expect(records(page)).toHaveCount(2);
   await expect(caveat).toBeVisible();
