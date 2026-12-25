@@ -229,7 +229,11 @@ export const api = {
   policyVersions: () => request<PolicyVersionPage>("/policy/versions?limit=100"),
   policyVersion: (version: number) => request<PolicyVersion>(`/policy/versions/${version}`),
   validate: (document: string) => request<PolicyValidation>("/policy/validate", { method: "POST", body: body({ document }) }),
-  preview: (document: string) => request<PolicyPreview>("/policy/preview", { method: "POST", body: body({ document }) }),
+  preview: async (document: string) => {
+    // A control server from before empty lists were fixed sends null for them.
+    const preview = await request<{ [Key in keyof PolicyPreview]: PolicyPreview[Key] | null }>("/policy/preview", { method: "POST", body: body({ document }) });
+    return { added: preview.added ?? [], removed: preview.removed ?? [], ssh_added: preview.ssh_added ?? [], ssh_removed: preview.ssh_removed ?? [] };
+  },
   testPolicy: (document: string) => request<{ passed: boolean; results: Array<{ name: string; passed: boolean; message: string }> }>("/policy/test", { method: "POST", body: body({ document }) }),
   // A JSON Schema (2020-12) describing the policy document shape, for the
   // editor's autocomplete and inline lint. Static per server version, not

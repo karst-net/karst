@@ -4911,7 +4911,10 @@ func compiledFlows(document *karstpolicy.Document, nodes []karstpolicy.Node) (ma
 	return flows, nil
 }
 
+// diffFlows returns empty lists, never nil: they are sent as they are, and a
+// nil slice would be `null` where the API promises an array.
 func diffFlows(old, next map[string]policyFlow) (added, removed []policyFlow) {
+	added, removed = []policyFlow{}, []policyFlow{}
 	for key, flow := range next {
 		if _, ok := old[key]; !ok {
 			added = append(added, flow)
@@ -4963,7 +4966,9 @@ func compiledSSHGrants(document *karstpolicy.Document, nodes []karstpolicy.Node)
 	return grants, nil
 }
 
+// diffSSHGrants returns empty lists, never nil, as diffFlows does.
 func diffSSHGrants(old, next map[string]sshGrant) (added, removed []sshGrant) {
+	added, removed = []sshGrant{}, []sshGrant{}
 	for key, grant := range next {
 		if _, ok := old[key]; !ok {
 			added = append(added, grant)
