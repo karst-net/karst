@@ -34,6 +34,13 @@ dialog::backdrop { background: rgb(0 0 0 / 55%); }
 dialog h2 { margin-top: 0; }
 dialog .table-wrap { max-height: 50vh; overflow: auto; }
 
+/* A page with no sidebar -- the first-run wizard and its loading state.
+   Plain .shell reserves the first grid column for the sidebar, so a page
+   without one lands its <main> in that 17rem column (#821). The wizard's
+   steps hold whole forms, so they stack rather than sit in one row. */
+.shell-plain { grid-template-columns: minmax(0, 1fr); }
+.firstrun .steps li { display: block; }
+
 /* Give the NOC the available viewport; keep navigation independently
    scrollable so its length cannot force a taller map layout. */
 .shell-noc { height: 100dvh; min-height: 0; }
