@@ -1736,6 +1736,11 @@ fn run_engine(
                 next_probe = Instant::now() + rotation.interval();
             }
             sync_relay_latency(&disco, &home_selector, now);
+            let own_endpoints = disco
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .own_endpoints();
+            engine.set_own_endpoints(&own_endpoints);
             dispatch(
                 disco_poll(&disco, &engine, now, relay_out),
                 &socket,
