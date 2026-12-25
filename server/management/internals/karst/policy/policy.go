@@ -328,6 +328,10 @@ type Provenance struct {
 	Rule            int
 	SourceTerm      string
 	DestinationTerm string
+	// Aven is the only one that forwards this rule's networks, or empty for
+	// every Aven. Set on egress rules: a sender's own filter does not enforce
+	// it, the Aven's does.
+	Aven string
 }
 
 // Filter is what a single node is shipped.
@@ -499,7 +503,7 @@ func (d *Document) CompileEgress(target Node, all []Node) (*EgressFilter, error)
 				return nil, fmt.Errorf("%w: acl %d: %v", ErrInvalid, i, err)
 			}
 			if cidr, ok := parseCIDRSelector(selector); ok {
-				f.Rules = append(f.Rules, EgressRule{DstCidrs: []string{cidr}, Ports: ports, Provenance: Provenance{Rule: i + 1, SourceTerm: sourceTerm, DestinationTerm: selector}})
+				f.Rules = append(f.Rules, EgressRule{DstCidrs: []string{cidr}, Ports: ports, Provenance: Provenance{Rule: i + 1, SourceTerm: sourceTerm, DestinationTerm: selector, Aven: d.ruleAven(i)}})
 				continue
 			}
 			dsts := d.resolveSources([]string{selector}, all)

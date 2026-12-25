@@ -645,10 +645,20 @@ export type PolicyPreview = {
 };
 
 export type Flow = {
+    /**
+     * A node handle.
+     */
     source: string;
+    /**
+     * A node handle, "*" for every node, or a network behind an Aven in CIDR form.
+     */
     destination: string;
     protocol: string;
     ports: string;
+    /**
+     * Handle of the only Aven that may forward to this network. Absent where any Aven that serves it may.
+     */
+    aven?: string;
 };
 
 /**

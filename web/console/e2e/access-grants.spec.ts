@@ -95,7 +95,7 @@ test("a change can be reviewed when the server lists nothing as added or removed
   await page.getByRole("button", { name: `Change recording for ${managed.name}` }).click();
   await record(page).check();
   await page.getByRole("button", { name: "Review access changes" }).click();
-  await expect(page.getByRole("dialog", { name: "Review access changes" })).toContainText("0 connections added; 0 removed.");
+  await expect(page.getByRole("dialog", { name: "Review access changes" })).toContainText("0 connections added; 0 removed");
   await page.getByRole("button", { name: "Back" }).click();
   await apply(page);
   expect(saved[0].grants[0].audit).toBe(true);
@@ -109,4 +109,15 @@ test("an Aven is not called unavailable before the device names load", async ({ 
   await expect(row(page, managed.name)).toContainText("only through one Aven");
   release();
   await expect(row(page, managed.name)).toContainText("only through prod-db-01");
+});
+
+test("the review names the networks and the Aven that a change gives access to", async ({ page }) => {
+  const flow = { source: "node-0001-karst-fixture-handle", protocol: "tcp", ports: "0-65535" };
+  await page.route("**/api/karst/v1/policy/preview", (route) => route.fulfill({ json: { added: [{ ...flow, destination: "0.0.0.0/0", aven }], removed: [{ ...flow, destination: "10.10.0.0/16", ports: "443" }], ssh_added: [], ssh_removed: [] } }));
+  await open(page, subnet);
+  await page.getByRole("button", { name: `Remove ${subnet.name}` }).click();
+  const review = page.getByRole("dialog", { name: "Review access changes" });
+  await expect(review).toContainText("1 connections added; 1 removed");
+  await expect(review.getByRole("listitem").nth(0)).toHaveText(/^Allow .+ to Internet \(IPv4\), all ports, only through prod-db-01$/);
+  await expect(review.getByRole("listitem").nth(1)).toHaveText(/^Remove .+ to 10\.10\.0\.0\/16, port 443$/);
 });

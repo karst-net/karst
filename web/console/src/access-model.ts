@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright the Karst contributors.
 
+import type { Flow } from "@karst-net/api-client";
+
 export type AccessGrant = {
   id: string; name: string; source_groups: string[]; target_groups?: string[];
   target_nodes?: string[]; aven?: string; networks?: string[]; ports: string; ssh?: boolean; audit?: boolean;
@@ -16,6 +18,17 @@ export type AccessDocument = {
  *  egress. It refuses changes to them, except to a grant's `audit`. */
 export const managedExitPrefix = "estavelle-exit-";
 export const isManagedExit = (id: string) => id.startsWith(managedExitPrefix);
+
+export const networkName = (network: string) => network === "0.0.0.0/0" ? "Internet (IPv4)" : network === "::/0" ? "Internet (IPv6)" : network;
+
+/** One line of the server's preview of a policy change. */
+export function describeFlow(flow: Flow, deviceName: (handle: string) => string) {
+  // A handle is base64, so it can contain a slash but cannot end in "/24".
+  const isNetwork = /^[0-9a-f.:]+\/\d{1,3}$/i.test(flow.destination);
+  const destination = isNetwork ? networkName(flow.destination) : flow.destination === "*" ? "every device" : deviceName(flow.destination);
+  const ports = flow.ports === "0-65535" ? "all ports" : `${/^\d+$/.test(flow.ports) ? "port" : "ports"} ${flow.ports}`;
+  return `${deviceName(flow.source)} to ${destination}, ${ports}${flow.aven ? `, only through ${deviceName(flow.aven)}` : ""}`;
+}
 
 const recordingScope = (grant?: AccessGrant) => grant?.audit ? JSON.stringify([grant.source_groups, grant.networks, grant.ports, grant.aven]) : undefined;
 

@@ -129,6 +129,15 @@ func (d *Document) packetRules() []Rule {
 	return rules
 }
 
+// ruleAven is the Aven that the i-th of packetRules is limited to, if any.
+// Only a grant can name one, and grants follow the ACLs there.
+func (d *Document) ruleAven(i int) string {
+	if i < len(d.ACLs) {
+		return ""
+	}
+	return d.Grants[i-len(d.ACLs)].Aven
+}
+
 func (d *Document) hasSSHGrants() bool {
 	for _, g := range d.Grants {
 		if g.SSH {
