@@ -62,11 +62,15 @@ func (s *Store) KubernetesNetworks(ctx context.Context, id string) (*ClusterNetw
 	if record.Type != TypeKubernetes {
 		return nil, fmt.Errorf("%w: cluster networks are only read from a Kubernetes connection", ErrInvalid)
 	}
-	clientset, err := kubernetesClient(record.Secret)
+	clientset, err := kubernetesClient(record.Secret, s.egress)
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes: configure client: %w", err)
 	}
-	return discoverClusterNetworks(ctx, clientset)
+	networks, err := discoverClusterNetworks(ctx, clientset)
+	if err != nil {
+		return nil, kubernetesError("read cluster networks", err)
+	}
+	return networks, nil
 }
 
 // skippable is an error that means "this source isn't available to this

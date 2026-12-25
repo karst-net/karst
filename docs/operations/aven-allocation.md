@@ -240,9 +240,13 @@ plugin "docker" {
 Without `net_admin` in `allow_caps`, the task fails with `driver does not
 allow the following capabilities: net_admin`.
 
-Control talks to the Nomad API at the connection's address. If control runs
+Control talks to the Nomad API at the connection's address, which must be
+`https://host[:port]`, so the Nomad agent needs TLS turned on. If control runs
 in a container on the same host, check that the host firewall lets it reach
-the API port (4646 by default).
+the API port (4646 by default). Control only connects to public addresses
+unless the operator lists the range in `KARST_EGRESS_ALLOW_PRIVATE` (see
+[Getting started](../GETTING-STARTED.md)); a Nomad cluster on your LAN needs
+its range there.
 
 ### Kubernetes
 
@@ -285,6 +289,15 @@ If a node fails outright rather than being drained, Kubernetes doesn't
 replace a StatefulSet's pod until the node is deleted or tainted
 `node.kubernetes.io/out-of-service`. The volume also has to be attachable
 where the new pod is scheduled: most cloud disks are tied to one zone.
+
+The kubeconfig's current context needs an `https` server and credentials
+pasted into the kubeconfig itself: a token (a service account token works
+for any cluster), a client certificate as `client-certificate-data`, or a
+username and password. Control refuses exec plugins, such as the
+`get-token` helpers in the kubeconfigs that EKS, GKE and AKS generate,
+because they would run a command on the control server. It also refuses
+`auth-provider`, `proxy-url` and fields that name a file. As with Nomad, a
+cluster at a private address needs its range in `KARST_EGRESS_ALLOW_PRIVATE`.
 
 The kubeconfig's user needs these permissions in the namespace:
 

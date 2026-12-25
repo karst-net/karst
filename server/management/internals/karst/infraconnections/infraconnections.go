@@ -526,8 +526,9 @@ type Store struct {
 	db          *gorm.DB
 	enc         *crypt.FieldEncrypt
 	allocations AllocationReferenceChecker
-	// egress limits where a tenant-supplied LXD address may connect (see
-	// package egress); nil allows public addresses only.
+	// egress limits where a tenant-supplied LXD, Nomad or Kubernetes
+	// address may connect (see package egress); nil allows public
+	// addresses only.
 	egress *egress.Policy
 	// subnetZone looks up a subnet's availability zone name -- awsSubnetZone,
 	// except in tests.
@@ -544,8 +545,9 @@ func (s *Store) SetAllocationReferenceChecker(checker AllocationReferenceChecker
 	s.allocations = checker
 }
 
-// SetEgressPolicy sets which addresses an LXD connection's discovery may
-// reach (see package egress). Called once, at boot, from the operator's
+// SetEgressPolicy sets which addresses an LXD, Nomad or Kubernetes
+// connection may reach, for discovery and actuation alike (see package
+// egress). Called once, at boot, from the operator's
 // KARST_EGRESS_ALLOW_PRIVATE setting; the default allows public addresses
 // only.
 func (s *Store) SetEgressPolicy(policy *egress.Policy) {

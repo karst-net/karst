@@ -473,7 +473,7 @@ func TestActuationDriverRequiresAnEc2CapacityProviderWhenComputeTypeIsEc2(t *tes
 func TestActuationDriverRequiresANomadJobForSomeWorkload(t *testing.T) {
 	s := newTestStore(t, newTestEncryptor(t))
 	ctx := WithAccount(context.Background(), "acct-a")
-	rw, err := s.Create(ctx, CreateRequest{Type: TypeNomad, Mode: ModeReadWrite, Secret: json.RawMessage(`{"address":"http://nomad.internal:4646"}`)})
+	rw, err := s.Create(ctx, CreateRequest{Type: TypeNomad, Mode: ModeReadWrite, Secret: json.RawMessage(`{"address":"https://nomad.internal:4646"}`)})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}

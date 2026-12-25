@@ -5,12 +5,17 @@ package infraconnections
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 
 	nomadapi "github.com/hashicorp/nomad/api"
 
 	"github.com/netbirdio/netbird/management/internals/karst/cloudcatalog"
+	"github.com/netbirdio/netbird/management/internals/karst/egress"
 )
 
 // nomadSecret is the admin-entered credential shape for Type "nomad" -- a
@@ -40,35 +45,88 @@ func validateNomadSecret(raw []byte) error {
 	if s.Address == "" {
 		return fmt.Errorf("nomad secret: address is required")
 	}
+	if _, err := nomadBaseURL(s.Address); err != nil {
+		return err
+	}
 	if (s.ClientCert == "") != (s.ClientKey == "") {
 		return fmt.Errorf("nomad secret: client_cert and client_key must both be set or both omitted")
 	}
 	return nil
 }
 
-func nomadClient(rawSecret string) (*nomadapi.Client, nomadSecret, error) {
+// nomadBaseURL checks a connection's address the same way an LXD one is
+// checked (see httpsHostURL): it is tenant-supplied, and the token goes to
+// whatever it names, so it must be https and only https://host[:port].
+func nomadBaseURL(address string) (string, error) {
+	return httpsHostURL("nomad secret", "https://nomad.example:4646", address)
+}
+
+// nomadTimeout bounds one Nomad API request. Discovery runs inside an API
+// call, and none of this package's Nomad calls is a blocking query.
+const nomadTimeout = 30 * time.Second
+
+// nomadClient builds a client for the connection's stored secret, shared by
+// discoverNomad and nomadActuationDriver (actuation.go). The HTTP client is
+// policy's guarded client (see package egress): the address is
+// tenant-supplied, so the resolved address is checked when each connection
+// is made, proxy environment variables are ignored and redirects are not
+// followed. Passing it as HttpClient also keeps the Nomad library from
+// building its own transport, and the TLS settings are applied here instead.
+//
+// The address is checked again here, not only at validation, because a
+// connection saved before that check existed may still hold a plain-http or
+// path-carrying address.
+func nomadClient(rawSecret string, policy *egress.Policy) (*nomadapi.Client, nomadSecret, error) {
 	var s nomadSecret
 	if err := json.Unmarshal([]byte(rawSecret), &s); err != nil {
 		return nil, s, fmt.Errorf("nomad secret: %w", err)
 	}
-	cfg := &nomadapi.Config{
-		Address:   s.Address,
-		Region:    s.Region,
-		Namespace: s.Namespace,
-		SecretID:  s.Token,
+	base, err := nomadBaseURL(s.Address)
+	if err != nil {
+		return nil, s, err
 	}
-	if s.CACert != "" || s.ClientCert != "" {
-		cfg.TLSConfig = &nomadapi.TLSConfig{
-			CACertPEM:     []byte(s.CACert),
-			ClientCertPEM: []byte(s.ClientCert),
-			ClientKeyPEM:  []byte(s.ClientKey),
+	tlsCfg := &tls.Config{}
+	if s.CACert != "" {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(s.CACert)) {
+			return nil, s, fmt.Errorf("nomad: ca_cert is not a valid PEM certificate")
 		}
+		tlsCfg.RootCAs = pool
+	}
+	if s.ClientCert != "" || s.ClientKey != "" {
+		cert, err := tls.X509KeyPair([]byte(s.ClientCert), []byte(s.ClientKey))
+		if err != nil {
+			return nil, s, fmt.Errorf("nomad: client_cert/client_key: %w", err)
+		}
+		tlsCfg.Certificates = []tls.Certificate{cert}
+	}
+	cfg := &nomadapi.Config{
+		Address:    base,
+		Region:     s.Region,
+		Namespace:  s.Namespace,
+		SecretID:   s.Token,
+		HttpClient: policy.HTTPClient(tlsCfg, nomadTimeout),
 	}
 	client, err := nomadapi.NewClient(cfg)
 	if err != nil {
 		return nil, s, fmt.Errorf("nomad: build client: %w", err)
 	}
 	return client, s, nil
+}
+
+// nomadError keeps a Nomad API error to its status code. The library's own
+// error carries the response body, and these errors are stored as the
+// connection's last_error and shown to the tenant, while the server that
+// answered may not be the one the tenant meant to reach.
+func nomadError(op string, err error) error {
+	var unexpected nomadapi.UnexpectedResponseError
+	if errors.As(err, &unexpected) {
+		if unexpected.HasStatusCode() {
+			return fmt.Errorf("nomad: %s: unexpected status %d", op, unexpected.StatusCode())
+		}
+		return fmt.Errorf("nomad: %s: unexpected response", op)
+	}
+	return fmt.Errorf("nomad: %s: %w", op, err)
 }
 
 // discoverNomad proves the connection is reachable (Status().Leader()) and
@@ -80,17 +138,17 @@ func nomadClient(rawSecret string) (*nomadapi.Client, nomadSecret, error) {
 // this is derived by deduping Nodes().List()'s own Datacenter field --
 // Nomad regions (see nomadSecret.Region) are a separate, operator-
 // configured scope, not something this call enumerates.
-func discoverNomad(ctx context.Context, rawSecret string) ([]DiscoveredResource, error) {
-	client, _, err := nomadClient(rawSecret)
+func discoverNomad(ctx context.Context, rawSecret string, policy *egress.Policy) ([]DiscoveredResource, error) {
+	client, _, err := nomadClient(rawSecret, policy)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := client.Status().Leader(); err != nil {
-		return nil, fmt.Errorf("nomad: leader (reachability check): %w", err)
+		return nil, nomadError("leader (reachability check)", err)
 	}
 	nodes, _, err := client.Nodes().List((&nomadapi.QueryOptions{}).WithContext(ctx))
 	if err != nil {
-		return nil, fmt.Errorf("nomad: list nodes: %w", err)
+		return nil, nomadError("list nodes", err)
 	}
 	seen := map[string]bool{}
 	out := make([]DiscoveredResource, 0, len(nodes))

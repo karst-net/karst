@@ -742,10 +742,11 @@ KARST_OVERLAY_IPV4_ALLOWED=
 # settings every account shares: allowed regions, ephemeral anchors and the
 # scaling mode. Empty means nobody may change those over the API.
 KARST_OPERATOR_ACCOUNTS=
-# Private ranges that tenant-entered audit sinks and LXD connections may reach
-# (comma-separated CIDRs). Empty means public addresses only, checked when
-# each connection is made. List a range here only if every account on this
-# deployment may reach it -- e.g. 192.168.10.0/24 for an LXD host on your LAN.
+# Private ranges that tenant-entered audit sinks and LXD, Nomad and Kubernetes
+# connections may reach (comma-separated CIDRs). Empty means public addresses
+# only, checked when each connection is made. List a range here only if every
+# account on this deployment may reach it -- e.g. 192.168.10.0/24 for an LXD
+# host or Nomad cluster on your LAN.
 KARST_EGRESS_ALLOW_PRIVATE=
 ```
 

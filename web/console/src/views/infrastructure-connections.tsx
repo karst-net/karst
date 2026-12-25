@@ -355,7 +355,7 @@ export function InfrastructureConnections() {
         </>}
         {connectionDraft?.type === "kubernetes" && <>
           <label>Kubeconfig<textarea aria-label="Kubeconfig" rows={6} value={connectionDraft.kubeconfig} onChange={(event) => setConnectionDraft((current) => current && { ...current, kubeconfig: event.target.value })} placeholder={"apiVersion: v1\nkind: Config\n..."} /></label>
-          <p className="lede">Only the kubeconfig's current-context cluster is used.</p>
+          <p className="lede">Only the kubeconfig's current-context cluster is used. It needs an https server and inline credentials, such as a service account token; exec plugins and file paths aren't accepted.</p>
         </>}
         {connectionDraft?.type === "nomad" && <>
           <label>Address<input aria-label="Nomad address" placeholder="https://nomad.internal:4646" value={connectionDraft.nomadAddress} onChange={(event) => setConnectionDraft((current) => current && { ...current, nomadAddress: event.target.value })} /></label>

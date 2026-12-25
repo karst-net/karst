@@ -106,7 +106,7 @@ func (s *Store) nomadActuationDriver(record *Account) (infraprovision.Driver, er
 	if record.LaunchNomadJobID == "" && record.LaunchNomadAvenJobID == "" {
 		return nil, fmt.Errorf("%w: configure launch defaults for this connection before allocating against it: an estavelle job ID for estavelles, an aven job ID for avens", ErrInvalid)
 	}
-	client, _, err := nomadClient(record.Secret)
+	client, _, err := nomadClient(record.Secret, s.egress)
 	if err != nil {
 		return nil, fmt.Errorf("nomad: configure client: %w", err)
 	}
@@ -125,7 +125,7 @@ func (s *Store) kubernetesActuationDriver(record *Account) (infraprovision.Drive
 	if record.LaunchKubernetesNamespace == "" {
 		return nil, fmt.Errorf("%w: configure launch defaults for this connection before allocating against it: a namespace", ErrInvalid)
 	}
-	clientset, err := kubernetesClient(record.Secret)
+	clientset, err := kubernetesClient(record.Secret, s.egress)
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes: configure client: %w", err)
 	}
