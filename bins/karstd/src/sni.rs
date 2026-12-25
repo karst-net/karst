@@ -160,7 +160,7 @@ fn server_name(body: &[u8]) -> Option<String> {
 
 /// A name in the form it is stored and compared in, if it is one. The server
 /// refuses anything else, so this must not be more lenient.
-fn host(name: &[u8]) -> Option<String> {
+pub(crate) fn host(name: &[u8]) -> Option<String> {
     let name = name.strip_suffix(b".").unwrap_or(name);
     let allowed = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
     let starts = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';

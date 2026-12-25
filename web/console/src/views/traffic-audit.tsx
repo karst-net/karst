@@ -6,7 +6,7 @@ import type { TrafficAuditPage } from "@karst-net/api-client";
 import { EmptyState, Status } from "@karst-net/ui";
 import { api, ApiError } from "../api";
 import { formatBytes, Notice, Rows, useResource } from "../common";
-import { describeDestination, exportName, formatSpan, hasDestination, hasHostName, kindLabels, missingFrom, noFilters, periodFor, presets, queryFor, windowLength, type TrafficAuditKind, type TrafficAuditQuery } from "../traffic-audit";
+import { describeDestination, exportName, formatSpan, hasDestination, hasHostName, hasQueryName, kindLabels, missingFrom, noFilters, periodFor, presets, queryFor, windowLength, type TrafficAuditKind, type TrafficAuditQuery } from "../traffic-audit";
 
 type Result = { query: TrafficAuditQuery; page: TrafficAuditPage };
 
@@ -77,8 +77,9 @@ export function TrafficAudit() {
     ...filters, kind,
     ...(hasDestination(kind) ? {} : { destination_ip: "", destination_port: "" }),
     ...(hasHostName(kind) ? {} : { sni_host: "" }),
+    ...(hasQueryName(kind) ? {} : { dns_name: "" }),
   });
-  const text = (key: "destination_ip" | "destination_port" | "sni_host") => ({ value: filters[key], onChange: (event: { target: { value: string } }) => setFilters({ ...filters, [key]: event.target.value }) });
+  const text = (key: "destination_ip" | "destination_port" | "sni_host" | "dns_name") => ({ value: filters[key], onChange: (event: { target: { value: string } }) => setFilters({ ...filters, [key]: event.target.value }) });
 
   return <section>
     <h2>Traffic audit</h2>
@@ -108,6 +109,7 @@ export function TrafficAudit() {
       <label>Destination address<input placeholder="10.20.0.5" disabled={!hasDestination(filters.kind)} {...text("destination_ip")} /></label>
       <label>Destination port<input type="number" min={1} max={65535} placeholder="443" disabled={!hasDestination(filters.kind)} {...text("destination_port")} /></label>
       <label>Host name<input placeholder="www.example.com" disabled={!hasHostName(filters.kind)} {...text("sni_host")} /></label>
+      <label>DNS query name<input placeholder="payroll.internal" disabled={!hasQueryName(filters.kind)} {...text("dns_name")} /></label>
       <button type="submit" className="primary" disabled={busy}>Search</button>
     </form>
     {error && <p role="alert">{error}</p>}
@@ -118,6 +120,7 @@ export function TrafficAudit() {
 
 function Results({ result: { query, page }, busy, reporterName, nodeName, onMore, onExport }: { result: Result; busy: boolean; reporterName: (type: string, id: string) => string; nodeName: (id: string) => string | undefined; onMore: () => void; onExport: (format: "json" | "csv") => void }) {
   const showsHosts = query.kind === "aven_exit_flow" || query.sni_host !== undefined || page.records.some((record) => record.kind === "aven_exit_flow");
+  const showsNames = query.dns_name !== undefined || page.records.some((record) => record.dns_name);
   const expired = Date.parse(page.start) > Date.parse(query.start);
   return <>
     <h3>Completeness</h3>
@@ -125,6 +128,7 @@ function Results({ result: { query, page }, busy, reporterName, nodeName, onMore
     <Coverage page={page} reporterName={reporterName} />
 
     <h3>Records</h3>
+    {showsNames && <p>A DNS query name is what a device asked one of your own resolvers for, not what the resolver answered, and only plain DNS over UDP through an Aven's subnet route has one. A device that uses another resolver, or encrypted DNS, does not appear here.</p>}
     {showsHosts && <p>This is not a complete list of the sites someone visited. HTTP/3 and other traffic that is not TLS over TCP has no host name, and with Encrypted Client Hello the name can be the provider's. The device's software supplies the name and can send a false one. One web page can contact many hosts.</p>}
     {page.records.length === 0
       ? <EmptyState title="No matching records">Check completeness above before reading this as no traffic. Usage is recorded only where an Estavelle or Aven has reporting turned on, and destinations only where an access grant also asks for them.</EmptyState>
@@ -139,7 +143,7 @@ function Results({ result: { query, page }, busy, reporterName, nodeName, onMore
             <td>{formatSpan(record.first_seen ?? record.window_start, record.last_seen ?? record.window_end)}</td>
             <td>{nodeName(record.node_id) ?? <code>{record.node_id}</code>}</td>
             <td>{kindLabels[record.kind]}</td>
-            <td>{record.sni_host && <>{record.sni_host}<br /></>}{describeDestination(record) ? <code>{describeDestination(record)}</code> : "Not recorded"}</td>
+            <td>{record.sni_host && <>{record.sni_host}<br /></>}{record.dns_name && <>Looked up {record.dns_name}<br /></>}{describeDestination(record) ? <code>{describeDestination(record)}</code> : "Not recorded"}</td>
             <td title={`${record.bytes_in} bytes`}>{formatBytes(Number(record.bytes_in))}</td>
             <td title={`${record.bytes_out} bytes`}>{formatBytes(Number(record.bytes_out))}</td>
             <td>{reporterName(record.reporter_type, record.reporter_id)}</td>

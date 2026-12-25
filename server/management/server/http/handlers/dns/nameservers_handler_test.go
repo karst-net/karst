@@ -61,7 +61,7 @@ func initNameserversTestData() *nameserversHandler {
 				}
 				return nil, status.Errorf(status.NotFound, "nameserver group with ID %s not found", nsGroupID)
 			},
-			CreateNameServerGroupFunc: func(_ context.Context, accountID string, name, description string, nameServerList []nbdns.NameServer, groups []string, primary bool, domains []string, enabled bool, _ string, searchDomains bool) (*nbdns.NameServerGroup, error) {
+			CreateNameServerGroupFunc: func(_ context.Context, accountID string, name, description string, nameServerList []nbdns.NameServer, groups []string, primary bool, domains []string, enabled bool, _ string, searchDomains bool, recordQueryNames bool) (*nbdns.NameServerGroup, error) {
 				return &nbdns.NameServerGroup{
 					ID:                   existingNSGroupID,
 					Name:                 name,
@@ -72,6 +72,7 @@ func initNameserversTestData() *nameserversHandler {
 					Primary:              primary,
 					Domains:              domains,
 					SearchDomainsEnabled: searchDomains,
+					RecordQueryNames:     recordQueryNames,
 				}, nil
 			},
 			DeleteNameServerGroupFunc: func(_ context.Context, accountID, nsGroupID, _ string) error {
@@ -130,9 +131,10 @@ func TestNameserversHandlers(t *testing.T) {
 						Port:   53,
 					},
 				},
-				Groups:  []string{"group"},
-				Enabled: true,
-				Primary: true,
+				Groups:           []string{"group"},
+				Enabled:          true,
+				Primary:          true,
+				RecordQueryNames: boolPtr(false),
 			},
 		},
 		{
@@ -156,9 +158,35 @@ func TestNameserversHandlers(t *testing.T) {
 						SpkiPin:       bytesPtr([]byte{1, 2, 3, 4}),
 					},
 				},
-				Groups:  []string{"group"},
-				Enabled: true,
-				Primary: true,
+				Groups:           []string{"group"},
+				Enabled:          true,
+				Primary:          true,
+				RecordQueryNames: boolPtr(false),
+			},
+		},
+		{
+			name:        "POST records query names when asked",
+			requestType: http.MethodPost,
+			requestPath: "/api/dns/nameservers",
+			requestBody: bytes.NewBuffer(
+				[]byte(`{"name":"name","Description":"Post","nameservers":[{"ip":"10.0.0.53","ns_type":"udp","port":53}],"groups":["group"],"enabled":true,"primary":true,"record_query_names":true}`)),
+			expectedStatus: http.StatusOK,
+			expectedBody:   true,
+			expectedNSGroup: &api.NameserverGroup{
+				Id:          existingNSGroupID,
+				Name:        "name",
+				Description: "Post",
+				Nameservers: []api.Nameserver{
+					{
+						Ip:     "10.0.0.53",
+						NsType: "udp",
+						Port:   53,
+					},
+				},
+				Groups:           []string{"group"},
+				Enabled:          true,
+				Primary:          true,
+				RecordQueryNames: boolPtr(true),
 			},
 		},
 		{
@@ -189,9 +217,10 @@ func TestNameserversHandlers(t *testing.T) {
 						Port:   53,
 					},
 				},
-				Groups:  []string{"group"},
-				Enabled: true,
-				Primary: true,
+				Groups:           []string{"group"},
+				Enabled:          true,
+				Primary:          true,
+				RecordQueryNames: boolPtr(false),
 			},
 		},
 		{
@@ -296,6 +325,7 @@ func TestToServerNSList_IPv6(t *testing.T) {
 
 func strPtr(s string) *string   { return &s }
 func bytesPtr(b []byte) *[]byte { return &b }
+func boolPtr(b bool) *bool      { return &b }
 
 func TestToServerNSList_DoT(t *testing.T) {
 	result, err := toServerNSList([]api.Nameserver{

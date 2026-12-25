@@ -3622,6 +3622,9 @@ type NameserverGroup struct {
 	// Primary Defines if a nameserver group is primary that resolves all domains. It should be true only if domains list is empty.
 	Primary bool `json:"primary"`
 
+	// RecordQueryNames Marks these resolvers as operated by the administrator, so that an Aven forwarding queries to them over an audited subnet route records the names asked for (ADR-0082). Plain DNS over UDP only; refused with DNS-over-TLS nameservers.
+	RecordQueryNames *bool `json:"record_query_names,omitempty"`
+
 	// SearchDomainsEnabled Search domain status for match domains. It should be true only if domains list is not empty.
 	SearchDomainsEnabled bool `json:"search_domains_enabled"`
 }
@@ -3648,6 +3651,9 @@ type NameserverGroupRequest struct {
 
 	// Primary Defines if a nameserver group is primary that resolves all domains. It should be true only if domains list is empty.
 	Primary bool `json:"primary"`
+
+	// RecordQueryNames Marks these resolvers as operated by the administrator, so that an Aven forwarding queries to them over an audited subnet route records the names asked for (ADR-0082). Plain DNS over UDP only; refused with DNS-over-TLS nameservers.
+	RecordQueryNames *bool `json:"record_query_names,omitempty"`
 
 	// SearchDomainsEnabled Search domain status for match domains. It should be true only if domains list is not empty.
 	SearchDomainsEnabled bool `json:"search_domains_enabled"`

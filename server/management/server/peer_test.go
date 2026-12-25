@@ -2098,7 +2098,7 @@ func TestPeerAccountPeersUpdate(t *testing.T) {
 				Port:   nbdns.DefaultDNSPort,
 			}},
 			[]string{"groupC"},
-			true, []string{}, true, userID, false,
+			true, []string{}, true, userID, false, false,
 		)
 		require.NoError(t, err)
 

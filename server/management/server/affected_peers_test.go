@@ -293,7 +293,7 @@ func TestCollectGroupChange_NameServerGroupLinked(t *testing.T) {
 			Port:   nbdns.DefaultDNSPort,
 		}},
 		[]string{groupIDs[0]},
-		true, nil, true, userID, false,
+		true, nil, true, userID, false, false,
 	)
 	require.NoError(t, err)
 
@@ -439,7 +439,7 @@ func TestCollectGroupChange_MultipleNameServerGroups_OnlyLinkedAffected(t *testi
 			Port:   nbdns.DefaultDNSPort,
 		}},
 		[]string{groupIDs[0]},
-		true, nil, true, userID, false,
+		true, nil, true, userID, false, false,
 	)
 	require.NoError(t, err)
 
@@ -450,7 +450,7 @@ func TestCollectGroupChange_MultipleNameServerGroups_OnlyLinkedAffected(t *testi
 			Port:   nbdns.DefaultDNSPort,
 		}},
 		[]string{groupIDs[2]},
-		true, nil, true, userID, false,
+		true, nil, true, userID, false, false,
 	)
 	require.NoError(t, err)
 
@@ -648,7 +648,7 @@ func TestResolveAffectedPeers_NameServerGroup(t *testing.T) {
 			Port:   nbdns.DefaultDNSPort,
 		}},
 		[]string{groupIDs[0]},
-		true, nil, true, userID, false,
+		true, nil, true, userID, false, false,
 	)
 	require.NoError(t, err)
 
@@ -1212,7 +1212,7 @@ func TestAffectedPeers_NameServerChange_UnrelatedPeerNoUpdate(t *testing.T) {
 				Port:   nbdns.DefaultDNSPort,
 			}},
 			[]string{"ns-grpA"},
-			true, nil, true, userID, false,
+			true, nil, true, userID, false, false,
 		)
 		assert.NoError(t, err)
 
@@ -1674,7 +1674,7 @@ func TestAffectedPeers_DeleteNameServer_UnrelatedPeerNoUpdate(t *testing.T) {
 			Port:   nbdns.DefaultDNSPort,
 		}},
 		[]string{"del-ns-grpA"},
-		true, nil, true, userID, false,
+		true, nil, true, userID, false, false,
 	)
 	require.NoError(t, err)
 

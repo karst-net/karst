@@ -4052,6 +4052,9 @@ type TrafficAuditRecord struct {
 	// DestinationPort 0 for a protocol without ports.
 	DestinationPort *int `json:"destination_port,omitempty"`
 
+	// DnsName On aven_subnet_flow records to a resolver an administrator marked to record query names only: the name a plain DNS query over UDP asked for, as the client sent it. It is what was asked, not what was answered.
+	DnsName *string `json:"dns_name,omitempty"`
+
 	// FirstSeen First packet within the window
 	FirstSeen *time.Time `json:"first_seen,omitempty"`
 
@@ -4510,7 +4513,10 @@ type ListTrafficAuditParams struct {
 	DestinationIp *string `form:"destination_ip,omitempty" json:"destination_ip,omitempty"`
 
 	// SniHost One exact host name.
-	SniHost         *string `form:"sni_host,omitempty" json:"sni_host,omitempty"`
+	SniHost *string `form:"sni_host,omitempty" json:"sni_host,omitempty"`
+
+	// DnsName One exact DNS query name.
+	DnsName         *string `form:"dns_name,omitempty" json:"dns_name,omitempty"`
 	DestinationPort *int    `form:"destination_port,omitempty" json:"destination_port,omitempty"`
 	Limit           *int    `form:"limit,omitempty" json:"limit,omitempty"`
 
@@ -4536,7 +4542,10 @@ type ExportTrafficAuditParams struct {
 	DestinationIp *string `form:"destination_ip,omitempty" json:"destination_ip,omitempty"`
 
 	// SniHost One exact host name.
-	SniHost         *string `form:"sni_host,omitempty" json:"sni_host,omitempty"`
+	SniHost *string `form:"sni_host,omitempty" json:"sni_host,omitempty"`
+
+	// DnsName One exact DNS query name.
+	DnsName         *string `form:"dns_name,omitempty" json:"dns_name,omitempty"`
 	DestinationPort *int    `form:"destination_port,omitempty" json:"destination_port,omitempty"`
 }
 

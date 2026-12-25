@@ -87,7 +87,7 @@ func (s Sample) ReporterType() ReporterType {
 
 func isFlow(kind string) bool { return kind == KindAvenSubnetFlow || kind == KindAvenExitFlow }
 
-// host is what sni.rs in karstd sends. A client chooses the name, so nothing
+// host is what sni.rs in karstd sends, and the query names dns.rs sends. A client chooses the name, so nothing
 // that a spreadsheet or terminal could interpret is let through.
 var host = regexp.MustCompile(`^[a-z0-9_][a-z0-9._-]*$`)
 
@@ -135,6 +135,10 @@ type Sample struct {
 	LastSeen        *time.Time
 	// SNIHost is set on KindAvenExitFlow only, where TLS showed a name.
 	SNIHost string `gorm:"column:sni_host;size:253;not null;default:''"`
+	// DNSName is set on KindAvenSubnetFlow only, where the destination is a
+	// resolver an administrator marked as their own: the name a plain DNS
+	// query asked for (ADR-0082 §2).
+	DNSName string `gorm:"column:dns_name;size:253;not null;default:''"`
 }
 
 func (Sample) TableName() string { return "karst_traffic_audit_samples" }
@@ -370,6 +374,8 @@ func validate(from ReporterType, in *proto.KarstTrafficAuditBatch) error {
 			return fmt.Errorf("%w: byte count out of range", ErrInvalid)
 		case row.GetSniHost() != "" && (kind != KindAvenExitFlow || !validHost(row.GetSniHost())):
 			return fmt.Errorf("%w: host name", ErrInvalid)
+		case row.GetDnsName() != "" && (kind != KindAvenSubnetFlow || !validHost(row.GetDnsName())):
+			return fmt.Errorf("%w: query name", ErrInvalid)
 		case !isFlow(kind) && (len(row.GetDstIp()) != 0 || row.GetDstPort() != 0 || row.GetProtocol() != 0 || row.GetFirstSeenUs() != 0 || row.GetLastSeenUs() != 0):
 			return fmt.Errorf("%w: usage row with a destination", ErrInvalid)
 		case !isFlow(kind):
@@ -470,6 +476,7 @@ func (s *Store) attribute(ctx context.Context, from Reporter, record batch, rows
 			samples[i].DestinationPort, samples[i].Protocol = uint16(row.GetDstPort()), uint8(row.GetProtocol())
 			samples[i].FirstSeen, samples[i].LastSeen = &first, &last
 			samples[i].SNIHost = row.GetSniHost()
+			samples[i].DNSName = row.GetDnsName()
 		}
 	}
 	return samples, nil

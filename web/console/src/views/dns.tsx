@@ -8,7 +8,7 @@ import { Failure, Notice, Rows, idList, useMutation, useResource } from "../comm
 import { GroupPicker } from "./access";
 import { TutorialHint } from "../tutorial";
 
-const blank: NameserverGroupDraft = { name: "", description: "", nameservers: [{ ip: "", ns_type: "udp", port: 53 }], enabled: true, groups: [], primary: false, domains: [], search_domains_enabled: false };
+const blank: NameserverGroupDraft = { name: "", description: "", nameservers: [{ ip: "", ns_type: "udp", port: 53 }], enabled: true, groups: [], primary: false, domains: [], search_domains_enabled: false, record_query_names: false };
 
 export function Dns() {
   const settings = useResource(api.dnsSettings);
@@ -74,7 +74,7 @@ export function Dns() {
             <td>{group.nameservers.map((server) => <div key={server.ip}><code>{server.ip}:{server.port}</code></div>)}</td>
             <td>{group.primary ? "All domains (primary)" : group.domains.join(", ") || "—"}</td>
             <td>{names(group.groups) || "—"}{group.groups.some(id => savedExcluded.includes(id)) && <p className="lede">Includes excluded groups; exclusion takes precedence.</p>}</td>
-            <td><Status state={group.enabled ? "healthy" : "unknown"} label={group.enabled ? "enabled" : "disabled"} /></td>
+            <td><Status state={group.enabled ? "healthy" : "unknown"} label={group.enabled ? "enabled" : "disabled"} />{group.record_query_names && <p className="lede">Query names may be recorded.</p>}</td>
             <td><div className="actions">
               <button onClick={() => { const { id, ...rest } = group; setDraft({ value: rest, id }); }}>Edit</button>
               <button className="danger" onClick={() => remove(group)}>Delete</button>
@@ -96,6 +96,8 @@ export function Dns() {
         <GroupPicker label="Distribution groups" groups={allGroups} value={draft?.value.groups ?? []} onChange={selected => setDraft(current => current && { ...current, value: { ...current.value, groups: selected } })} />
         <p className="lede">Choose groups from Identity &amp; Access whose devices should use these resolvers. Devices belonging to any group excluded from DNS management keep their existing resolvers, even when selected here.</p>
         {overlap.length > 0 && <p role="note">Excluded from DNS management: {names(overlap)}. This assignment will not apply to devices in these groups. To manage their DNS, remove the exclusion and save DNS settings.</p>}
+        <label><input type="checkbox" checked={draft?.value.record_query_names ?? false} onChange={(event) => setDraft((current) => current && { ...current, value: { ...current.value, record_query_names: event.target.checked } })} /> We run these resolvers: record the names looked up</label>
+        <p className="lede">Lets an Aven that forwards queries to these resolvers over a subnet route record each name asked for, where an access grant already audits that network and the Aven's operator has turned reporting on. Devices are told. Names sent through an exit, or over encrypted DNS, are never recorded.</p>
         <label><input type="checkbox" checked={draft?.value.enabled ?? true} onChange={(event) => setDraft((current) => current && { ...current, value: { ...current.value, enabled: event.target.checked } })} /> Enabled</label>
         <div className="actions"><button type="button" onClick={() => setDraft(undefined)}>Cancel</button><button className="primary" type="submit">{draft?.id ? "Save group" : "Add group"}</button></div>
       </form>

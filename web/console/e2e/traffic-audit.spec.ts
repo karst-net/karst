@@ -44,7 +44,7 @@ test("later pages keep the period of the first", async ({ page }) => {
   const first = await page.evaluate(() => performance.getEntriesByType("resource").map((entry) => entry.name).find((name) => name.includes("/traffic-audit?")));
   await page.getByRole("button", { name: "Load more" }).click();
   for (const key of ["start", "end"]) expect(new URL((await next).url()).searchParams.get(key)).toBe(new URL(first!).searchParams.get(key));
-  await expect(records(page)).toHaveCount(234);
+  await expect(records(page)).toHaveCount(235);
   await expect(page.getByRole("button", { name: "Load more" })).toHaveCount(0);
 });
 
@@ -52,6 +52,7 @@ test("Internet destinations show host names and what they do not show", async ({
   const caveat = page.getByText("This is not a complete list of the sites someone visited");
   await page.getByLabel("Record type").selectOption("aven_subnet_flow");
   await expect(page.getByLabel("Host name")).toBeDisabled();
+  await page.getByLabel("Destination address").fill("10.20.0.5");
   await search(page);
   await expect(records(page)).toHaveCount(1);
   // A device that is no longer enrolled has no name to show.
@@ -60,6 +61,7 @@ test("Internet destinations show host names and what they do not show", async ({
   await expect(caveat).toHaveCount(0);
 
   await page.getByLabel("Record type").selectOption("aven_exit_flow");
+  await page.getByLabel("Destination address").fill("");
   await search(page);
   await expect(records(page)).toHaveCount(2);
   await expect(caveat).toBeVisible();
@@ -69,6 +71,21 @@ test("Internet destinations show host names and what they do not show", async ({
   await expect(records(page)).toContainText("203.0.113.7:443 TCP");
   // Exact, though the number is beyond what JavaScript can count to.
   await expect(records(page).locator("td").nth(5)).toHaveAttribute("title", "9007199254740993 bytes");
+});
+
+test("subnet destinations to your own resolvers show the names looked up", async ({ page }) => {
+  const caveat = page.getByText("A DNS query name is what a device asked one of your own resolvers for");
+  await page.getByLabel("Record type").selectOption("aven_exit_flow");
+  await expect(page.getByLabel("DNS query name")).toBeDisabled();
+  await page.getByLabel("Record type").selectOption("aven_subnet_flow");
+  await search(page);
+  await expect(records(page)).toHaveCount(2);
+  await expect(caveat).toBeVisible();
+  await page.getByLabel("DNS query name").fill("payroll.corp.example.test");
+  await search(page);
+  await expect(records(page)).toHaveCount(1);
+  await expect(records(page)).toContainText("payroll.corp.example.test");
+  await expect(records(page)).toContainText("10.10.0.53:53 UDP");
 });
 
 test("an export has the filters and period of the search on screen", async ({ page }) => {

@@ -449,6 +449,8 @@ struct Forwarding {
     peers: Vec<Option<Arc<ForwardedBytes>>>,
     /// Whose destinations to record.
     audited: crate::filter::AuditScopes,
+    /// Whose DNS query names to record, to which resolvers (ADR-0082 §2).
+    named: crate::filter::AuditScopes,
     /// See [`Engine::set_own_endpoints`].
     own_endpoints: Vec<SocketAddr>,
     limit: Arc<destinations::Limit>,
@@ -473,6 +475,8 @@ struct ForwardedUsage {
     by_node: ForwardedByNode,
     /// As the control plane sent them; compiled for each roster's peers.
     scopes: Vec<karst_control_client::transport::pb::KarstTrafficAuditScope>,
+    /// Resolvers whose query names to record, likewise.
+    dns_scopes: Vec<karst_control_client::transport::pb::KarstTrafficAuditScope>,
     own_endpoints: Vec<SocketAddr>,
     limit: Arc<destinations::Limit>,
 }
@@ -523,6 +527,13 @@ impl Roster {
         }
         if forwarding.audited.cover(peer, far_end, port) {
             let tcp = ports.protocol == 6;
+            let exit = *kind == crate::route_offer::Kind::Exit;
+            // Never through an exit, whatever the scopes say: there the
+            // resolver is not one the administrator runs.
+            let query =
+                (!exit && ports.protocol == 17 && forwarding.named.cover(peer, far_end, port))
+                    .then(|| ip::udp_payload(packet).and_then(crate::dns_query::question_name))
+                    .flatten();
             let counted = destinations::Packet {
                 dir,
                 to: Destination {
@@ -531,7 +542,8 @@ impl Roster {
                     protocol: ports.protocol,
                 },
                 node_port,
-                exit: *kind == crate::route_offer::Kind::Exit,
+                exit,
+                query: query.as_deref(),
                 // Only TCP says which packet is the first.
                 opening: !tcp || ip::opens_tcp(packet),
                 segment: ip::tcp_payload(packet),
@@ -632,6 +644,9 @@ pub struct Engine {
     recorded_networks: Mutex<Vec<String>>,
     /// The offered routes that lead there, by ID.
     recorded_routes: Mutex<Vec<String>>,
+    /// Resolvers, as "ip:port", to which an Aven may record the names this
+    /// node looks up (ADR-0082 §2).
+    recorded_resolvers: Mutex<Vec<String>>,
 }
 
 /// How many resolved transfers [`Engine::file_transfer_receipts`] remembers
@@ -666,6 +681,7 @@ impl Engine {
             forwarded: Mutex::new(None),
             recorded_networks: Mutex::new(Vec::new()),
             recorded_routes: Mutex::new(Vec::new()),
+            recorded_resolvers: Mutex::new(Vec::new()),
         }
     }
 
@@ -686,6 +702,21 @@ impl Engine {
     ) {
         match Self::lock(&self.forwarded).as_mut() {
             Some(usage) if usage.scopes != scopes => usage.scopes = scopes.to_vec(),
+            _ => return,
+        }
+        let config = self.config();
+        self.reconfigure(&config);
+    }
+
+    /// To which resolvers the DNS query names of which nodes are to be
+    /// recorded, as the control plane last said (ADR-0082 §2). Only traffic
+    /// that [`Self::set_audit_scopes`] also covers, through a subnet route.
+    pub fn set_audit_dns_scopes(
+        &self,
+        scopes: &[karst_control_client::transport::pb::KarstTrafficAuditScope],
+    ) {
+        match Self::lock(&self.forwarded).as_mut() {
+            Some(usage) if usage.dns_scopes != scopes => usage.dns_scopes = scopes.to_vec(),
             _ => return,
         }
         let config = self.config();
@@ -736,6 +767,26 @@ impl Engine {
     #[must_use]
     pub fn recorded_routes(&self) -> Vec<String> {
         Self::lock(&self.recorded_routes).clone()
+    }
+
+    /// Resolvers to which an Aven may record the names this node looks up.
+    pub fn set_recorded_resolvers(&self, resolvers: &[String]) {
+        let mut current = Self::lock(&self.recorded_resolvers);
+        if *current != resolvers {
+            if !resolvers.is_empty() {
+                tracing::info!(
+                    "karstd: the network's administrator may record the names this device \
+                     looks up at {resolvers:?}"
+                );
+            }
+            *current = resolvers.to_vec();
+        }
+    }
+
+    /// See [`Self::set_recorded_resolvers`].
+    #[must_use]
+    pub fn recorded_resolvers(&self) -> Vec<String> {
+        Self::lock(&self.recorded_resolvers).clone()
     }
 
     /// What was forwarded for each node since the last call. Nodes and
@@ -794,6 +845,7 @@ impl Engine {
                 .map(|id| id.map(|id| Arc::clone(usage.by_node.entry(id).or_default())))
                 .collect(),
             audited: crate::filter::AuditScopes::compile(&usage.scopes, &handles),
+            named: crate::filter::AuditScopes::compile(&usage.dns_scopes, &handles),
             own_endpoints: usage.own_endpoints.clone(),
             limit: Arc::clone(&usage.limit),
         })

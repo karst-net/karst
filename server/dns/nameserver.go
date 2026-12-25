@@ -79,6 +79,11 @@ type NameServerGroup struct {
 	Enabled bool
 	// SearchDomainsEnabled indicates whether to add match domains to search domains list or not
 	SearchDomainsEnabled bool
+	// RecordQueryNames says the administrator operates these resolvers and
+	// wants the names queried there recorded by the Avens that forward the
+	// queries (ADR-0082 §2). Nothing is recorded unless an audit grant also
+	// covers the resolver through a subnet route.
+	RecordQueryNames bool
 }
 
 // NameServer represents a DNS nameserver
@@ -171,6 +176,7 @@ func (g *NameServerGroup) Copy() *NameServerGroup {
 		Primary:              g.Primary,
 		Domains:              make([]string, len(g.Domains)),
 		SearchDomainsEnabled: g.SearchDomainsEnabled,
+		RecordQueryNames:     g.RecordQueryNames,
 	}
 
 	// Not a plain copy(): NameServer now carries SPKIPin, a byte slice, and
@@ -192,6 +198,7 @@ func (g *NameServerGroup) IsEqual(other *NameServerGroup) bool {
 		other.Description == g.Description &&
 		other.Primary == g.Primary &&
 		other.SearchDomainsEnabled == g.SearchDomainsEnabled &&
+		other.RecordQueryNames == g.RecordQueryNames &&
 		compareNameServerList(g.NameServers, other.NameServers) &&
 		compareGroupsList(g.Groups, other.Groups) &&
 		compareGroupsList(g.Domains, other.Domains)

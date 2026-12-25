@@ -48,7 +48,9 @@ pub struct Contact {
     pub destination: Destination,
     /// Through an exit route, and not a subnet route.
     pub exit: bool,
-    /// The host name the node asked for, where TLS shows one. Exits only.
+    /// Through an exit, the host name the node asked for, where TLS shows
+    /// one. On a subnet route, the name a plain DNS query asked a resolver
+    /// that an administrator marked as their own (ADR-0082 §2).
     pub host: Option<std::sync::Arc<str>>,
 }
 

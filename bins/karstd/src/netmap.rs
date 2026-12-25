@@ -1243,6 +1243,8 @@ impl Netmap {
             traffic_audit_scopes: Vec::new(),
             traffic_audit_recorded_cidrs: Vec::new(),
             traffic_audit_recorded_route_ids: Vec::new(),
+            traffic_audit_dns_scopes: Vec::new(),
+            traffic_audit_dns_recorded: Vec::new(),
             aven_ingress_schema: u32::from(
                 self.packet_filter.iter().any(|r| !r.dst_cidrs.is_empty()),
             ),

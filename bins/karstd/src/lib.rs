@@ -29,6 +29,7 @@ pub mod control;
 pub mod destinations;
 pub mod disco;
 pub mod dns;
+pub mod dns_query;
 pub mod engine;
 pub mod enrollment;
 pub mod ephemeral_anchor_probe;

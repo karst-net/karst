@@ -1836,3 +1836,104 @@ fn one_node_cannot_use_up_the_room_for_destinations() {
     assert_eq!(drained.destinations.len(), 1);
     assert!(!drained.destinations_omitted);
 }
+
+/// A plain DNS message for `name`, as a UDP packet between `src` and `dst`.
+fn dns_packet(
+    src: [u8; 4],
+    dst: [u8; 4],
+    to_resolver: bool,
+    name: &str,
+    response: bool,
+) -> Vec<u8> {
+    let mut dns = vec![0x12, 0x34, if response { 0x81 } else { 0x01 }, 0x00];
+    dns.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
+    for label in name.split('.') {
+        dns.push(u8::try_from(label.len()).unwrap());
+        dns.extend_from_slice(label.as_bytes());
+    }
+    dns.extend_from_slice(&[0, 0, 1, 0, 1]);
+    let mut udp = vec![0u8; 8];
+    let (sport, dport) = if to_resolver {
+        (40000u16, 53u16)
+    } else {
+        (53, 40000)
+    };
+    udp[0..2].copy_from_slice(&sport.to_be_bytes());
+    udp[2..4].copy_from_slice(&dport.to_be_bytes());
+    udp[4..6].copy_from_slice(&u16::try_from(8 + dns.len()).unwrap().to_be_bytes());
+    udp.extend_from_slice(&dns);
+    let mut p = packet(src, dst, &udp);
+    p[9] = 17;
+    p
+}
+
+/// The resolver at 10.99.0.53:53, for the node `[7; 32]`.
+fn dns_scope() -> karst_control_client::transport::pb::KarstTrafficAuditScope {
+    use karst_control_client::transport::pb;
+    pb::KarstTrafficAuditScope {
+        srcs: vec![handle_of(&[7; 32])],
+        dst_cidrs: vec!["10.99.0.53/32".to_owned()],
+        ports: vec![pb::KarstPortRange {
+            first: 53,
+            last: 53,
+        }],
+    }
+}
+
+/// (last byte of the address, the name asked for), as drained.
+fn names(pair: &AvenPair) -> Vec<(u8, Option<String>)> {
+    let mut out: Vec<_> = pair
+        .hub
+        .drain_forwarded(pair.now)
+        .destinations
+        .into_iter()
+        .map(|(_, to)| {
+            let std::net::IpAddr::V4(ip) = to.contact.destination.ip else {
+                panic!("{to:?}");
+            };
+            (ip.octets()[3], to.contact.host.map(|h| h.to_string()))
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+#[test]
+fn names_asked_of_an_administrators_resolver_are_recorded_once_per_name() {
+    let (node, resolver) = ([10, 77, 0, 3], [10, 99, 0, 53]);
+    let ask = |pair: &mut AvenPair, name: &str| {
+        pair.now += 1;
+        let p = dns_packet(node, resolver, true, name, false);
+        let out = pair.spoke.outbound(&p, pair.now);
+        let from = "127.0.0.1:51823".parse().unwrap();
+        let got = deliver(&pair.hub, &mut pair.reasm_hub, from, out, pair.now);
+        assert_eq!(got.packets, vec![p]);
+        pair.now += 1;
+        let answer = dns_packet(resolver, node, false, name, true);
+        assert!(!pair.hub.outbound(&answer, pair.now).datagrams.is_empty());
+    };
+
+    // Destinations audited, names not asked for.
+    let mut pair = AvenPair::new("dns1", aven_config("dns1"), true);
+    pair.hub.set_audit_scopes(&[audit_scope()]);
+    ask(&mut pair, "payroll.corp.example");
+    assert_eq!(names(&pair), [(53, None)]);
+
+    pair.hub.set_audit_dns_scopes(&[dns_scope()]);
+    ask(&mut pair, "payroll.corp.example");
+    ask(&mut pair, "payroll.corp.example");
+    ask(&mut pair, "wiki.corp.example");
+    assert_eq!(
+        names(&pair),
+        [
+            (53, Some("payroll.corp.example".to_owned())),
+            (53, Some("wiki.corp.example".to_owned())),
+        ],
+        "the answer joins the question's row"
+    );
+
+    // Names only where destinations are recorded at all.
+    pair.hub.set_audit_scopes(&[]);
+    ask(&mut pair, "payroll.corp.example");
+    assert_eq!(names(&pair), []);
+}

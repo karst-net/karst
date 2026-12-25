@@ -15,14 +15,15 @@ export const kindLabels: Record<TrafficAuditKind, string> = {
 /** Kinds of record that a filter can match. An empty kind means all of them. */
 export const hasDestination = (kind: string) => kind === "" || kind === "aven_subnet_flow" || kind === "aven_exit_flow";
 export const hasHostName = (kind: string) => kind === "" || kind === "aven_exit_flow";
+export const hasQueryName = (kind: string) => kind === "" || kind === "aven_subnet_flow";
 
-export type TrafficAuditFilters = { node_id: string; reporter_id: string; kind: string; destination_ip: string; destination_port: string; sni_host: string };
+export type TrafficAuditFilters = { node_id: string; reporter_id: string; kind: string; destination_ip: string; destination_port: string; sni_host: string; dns_name: string };
 export type Period = { start: string; end: string };
 /** What was searched for. The period is fixed, so that later pages and an
  *  export cover the same records as the first page. */
 export type TrafficAuditQuery = Period & Partial<TrafficAuditFilters>;
 
-export const noFilters: TrafficAuditFilters = { node_id: "", reporter_id: "", kind: "", destination_ip: "", destination_port: "", sni_host: "" };
+export const noFilters: TrafficAuditFilters = { node_id: "", reporter_id: "", kind: "", destination_ip: "", destination_port: "", sni_host: "", dns_name: "" };
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -57,6 +58,7 @@ export function queryFor(period: Period, filters: TrafficAuditFilters): TrafficA
     if (!value) continue;
     if (key.startsWith("destination_") && !hasDestination(filters.kind)) continue;
     if (key === "sni_host" && !hasHostName(filters.kind)) continue;
+    if (key === "dns_name" && !hasQueryName(filters.kind)) continue;
     query[key] = value;
   }
   return query;

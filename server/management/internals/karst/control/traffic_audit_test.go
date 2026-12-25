@@ -15,9 +15,11 @@ import (
 	"github.com/stretchr/testify/require"
 	pb "google.golang.org/protobuf/proto"
 
+	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/management/internals/karst/node"
 	"github.com/netbirdio/netbird/management/internals/karst/policy"
 	"github.com/netbirdio/netbird/management/internals/karst/trafficaudit"
+	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
 
@@ -170,4 +172,53 @@ func TestDestinationsAreRecordedOnlyByAvensAndDisclosedToTheirUsers(t *testing.T
 	require.Equal(t, []string{"exit-2"}, got.GetTrafficAuditRecordedRouteIds(), "the other exit does not record")
 	got = offer(&fakeTrafficAudit{}, nil, exits...)
 	require.Empty(t, got.GetTrafficAuditRecordedRouteIds())
+}
+
+func TestQueryNamesAreRecordedOnlyByAvensAndDisclosedForSubnetRoutes(t *testing.T) {
+	const aven, client = proto.KarstRouteRole_KARST_ROUTE_ROLE_AVEN, proto.KarstRouteRole_KARST_ROUTE_ROLE_RECIPIENT
+	dnsScopes := []*proto.KarstTrafficAuditScope{{Srcs: []string{"n"}, DstCidrs: []string{"10.0.0.53/32"}}}
+	resolver := policy.RecordedResolver{Addr: netip.MustParseAddrPort("10.0.0.53:53"), Prefix: netip.MustParsePrefix("10.0.0.0/24")}
+	offer := func(recorded []policy.RecordedResolver, routes ...*proto.KarstRouteOffer) *proto.KarstNetmapResponse {
+		resp := &proto.KarstNetmapResponse{Routes: routes}
+		before := NetmapVersion(resp)
+		(&NetmapHandler{TrafficAudit: &fakeTrafficAudit{}}).offerTrafficAudit(context.Background(), "self", "acct", resp,
+			compiledPolicy{dnsScopes: dnsScopes, dnsRecorded: recorded})
+		require.Equal(t, before, NetmapVersion(resp))
+		return resp
+	}
+	from := func(aven, prefix string) *proto.KarstRouteOffer {
+		return &proto.KarstRouteOffer{RouteId: aven, Role: client, AvenId: []byte(aven), Prefix: prefix}
+	}
+
+	got := offer(nil, &proto.KarstRouteOffer{Role: aven, AvenId: []byte("self"), Prefix: "10.0.0.0/24"})
+	require.Equal(t, dnsScopes, got.GetTrafficAuditDnsScopes())
+	got = offer(nil, from("other", "10.0.0.0/24"))
+	require.Empty(t, got.GetTrafficAuditDnsScopes(), "only an aven records")
+
+	got = offer([]policy.RecordedResolver{resolver}, from("other", "10.0.0.0/24"))
+	require.Equal(t, []string{"10.0.0.53:53"}, got.GetTrafficAuditDnsRecorded())
+	got = offer([]policy.RecordedResolver{resolver}, from("other", "10.0.1.0/24"), from("exit", "0.0.0.0/0"))
+	require.Empty(t, got.GetTrafficAuditDnsRecorded(), "names are not recorded behind an exit")
+	named := resolver
+	named.Aven = "another"
+	got = offer([]policy.RecordedResolver{named}, from("other", "10.0.0.0/24"))
+	require.Empty(t, got.GetTrafficAuditDnsRecorded(), "a grant naming one aven concerns only that one")
+}
+
+func TestNamedResolversAreThePlainDNSOnesAnAdministratorMarked(t *testing.T) {
+	udp := func(ip string, port int) nbdns.NameServer {
+		return nbdns.NameServer{IP: netip.MustParseAddr(ip), NSType: nbdns.UDPNameServerType, Port: port}
+	}
+	registry := &types.Account{NameServerGroups: map[string]*nbdns.NameServerGroup{
+		"b": {Enabled: true, RecordQueryNames: true, Groups: []string{"g2", "g1"}, NameServers: []nbdns.NameServer{udp("10.0.0.53", 53),
+			{IP: netip.MustParseAddr("10.0.0.54"), NSType: nbdns.DoTNameServerType, Port: 853}}},
+		"a":        {Enabled: true, RecordQueryNames: true, Groups: []string{"g3"}, NameServers: []nbdns.NameServer{udp("fd00::53", 5353)}},
+		"off":      {Enabled: false, RecordQueryNames: true, NameServers: []nbdns.NameServer{udp("10.0.0.1", 53)}},
+		"unmarked": {Enabled: true, NameServers: []nbdns.NameServer{udp("10.0.0.2", 53)}},
+	}}
+	require.Equal(t, []policy.NamedResolver{
+		{Addr: netip.MustParseAddrPort("[fd00::53]:5353"), Groups: []string{"g3"}},
+		{Addr: netip.MustParseAddrPort("10.0.0.53:53"), Groups: []string{"g1", "g2"}},
+	}, namedResolvers(registry))
+	require.Empty(t, namedResolvers(nil))
 }

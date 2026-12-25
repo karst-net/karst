@@ -37,7 +37,7 @@ func (am *DefaultAccountManager) GetNameServerGroup(ctx context.Context, account
 }
 
 // CreateNameServerGroup creates and saves a new nameserver group
-func (am *DefaultAccountManager) CreateNameServerGroup(ctx context.Context, accountID string, name, description string, nameServerList []nbdns.NameServer, groups []string, primary bool, domains []string, enabled bool, userID string, searchDomainEnabled bool) (*nbdns.NameServerGroup, error) {
+func (am *DefaultAccountManager) CreateNameServerGroup(ctx context.Context, accountID string, name, description string, nameServerList []nbdns.NameServer, groups []string, primary bool, domains []string, enabled bool, userID string, searchDomainEnabled bool, recordQueryNames bool) (*nbdns.NameServerGroup, error) {
 	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Nameservers, operations.Create)
 	if err != nil {
 		return nil, status.NewPermissionValidationError(err)
@@ -57,6 +57,7 @@ func (am *DefaultAccountManager) CreateNameServerGroup(ctx context.Context, acco
 		Primary:              primary,
 		Domains:              domains,
 		SearchDomainsEnabled: searchDomainEnabled,
+		RecordQueryNames:     recordQueryNames,
 	}
 
 	var snap *affectedpeers.Snapshot
@@ -207,6 +208,19 @@ func (am *DefaultAccountManager) ListNameServerGroups(ctx context.Context, accou
 	return am.Store.GetAccountNameServerGroups(ctx, store.LockingStrengthNone, accountID)
 }
 
+// validateRecordQueryNames refuses the record-query-names flag on a group with a DNS-over-TLS nameserver: an Aven can read only the names of plain DNS queries, so the flag would promise a record it cannot make (ADR-0082 §2).
+func validateRecordQueryNames(nameserverGroup *nbdns.NameServerGroup) error {
+	if !nameserverGroup.RecordQueryNames {
+		return nil
+	}
+	for _, ns := range nameserverGroup.NameServers {
+		if ns.NSType != nbdns.UDPNameServerType {
+			return status.Errorf(status.InvalidArgument, "query names can only be recorded for plain DNS nameservers, not DNS-over-TLS")
+		}
+	}
+	return nil
+}
+
 func validateNameServerGroup(ctx context.Context, transaction store.Store, accountID string, nameserverGroup *nbdns.NameServerGroup) error {
 	root, rootErr := transaction.GetAccountRootDomain(ctx, store.LockingStrengthNone, accountID)
 	if rootErr != nil {
@@ -226,6 +240,11 @@ func validateNameServerGroup(ctx context.Context, transaction store.Store, accou
 	}
 
 	err = validateNSList(nameserverGroup.NameServers)
+	if err != nil {
+		return err
+	}
+
+	err = validateRecordQueryNames(nameserverGroup)
 	if err != nil {
 		return err
 	}

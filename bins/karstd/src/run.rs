@@ -5479,6 +5479,10 @@ fn report(
             if !recorded.is_empty() {
                 let _ = writeln!(out, "destinations_may_be_recorded_in = {recorded:?}");
             }
+            let resolvers = engine.recorded_resolvers();
+            if !resolvers.is_empty() {
+                let _ = writeln!(out, "dns_query_names_may_be_recorded_at = {resolvers:?}");
+            }
             if let Some(sockets) = device.sockets {
                 let _ = writeln!(out, "userspace_sockets = {sockets}");
             }
@@ -5700,6 +5704,10 @@ struct StatusJson {
     /// reaches (ADR-0082). Absent when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     destinations_may_be_recorded_in: Vec<String>,
+    /// Resolvers, as "ip:port", at which an Aven may record the names this
+    /// device looks up (ADR-0082 §2). Absent when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    dns_query_names_may_be_recorded_at: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     userspace_sockets: Option<usize>,
     /// `Some(n)` only on an IPv4-only socket — see [`Attachment::unreachable_family`].
@@ -6003,6 +6011,7 @@ fn status_json(
         addresses: live_addresses(engine),
         psk_epoch: engine.config().psk_epoch,
         destinations_may_be_recorded_in: engine.recorded_networks(),
+        dns_query_names_may_be_recorded_at: engine.recorded_resolvers(),
         userspace_sockets: device.sockets,
         ipv6_candidates_refused: device.unreachable_family,
         portmap: PortmapJson {
@@ -6911,8 +6920,10 @@ fn refresh_netmap(
                 client.traffic_audit_recorded(),
                 client.traffic_audit_recorded_routes(),
             );
+            engine.set_recorded_resolvers(client.traffic_audit_dns_recorded());
             if let Some((auditor, _)) = &mut audit {
                 engine.set_audit_scopes(client.traffic_audit_scopes());
+                engine.set_audit_dns_scopes(client.traffic_audit_dns_scopes());
                 auditor.collect(client.traffic_audit_role(), || {
                     engine.drain_forwarded(now_ms(started))
                 });

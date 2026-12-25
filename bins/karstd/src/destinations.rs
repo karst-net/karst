@@ -76,6 +76,9 @@ pub struct Packet<'a> {
     pub node_port: u16,
     /// Through an exit route, and not a subnet route.
     pub exit: bool,
+    /// The name asked about, where this is plain DNS to a resolver an
+    /// administrator marked as their own. Never set with `exit`.
+    pub query: Option<&'a str>,
     /// It may be the first of a connection.
     pub opening: bool,
     /// For TCP: the sequence number of the payload, and the payload.
@@ -209,7 +212,7 @@ impl Destinations {
             }
         }
 
-        let contact = contact(None);
+        let contact = contact(packet.query.map(Arc::from));
         if !self.contacts.contains_key(&contact) {
             if packet.dir == Direction::Out {
                 // The node opens a conversation, so one that starts with a
@@ -405,6 +408,7 @@ mod tests {
                 },
                 node_port,
                 exit: true,
+                query: None,
                 opening: syn,
                 segment: Some((sequence, data)),
                 len: 40 + data.len() as u64,
