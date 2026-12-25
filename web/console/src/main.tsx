@@ -124,7 +124,7 @@ function App({ auth, config }: { auth: AuthState; config: AuthConfig }) {
   // redirecting routeFromHash) is what actually hides every other nav item,
   // not just whichever one happened to be in the URL hash.
   if (firstRun.completed === false) {
-    return <div className="shell">
+    return <div className="shell shell-plain">
       <a className="skip" href="#main">Skip to content</a>
       <main id="main">
         <header><AccountSwitcher config={config} />{auth === "authenticated" && <button onClick={() => logout(config)}>Log out</button>}<ThemeChooser /></header>
@@ -137,7 +137,7 @@ function App({ auth, config }: { auth: AuthState; config: AuthConfig }) {
   // axe-core could inspect a document with no <main> and no <h1> at all,
   // which is exactly what it caught in CI.
   if (firstRun.completed === undefined) {
-    return <div className="shell">
+    return <div className="shell shell-plain">
       <a className="skip" href="#main">Skip to content</a>
       <main id="main"><h1>Karst</h1><p>Loading…</p></main>
     </div>;
