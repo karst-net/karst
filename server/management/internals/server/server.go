@@ -37,6 +37,47 @@ const (
 	ContainerKeyBaseServer = "baseServer"
 )
 
+// Timeouts for the management listeners. The shared gRPC/HTTP port carries
+// long-lived gRPC streams (peer Sync, job streams) and proxied WebSocket
+// connections, so it gets no ReadTimeout or WriteTimeout: on HTTP/2 both
+// apply per stream and would cut those streams off. A peer that never
+// finishes its request headers, or a connection with nothing in flight, is
+// still bounded.
+const (
+	// managementReadHeaderTimeout bounds how long a client may take to send
+	// request headers (and, for h2c, the HTTP/2 preface request).
+	managementReadHeaderTimeout = 10 * time.Second
+	// managementIdleTimeout closes keep-alive connections with no active
+	// request or stream. Clients reconnect transparently.
+	managementIdleTimeout = 120 * time.Second
+	// challengeServerTimeout bounds every phase of a request on the plain
+	// HTTP listener that only answers ACME challenges and redirects.
+	challengeServerTimeout = 30 * time.Second
+)
+
+// newManagementHTTPServer returns the http.Server for the shared gRPC/HTTP
+// port. See the timeout constants for why only these timeouts are set.
+func newManagementHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: managementReadHeaderTimeout,
+		IdleTimeout:       managementIdleTimeout,
+	}
+}
+
+// newChallengeHTTPServer returns the http.Server for the LetsEncrypt
+// HTTP-01 challenge listener. Its requests are short, so it gets full
+// timeouts.
+func newChallengeHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: managementReadHeaderTimeout,
+		ReadTimeout:       challengeServerTimeout,
+		WriteTimeout:      challengeServerTimeout,
+		IdleTimeout:       managementIdleTimeout,
+	}
+}
+
 type Server interface {
 	Start(ctx context.Context) error
 	Stop() error
@@ -349,7 +390,7 @@ func (s *BaseServer) serveHTTP(ctx context.Context, httpListener net.Listener, h
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		err := http.Serve(httpListener, handler)
+		err := newChallengeHTTPServer(handler).Serve(httpListener)
 		if ctx.Err() != nil {
 			return
 		}
@@ -367,14 +408,14 @@ func (s *BaseServer) serveGRPCWithHTTP(ctx context.Context, listener net.Listene
 		defer s.wg.Done()
 		var err error
 		if tlsEnabled {
-			err = http.Serve(listener, handler)
+			err = newManagementHTTPServer(handler).Serve(listener)
 		} else {
 			// the following magic is needed to support HTTP2 without TLS
-			// and still share a single port between gRPC and HTTP APIs
-			h1s := &http.Server{
-				//lint:ignore SA1019 h2c also handles the HTTP/1 Upgrade mechanism, which http.Server's Protocols field does not
-				Handler: h2c.NewHandler(handler, &http2.Server{}),
-			}
+			// and still share a single port between gRPC and HTTP APIs.
+			// The http2.Server takes its IdleTimeout from the http.Server
+			// below (h2c passes it as BaseConfig).
+			//lint:ignore SA1019 h2c also handles the HTTP/1 Upgrade mechanism, which http.Server's Protocols field does not
+			h1s := newManagementHTTPServer(h2c.NewHandler(handler, &http2.Server{}))
 			err = h1s.Serve(listener)
 		}
 

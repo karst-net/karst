@@ -347,7 +347,7 @@ func (p *Provider) Start(_ context.Context) error {
 	mux := http.NewServeMux()
 	mux.Handle("/oauth2/", p.dexServer)
 
-	p.httpServer = &http.Server{Handler: mux}
+	p.httpServer = newDexHTTPServer(mux)
 	p.running = true
 
 	go func() {
@@ -368,6 +368,30 @@ func (p *Provider) Start(_ context.Context) error {
 
 	p.logger.Info("HTTP server started", "addr", addr)
 	return nil
+}
+
+// Limits for the embedded Dex HTTP server. Dex serves OIDC discovery, the
+// login pages and the token endpoint: short requests with small bodies.
+const (
+	dexReadHeaderTimeout = 10 * time.Second
+	dexReadTimeout       = 30 * time.Second
+	dexWriteTimeout      = 60 * time.Second
+	dexIdleTimeout       = 120 * time.Second
+	// dexMaxRequestBodyBytes bounds login form posts and token requests.
+	dexMaxRequestBodyBytes = 1 << 20
+)
+
+// newDexHTTPServer wraps handler in an http.Server with timeouts and a
+// request body limit, so a slow or oversized client cannot hold a
+// connection or memory indefinitely.
+func newDexHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           http.MaxBytesHandler(handler, dexMaxRequestBodyBytes),
+		ReadHeaderTimeout: dexReadHeaderTimeout,
+		ReadTimeout:       dexReadTimeout,
+		WriteTimeout:      dexWriteTimeout,
+		IdleTimeout:       dexIdleTimeout,
+	}
 }
 
 // startGRPCServer starts the gRPC API server using Dex's built-in API
@@ -551,9 +575,10 @@ func (p *Provider) SetClientsMFAChain(ctx context.Context, clientIDs []string, m
 }
 
 // Handler returns the Dex server as an http.Handler for embedding in another server.
-// The handler expects requests with path prefix "/oauth2/".
+// The handler expects requests with path prefix "/oauth2/". Request bodies
+// are capped at dexMaxRequestBodyBytes, as on Dex's own listener.
 func (p *Provider) Handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.MaxBytesHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Dex's /logout endpoint requires id_token_hint for RP-initiated logout with
 		// post_logout_redirect_uri. If the dashboard calls logout without one, avoid
 		// rendering Dex's non-actionable Bad Request page and send the user home.
@@ -563,7 +588,7 @@ func (p *Provider) Handler() http.Handler {
 		}
 
 		p.dexServer.ServeHTTP(w, r)
-	})
+	}), dexMaxRequestBodyBytes)
 }
 
 // CreateUser creates a new user with the given email, username, and password.
