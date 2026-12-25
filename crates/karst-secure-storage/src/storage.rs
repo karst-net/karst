@@ -182,6 +182,72 @@ mod tests {
         );
     }
 
+    /// The review finding this guards: only plain allow entries used to
+    /// be read, so object, callback and callback-object allows to a broad
+    /// principal passed as restricted. Checked on in-memory descriptors,
+    /// because a file system need not store every ACE type.
+    #[test]
+    fn every_allow_ace_type_to_a_broad_principal_is_broad() {
+        for sddl in [
+            "D:P(A;;FR;;;WD)",
+            "D:P(OA;;FR;;;WD)",
+            "D:P(OA;;FR;bf967aba-0de6-11d0-a285-00aa003049e2;;WD)",
+            "D:P(OA;;FR;bf967aba-0de6-11d0-a285-00aa003049e2;bf967a86-0de6-11d0-a285-00aa003049e2;WD)",
+            "D:P(XA;;FR;;;WD;(Member_of {SID(BA)}))",
+            "D:P(ZA;;FR;bf967aba-0de6-11d0-a285-00aa003049e2;;WD;(Member_of {SID(BA)}))",
+            "D:P(A;;GA;;;SY)(XA;;FR;;;BG;(Member_of {SID(BA)}))",
+        ] {
+            let sd = SecurityDescriptor::from_sddl(sddl).expect("parse SDDL");
+            assert!(
+                sd.dacl_is_broadly_accessible().expect("walk DACL"),
+                "{sddl} must count as broadly accessible"
+            );
+        }
+    }
+
+    /// The same entry types naming only SYSTEM and Administrators, or
+    /// denying a broad principal, stay restricted — so the check above is
+    /// not just "any non-plain entry fails".
+    #[test]
+    fn allow_aces_to_admins_and_deny_aces_stay_restricted() {
+        for sddl in [
+            ADMIN_SDDL,
+            "D:P(OA;;FR;bf967aba-0de6-11d0-a285-00aa003049e2;;SY)",
+            "D:P(XA;;FR;;;BA;(Member_of {SID(BA)}))",
+            "D:P(ZA;;FR;bf967aba-0de6-11d0-a285-00aa003049e2;;SY;(Member_of {SID(BA)}))",
+            "D:P(D;;FA;;;WD)(A;;GA;;;SY)",
+            "D:P(OD;;FA;;;WD)(A;;GA;;;BA)",
+            "D:P(XD;;FA;;;BG;(Member_of {SID(BA)}))(A;;GA;;;SY)",
+        ] {
+            let sd = SecurityDescriptor::from_sddl(sddl).expect("parse SDDL");
+            assert!(
+                !sd.dacl_is_broadly_accessible().expect("walk DACL"),
+                "{sddl} must count as restricted"
+            );
+        }
+    }
+
+    /// Principals beyond the three the check used to know: Guests,
+    /// Anonymous Logon, Interactive, Network, Service, ALL APPLICATION
+    /// PACKAGES — on real files, the way `is_restricted` reads them.
+    #[test]
+    fn a_grant_to_guests_or_another_broad_group_is_not_restricted() {
+        for (case, alias) in [
+            ("guests", "BG"),
+            ("anonymous", "AN"),
+            ("interactive", "IU"),
+            ("network", "NU"),
+            ("service", "SU"),
+            ("app-packages", "AC"),
+        ] {
+            let path = file_with_sddl(case, &format!("D:P(A;;GA;;;SY)(A;;FR;;;{alias})"));
+            assert!(
+                !is_restricted(&path).expect("read ACL"),
+                "a file readable by {alias} must not report as restricted"
+            );
+        }
+    }
+
     #[test]
     fn the_admin_sddl_parses() {
         SecurityDescriptor::from_sddl(ADMIN_SDDL).expect("admin SDDL");

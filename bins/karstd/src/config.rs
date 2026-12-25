@@ -93,11 +93,11 @@ pub enum ConfigError {
         mode: u32,
     },
     /// Windows counterpart of [`Self::Permissions`]: the file's ACL grants
-    /// access to Everyone, Authenticated Users, or the local Users group —
-    /// see [`karst_secure_storage::is_restricted`]. A distinct variant
-    /// rather than reusing `Permissions` because there is no `mode` to
-    /// report and "chmod 600" is not an instruction a Windows operator can
-    /// follow.
+    /// access to a broad group such as Everyone, Authenticated Users, Users
+    /// or Guests — see [`karst_secure_storage::is_restricted`]. A distinct
+    /// variant rather than reusing `Permissions` because there is no `mode`
+    /// to report and "chmod 600" is not an instruction a Windows operator
+    /// can follow.
     #[cfg(windows)]
     InsecureAcl {
         /// Which file.
@@ -149,9 +149,9 @@ impl fmt::Display for ConfigError {
             #[cfg(windows)]
             Self::InsecureAcl { path } => write!(
                 f,
-                "{} holds key material and its ACL grants access to Everyone, \
-                 Authenticated Users, or the local Users group; restrict it to \
-                 its owner and Administrators",
+                "{} holds key material and its ACL grants access to a broad \
+                 group such as Everyone, Authenticated Users, Users or Guests; \
+                 restrict it to its owner and Administrators",
                 path.display()
             ),
             Self::Hex { field, reason } => write!(f, "field {field}: {reason}"),
@@ -1901,10 +1901,10 @@ fn check_permissions(path: &Path) -> Result<(), ConfigError> {
 }
 
 /// As above, on Windows: refuse a secret-bearing file whose ACL grants
-/// access to Everyone, Authenticated Users, or the local Users group — see
-/// [`karst_secure_storage::is_restricted`] for what "restricted" means
-/// there and why a read-time check is still needed even though nothing
-/// under this module ever creates `private_key_file` itself.
+/// access to a broad group such as Everyone, Authenticated Users, Users or
+/// Guests — see [`karst_secure_storage::is_restricted`] for what
+/// "restricted" means there and why a read-time check is still needed even
+/// though nothing under this module ever creates `private_key_file` itself.
 #[cfg(windows)]
 fn check_permissions(path: &Path) -> Result<(), ConfigError> {
     let restricted =
