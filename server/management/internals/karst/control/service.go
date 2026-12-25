@@ -261,7 +261,7 @@ func (s *Service) CoordinateSessionsWith(coordinator SessionCoordinator) error {
 // New builds the service.
 //
 // static is the server's long-lived ML-KEM-768 key and identity is its
-// ML-DSA-65 signing key. Nodes pin *both* public halves at enrollment: the KEM
+// ML-DSA-87 signing key. Nodes pin *both* public halves at enrollment: the KEM
 // key authenticates the server implicitly, and the verification key is what
 // makes the per-connection ephemeral trustworthy, and so what makes forward
 // secrecy real (ADR-0011, spec/models/karst-control.pv).

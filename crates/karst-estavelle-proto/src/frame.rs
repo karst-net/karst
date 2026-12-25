@@ -124,13 +124,13 @@ pub enum Frame<'a> {
         peer_id: [u8; ID_LEN],
         /// Freshness for the relay's signature.
         client_random: [u8; RANDOM_LEN],
-        /// ML-DSA-65 over §5.5.
+        /// ML-DSA-87 over §5.5.
         signature: &'a [u8],
     },
     /// `0x03` relay → peer. The peer MUST verify this before sending anything
     /// beyond `ClientAuth`.
     EstavelleAuth {
-        /// ML-DSA-65 over §5.5.
+        /// ML-DSA-87 over §5.5.
         signature: &'a [u8],
     },
     /// `0x04` client → relay. There is no source field, so there is nothing to

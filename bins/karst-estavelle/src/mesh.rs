@@ -21,7 +21,7 @@
 //! region should be configured with the whole mesh list rather than half of it
 //! — the rule then decides, and the configuration is the same file everywhere.
 //!
-//! A relay id is a hash of an ML-DSA-65 key (§5.2), so the ordering is
+//! A relay id is a hash of an ML-DSA-87 key (§5.2), so the ordering is
 //! arbitrary and stable, which is all this needs. It is not a priority.
 
 use std::collections::HashMap;

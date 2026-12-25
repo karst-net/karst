@@ -71,9 +71,10 @@ const V1: Suite = Suite {
 /// item 7 then removed ChaCha20-Poly1305 from it outright. **That makes this
 /// channel the only place in the tree a CNSA 2.0 or FIPS 140-3 deployment is
 /// non-conformant** — `karst_crypto::aead` no longer has `ChaCha` at all, and the
-/// two uses that remain (`channel.rs` and `cache.rs`) reach the algorithm
-/// directly. This row is what closes that, and the netmap cache, which has no
-/// suite mechanism at all, is what follows it.
+/// one use that remains (`channel.rs`) reaches the algorithm directly. This row
+/// is what closes that. The netmap cache (`cache.rs`) no longer uses
+/// ChaCha20-Poly1305: it seals with `karst_crypto::aead`'s AES-256-GCM behind a
+/// versioned cipher-suite header.
 const V2: Suite = Suite {
     version: 2,
     name: "KARST_CONTROL_2_MLKEM1024_MLDSA87_AES256GCM_SHA512",

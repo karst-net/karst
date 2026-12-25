@@ -180,7 +180,7 @@ impl Drop for EncapRandomness {
     }
 }
 
-/// Signs the handshake with the node's ML-DSA-65 identity.
+/// Signs the handshake with the node's ML-DSA-87 identity.
 pub trait Signer {
     /// # Errors
     /// Returns an error if the signing key is unavailable.

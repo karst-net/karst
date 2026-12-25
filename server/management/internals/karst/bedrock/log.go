@@ -71,7 +71,7 @@ func TierOf(op Op) (Tier, bool) {
 // authority list for authority ops.
 //
 // An index rather than a public key: the log already defines the list, and four
-// bytes cost 1948 fewer than repeating an ML-DSA-65 key on every entry.
+// bytes cost 2588 fewer than repeating an ML-DSA-87 key on every entry.
 type Signature struct {
 	SignerIndex uint32
 	Sig         []byte
@@ -456,7 +456,7 @@ func NodeSignBody(handle string, identityKey, kemKey []byte, notBefore, expiry i
 // NodeSign is a parsed node-sign body.
 type NodeSign struct {
 	Handle string
-	// IdentityKey is the ML-DSA-65 control-channel key the handle derives from.
+	// IdentityKey is the ML-DSA-87 control-channel key the handle derives from.
 	IdentityKey []byte
 	// KemPublicKey is the static key PHREATIC authenticates
 	// against — spec §6.1.

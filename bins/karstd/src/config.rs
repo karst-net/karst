@@ -598,7 +598,7 @@ pub struct ControlSection {
     pub server: String,
     /// The server's static ML-KEM-768 key, hex. Pinned at enrollment.
     pub server_kem_pin: String,
-    /// The server's ML-DSA-65 verification key, hex.
+    /// The server's ML-DSA-87 verification key, hex.
     ///
     /// **Both pins are required.** The KEM key authenticates the server
     /// implicitly; the verification key is what makes the per-connection
@@ -607,7 +607,7 @@ pub struct ControlSection {
     /// protect recorded traffic against later compromise of the server's
     /// static key — see `spec/karst-control-v1.md` §9.
     pub server_verify_pin: String,
-    /// File holding the node's 32-byte ML-DSA-65 identity seed, hex.
+    /// File holding the node's 32-byte ML-DSA-87 identity seed, hex.
     ///
     /// Distinct from `private_key_file`: that one holds the PHREATIC data-plane
     /// keys, and phreatic-v1.md §4 is explicit that the control identity is
@@ -652,7 +652,7 @@ pub struct ControlSection {
     /// the machine makes. This narrows that to the relay connection alone.
     ///
     /// It does not weaken relay authentication and cannot: §4.2 makes the
-    /// certificate insufficient on its own, and the ML-DSA-65 identity pinned
+    /// certificate insufficient on its own, and the ML-DSA-87 identity pinned
     /// by the netmap is what actually names the relay. What this changes is
     /// only which certificates the *hop* will accept.
     ///

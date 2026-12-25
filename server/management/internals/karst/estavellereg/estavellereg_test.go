@@ -141,7 +141,7 @@ func TestADNSNameInAddressIsRefusedWithTheReason(t *testing.T) {
 }
 
 func TestAnIdentityKeyOfTheWrongLengthIsRefused(t *testing.T) {
-	// karstd requires exactly an ML-DSA-65 public key. The likely mistake is
+	// karstd requires exactly an ML-DSA-87 public key. The likely mistake is
 	// pasting a node's key or a truncated line, both of which are valid base64.
 	for _, size := range []int{0, 32, IdentityKeySize - 1, IdentityKeySize + 1} {
 		body := `"address":"203.0.113.7:443","tls_server_name":"r","identity_key":"` +

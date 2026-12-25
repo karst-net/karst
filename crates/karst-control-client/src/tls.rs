@@ -6,7 +6,7 @@
 //!
 //! This is transport wrapping, not authentication. ADR-0011's whole point is
 //! that the control channel authenticates itself: an ML-KEM-768 encapsulation
-//! keys the session, and the server's ML-DSA-65 signature over
+//! keys the session, and the server's ML-DSA-87 signature over
 //! `ChannelHello` (checked in [`crate::transport::Session::open`], which
 //! returns [`crate::transport::Error::ServerAuth`] on failure) proves who it
 //! is — independently of whatever carries the bytes. A validated TLS

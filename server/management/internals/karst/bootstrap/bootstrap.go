@@ -102,7 +102,7 @@ type ServerKeys struct {
 	ID uint `gorm:"primaryKey"`
 	// 64-byte ML-KEM-768 seed. Secret.
 	KemSeed []byte `gorm:"not null"`
-	// 32-byte ML-DSA-65 seed. Secret.
+	// 32-byte ML-DSA-87 seed. Secret.
 	IdentitySeed []byte `gorm:"not null"`
 	// 32-byte per-pair PSK master (§2.6). Secret, and the most valuable byte
 	// string in the deployment: it derives every PSK in the network.

@@ -16,7 +16,7 @@
 //! It **loads the certificate**, which is required and validated because it is
 //! what makes the connection behave like HTTPS.
 //!
-//! It does **not** establish the relay's identity. §4.2: that is an ML-DSA-65
+//! It does **not** establish the relay's identity. §4.2: that is an ML-DSA-87
 //! signature over a key from the relay registry, and a client MUST NOT treat
 //! certificate validation as authentication of the relay. The certificate here
 //! could be self-signed and the protocol would be no weaker.
@@ -158,7 +158,7 @@ pub fn server_config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>, Error
 /// A client configuration for dialing a mesh peer — §8.
 ///
 /// **The certificate is not what authenticates the peer, and §4.2 says why.** A
-/// relay proves itself with an ML-DSA-65 signature over its registry key;
+/// relay proves itself with an ML-DSA-87 signature over its registry key;
 /// `WebPKI` is classical, a certificate is no evidence of identity behind a
 /// shared load balancer, and the realiztic self-hoster has an internal CA or a
 /// self-signed certificate. The same argument holds relay-to-relay: the mesh
@@ -246,7 +246,7 @@ fn hybrid_required_provider() -> Result<Arc<CryptoProvider>, Error> {
 /// crate makes to something that is not itself a Ponor peer.
 ///
 /// **System roots are the right trust anchor here, unlike [`client_config`]
-/// above.** A mesh peer is authenticated by its ML-DSA-65 signature, never by
+/// above.** A mesh peer is authenticated by its ML-DSA-87 signature, never by
 /// its certificate, so [`client_config`] refuses public roots on principle —
 /// but the control plane has no such second check downstream of this
 /// connection. TLS *is* the whole authentication for this hop, and the

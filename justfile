@@ -193,8 +193,8 @@ test-portmap:
 # Karst code. A matrix whose "symmetric" NAT is quietly endpoint-independent
 # would produce a confident direct-connection rate that means nothing.
 test-nat-matrix:
-    cargo build -p karst-disco --example natprobe
-    @just _privileged karst-disco nat_matrix
+    cargo build -p karst-resurgence --example natprobe
+    @just _privileged karst-resurgence nat_matrix
 
 _privileged package target:
     #!/usr/bin/env bash

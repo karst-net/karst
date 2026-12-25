@@ -110,7 +110,7 @@ async fn start_with_ctx(tag: &str, roster_text: &str) -> (Harness, Arc<Ctx>, std
     let dir = temp_dir(tag);
 
     // A self-signed certificate. §4.2 is the reason this is fine: relay
-    // identity is an ML-DSA-65 signature over a registry key, and the
+    // identity is an ML-DSA-87 signature over a registry key, and the
     // certificate is only what makes the connection behave like HTTPS.
     let cert = rcgen::generate_simple_self_signed(vec!["relay.test".to_owned()])
         .expect("self-signed certificate");

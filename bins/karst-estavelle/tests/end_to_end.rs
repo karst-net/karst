@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright the Karst contributors.
 
-//! Everything except the socket, driven together with real ML-DSA-65.
+//! Everything except the socket, driven together with real ML-DSA-87.
 //!
 //! The unit tests in each module use a stub signature scheme so they can be
 //! exhaustive without paying for lattice arithmetic. This file exists because

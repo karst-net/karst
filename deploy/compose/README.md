@@ -100,7 +100,7 @@ authenticated.
 ## The certificate is self-signed, and that is fine
 
 `ponor-v1.md` §4.2 declines to trust certificates for estavelle identity at all — a
-node authenticates an estavelle by the ML-DSA-65 key pinned in its netmap. The
+node authenticates an estavelle by the ML-DSA-87 key pinned in its netmap. The
 certificate only has to get a TLS session established. Replace it with a
 CA-issued one if you prefer; it changes nothing about who the estavelle is proved to
 be, only which certificates the hop will accept.

@@ -27,7 +27,7 @@ import (
 // controls while keeping the name (spec §6).
 type NodeCoverage struct {
 	Handle string
-	// IdentityKey is the ML-DSA-65 control-channel key.
+	// IdentityKey is the ML-DSA-87 control-channel key.
 	IdentityKey []byte
 	// KemPublicKey is the static key PHREATIC actually
 	// authenticates against — spec §6.1. Covering these is what makes the

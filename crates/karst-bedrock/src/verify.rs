@@ -31,7 +31,7 @@ use crate::Error;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeCoverage {
     pub handle: String,
-    /// The ML-DSA-65 control-channel key.
+    /// The ML-DSA-87 control-channel key.
     pub identity_key: Vec<u8>,
     /// The static keys PHREATIC actually authenticates against — spec §6.1.
     /// Covering these is what makes the mechanism more than a formality.

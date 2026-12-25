@@ -169,7 +169,7 @@ mod tests {
     }
 
     /// The dial happens once. A pool that answered "dial" every time would open
-    /// a TLS and ML-DSA-65 handshake per datagram, which is worse than not
+    /// a TLS and ML-DSA-87 handshake per datagram, which is worse than not
     /// having the second rule at all.
     #[test]
     fn a_relay_is_dialed_once_and_then_reused() {

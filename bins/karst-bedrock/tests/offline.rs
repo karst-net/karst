@@ -44,7 +44,7 @@ struct NodeKeys {
     kem: Vec<u8>,
 }
 
-/// A node's keys. The identity key is a pattern rather than a real ML-DSA-65
+/// A node's keys. The identity key is a pattern rather than a real ML-DSA-87
 /// key, which is sound: nothing verifies a signature under a node's identity
 /// key, so the chain checks only its length and that the handle derives to it.
 fn node_keys(seed: u8) -> NodeKeys {

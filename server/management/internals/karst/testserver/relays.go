@@ -49,7 +49,7 @@ func (r *relayRegistry) NetmapRelays(context.Context) ([]*proto.KarstEstavelle, 
 // one already there.
 type relayRequest struct {
 	Address string `json:"address"`
-	// IdentityKeyHex is the relay's ML-DSA-65 public key, as `--relay` takes
+	// IdentityKeyHex is the relay's ML-DSA-87 public key, as `--relay` takes
 	// it. Required to register a new relay; ignored for an existing one.
 	IdentityKeyHex string `json:"identity_key_hex"`
 	Retiring       bool   `json:"retiring"`

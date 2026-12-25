@@ -191,7 +191,7 @@ func VerifyRoot(publicKey, msg, sig []byte) bool {
 
 // ── authority tier ──────────────────────────────────────────────────────────
 
-// AuthorityKey is an ML-DSA-65 authority signing key. It lives on an admin
+// AuthorityKey is an ML-DSA-87 authority signing key. It lives on an admin
 // device, a subset of them offline.
 type AuthorityKey struct {
 	priv *mldsa.PrivateKey

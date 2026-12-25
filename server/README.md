@@ -135,7 +135,7 @@ from forked code:
 |---|---|
 | `shared/management/proto/karst_control.proto` | Envelope, handshake and `KarstControlService` (ADR-0011). A separate file, so upstream's `management.proto` stays byte-identical to the fork point |
 | `management/internals/karst/channel/` | The control-channel handshake and record layer — ML-KEM-768 ×2, HKDF-SHA-512, ChaCha20-Poly1305 |
-| `management/internals/karst/identity/` | ML-DSA-65 node identities on `crypto/mldsa` (Go 1.27) |
+| `management/internals/karst/identity/` | ML-DSA-87 node identities on `crypto/mldsa` (Go 1.27) |
 | `management/internals/karst/control/` | The gRPC service, node-side client, login/netmap handlers, and OIDC registration |
 | `management/internals/karst/node/` | Node handles and the Karst-owned identity table |
 | `management/internals/karst/psk/` | Per-pair PSK derivation (§2.6); the key type refuses to print |
@@ -157,15 +157,15 @@ interface.
 ### How a PQ identity reaches the forked schema
 
 The forked `peers` table keys on a 44-character base64 WireGuard key with a
-uniqueness index (`idx_peers_key_unique`). An ML-DSA-65 public key is 1952
-bytes — 2604 base64 characters — which is not a sensible index and would force
+uniqueness index (`idx_peers_key_unique`). An ML-DSA-87 public key is 2592
+bytes — 3456 base64 characters — which is not a sensible index and would force
 a change to forked migrations.
 
 So a node's **handle** is `base64(SHA-256("karst-node-handle-v1" ‖ identity_pk))`:
 exactly 44 characters, dropping into the existing column and index unchanged.
 The full identity key lives in `karst_node_identities`, a Karst-owned table,
 because verifying a signature on reconnect needs the real key and the peer row
-has nowhere to put 1952 bytes.
+has nowhere to put 2592 bytes.
 
 This is the same shape as ADR-0005's `peer_id_hint` — a hash of a public key
 used as a lookup handle rather than as key material — with its own domain

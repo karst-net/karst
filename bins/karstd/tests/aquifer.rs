@@ -436,7 +436,7 @@ impl Aquifer {
     }
 }
 
-/// The node's ML-DSA-65 public key, for the relay roster — derived here rather
+/// The node's ML-DSA-87 public key, for the relay roster — derived here rather
 /// than read back from a running daemon, so the roster exists before it does.
 fn node_public(seed: u8) -> Vec<u8> {
     let id = karstd::control::Identity::from_seed(&[seed; 32]);
@@ -1853,7 +1853,7 @@ struct Pins {
 /// TLS material for the relays, written once and shared by all of them.
 ///
 /// **One certificate, however many relays.** A node trusts a single
-/// `estavelle_ca_file`, and what §4.2 pins is the relay's ML-DSA-65 identity rather
+/// `estavelle_ca_file`, and what §4.2 pins is the relay's ML-DSA-87 identity rather
 /// than its certificate — the TLS hop underneath is an ordinary validated one.
 /// Two self-signed certificates would need the node to trust two anchors, which
 /// tests the CA file rather than anything in the protocol.
@@ -1922,7 +1922,7 @@ fn filetime_now(path: &Path) -> std::io::Result<()> {
     std::fs::write(path, contents)
 }
 
-/// Start one relay on the public segment, and return its ML-DSA-65 public key
+/// Start one relay on the public segment, and return its ML-DSA-87 public key
 /// in hex — which the coordination server publishes in its registry.
 ///
 /// `reflect` gives it Resurgence's §7.7 reflector. Only the first relay needs one:
