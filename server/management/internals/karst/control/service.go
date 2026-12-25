@@ -164,6 +164,8 @@ type Service struct {
 	// control/routes.go's excludeOfflineGateways (GitHub issue #109) depends
 	// on them to know a gateway candidate is actually reachable.
 	sessions SessionRecorder
+	// maxSilence is set by CloseSilentSessionsAfter. Zero means the default.
+	maxSilence time.Duration
 	// sessionChanged is optional (GitHub issue #681): called with a node's
 	// handle once its session has been recorded as opened, and again once
 	// recorded as closed, so a route gateway coming or going can be pushed to
@@ -221,6 +223,15 @@ type SessionCoordinator interface {
 // callers that do not keep session history — the test server, and anything
 // constructing a service for one exchange — are unchanged by its existence.
 func (s *Service) RecordSessionsWith(recorder SessionRecorder) { s.sessions = recorder }
+
+// CloseSilentSessionsAfter changes how long a node may make no request before
+// its session is closed, from [defaultMaxSilence].
+//
+// The session of a node that vanished must end, or its routes stay on offer
+// (#831). Closing dead connections does not always do that: behind a reverse
+// proxy, the connection here is the proxy's, and that one is alive. A node that
+// is still there reconnects.
+func (s *Service) CloseSilentSessionsAfter(d time.Duration) { s.maxSilence = d }
 
 // NotifySessionChangesWith attaches a callback for recorded session opens
 // and closes (GitHub issue #681). It must not block: it runs on the
@@ -522,8 +533,22 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 		}
 	}()
 
+	maxSilence := s.maxSilence
+	if maxSilence == 0 {
+		maxSilence = defaultMaxSilence
+	}
+	silence := time.NewTimer(maxSilence)
+	defer silence.Stop()
+
 	for {
 		select {
+		case <-silence.C:
+			if len(recv) > 0 {
+				// Not silent: this server was too busy to read it.
+				silence.Reset(maxSilence)
+				continue
+			}
+			return status.Error(codes.DeadlineExceeded, "no request from this node for too long")
 		case <-heartbeat:
 			touchCtx, cancel := context.WithTimeout(context.Background(), sessionHeartbeatTimeout)
 			err := s.ha.Touch(touchCtx, identityKey, token)
@@ -541,6 +566,7 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 			if r.err != nil {
 				return r.err // includes io.EOF for a clean client hangup
 			}
+			silence.Reset(maxSilence)
 			msg := r.msg
 			if s.sessions != nil {
 				if err := s.sessions.Touched(ctx, sessionID); err != nil {
@@ -654,6 +680,11 @@ func sessionIdentityKey(identity []byte) string {
 // context detached from the dead stream's, so without a deadline a stalled
 // database would hold the goroutine for that connection open indefinitely.
 const sessionCloseTimeout = 5 * time.Second
+
+// defaultMaxSilence is how long a node may make no request before its session
+// is closed. karstd makes one every 60 seconds at most, and may spend another
+// 30 on one that fails, so this allows for one lost request.
+const defaultMaxSilence = 3 * time.Minute
 
 const (
 	sessionHeartbeatInterval = 30 * time.Second
