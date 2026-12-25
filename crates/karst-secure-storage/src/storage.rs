@@ -33,19 +33,24 @@ const ADMIN_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)";
 /// and call this only for the directory that actually needs the ACL.
 ///
 /// Idempotent: an existing directory at `path` is not an error, matching
-/// `create_dir_all`'s own tolerance — though note this does **not** verify
+/// `create_dir_all`'s own tolerance (and, like it, an existing *file* at
+/// `path` still is) — though note this does **not** verify
 /// an already-existing directory carries this ACL, only that a freshly
 /// created one does.
 ///
 /// # Errors
 /// An [`io::Error`] from the last Win32 error, for any failure other than
-/// the directory already existing.
+/// a directory already existing at `path` — including something other
+/// than a directory already being there.
 pub fn create_secure_dir(path: &Path) -> io::Result<()> {
     let name = sys_windows::wide_z(&path.to_string_lossy());
     let security = SecurityDescriptor::from_sddl(ADMIN_SDDL)?;
     match sys_windows::create_directory(&name, &security) {
         Ok(()) => Ok(()),
-        Err(e) if e.raw_os_error() == Some(i32_of(ERROR_ALREADY_EXISTS)) => Ok(()),
+        // `CreateDirectoryW` reports `ERROR_ALREADY_EXISTS` for any entry
+        // at `path`, a file included. Only a directory is the idempotent
+        // case; a file in the way is an error, as `create_dir_all` makes it.
+        Err(e) if e.raw_os_error() == Some(i32_of(ERROR_ALREADY_EXISTS)) && path.is_dir() => Ok(()),
         Err(e) => Err(e),
     }
 }
