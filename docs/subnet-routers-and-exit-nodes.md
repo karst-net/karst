@@ -174,8 +174,9 @@ record.
 `destinations_may_be_recorded = true` for each exit where this may apply to the
 device, and `karst status` lists the networks as
 `destinations_may_be_recorded_in`. An administrator can also ask for it after
-you consented, so look again from time to time. The Karst apps do not show it
-yet. An exit that does not say so can still be observed by whoever operates the
+you consented, so look again from time to time. The Karst apps for macOS show
+it too: on each exit in the Exit node menu, in the question before you consent,
+and in the menu itself, listing the networks, for as long as it applies. An exit that does not say so can still be observed by whoever operates the
 aven, with other tools. See
 [ADR-0082](adr/0082-aven-estavelle-traffic-and-usage-audit-logging.md).
 

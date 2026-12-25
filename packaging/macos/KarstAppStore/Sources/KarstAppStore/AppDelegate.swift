@@ -153,15 +153,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func runExitUse(_ sender: NSMenuItem) {
         guard let offer = sender.representedObject as? ExitOffer else { return }
-        // The disclosure docs/subnet-routers-and-exit-nodes.md §3 requires
-        // before consent, in the words that section uses.
+        // See `ExitNodeMenu.consentText`: the disclosure
+        // docs/subnet-routers-and-exit-nodes.md §3 requires, and the
+        // recording notice when it applies (#813).
+        let text = ExitNodeMenu.consentText(for: offer)
         let alert = NSAlert()
-        alert.messageText = "Send this Mac's traffic through \(offer.gatewayName ?? "the exit node")?"
-        alert.informativeText = """
-            All of this Mac's internet traffic will leave through the exit node, \
-            which can see the destinations it reaches (and the contents of anything \
-            not encrypted).
-            """
+        alert.messageText = text.title
+        alert.informativeText = text.message
         alert.addButton(withTitle: "Use Exit Node")
         alert.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)

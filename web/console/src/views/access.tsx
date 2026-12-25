@@ -17,7 +17,7 @@ function RecordingChoice({ grant, onChange }: { grant: AccessGrant; onChange: (a
   const internet = grant.networks?.some(network => network === "0.0.0.0/0" || network === "::/0");
   return <fieldset><legend>Traffic audit</legend>
     <label><input type="checkbox" checked={grant.audit ?? false} onChange={event => onChange(event.target.checked)} />Record which destinations these groups reach</label>
-    <p>Owners and administrators can then see each address, port and time. It works only on an Aven whose operator has turned on reporting. Tell the people affected: the Karst apps do not show it yet.</p>
+    <p>Owners and administrators can then see each address, port and time. It works only on an Aven whose operator has turned on reporting. Tell the people affected. Their devices list it in karst status and in the Karst apps for macOS.</p>
     {internet && <p>For internet access this includes the host names of the sites and services used. {grant.aven ? "It covers everything reached through this grant's Aven." : "It also covers subnets these groups reach, through any Aven that reports."}</p>}
   </fieldset>;
 }

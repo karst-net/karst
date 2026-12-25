@@ -115,7 +115,8 @@ can be set only through the API.
 - **Tell your users.** `karst status` on each affected device lists the networks
   as `destinations_may_be_recorded_in`, whether or not an Aven there is
   configured to report. `karst aven exit list` and `karst aven exit use` say
-  `destinations_may_be_recorded` of an exit. The Karst apps do not show it yet. A device does not
+  `destinations_may_be_recorded` of an exit. The Karst apps for macOS show both in
+  their menu, and before asking for consent to an exit. A device does not
   know it again after a restart until it has reached the control server.
 
 ### Through an exit

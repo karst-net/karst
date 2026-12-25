@@ -33,4 +33,9 @@ precondition(synced.lastSynchronized == Date(timeIntervalSince1970: 1_796_263_94
 let neverSynced = StatusParser.parseJSON(#"{"interface":"karst0","peers":[],"control":{"control_synchronized":false,"last_synchronized_unix":null}}"#)
 precondition(neverSynced.lastSynchronized == nil)
 precondition(older.lastSynchronized == nil)
+// #813: where destinations may be recorded, and nothing when absent.
+let recorded = StatusParser.parseJSON(#"{"interface":"karst0","peers":[],"destinations_may_be_recorded_in":["10.20.0.0/16",""],"control":{"routing":{"routes":[{"route_id":"or","prefix":"0.0.0.0/0","kind":"exit","role":"recipient","destinations_may_be_recorded":true}]}}}"#)
+precondition(recorded.destinationsMayBeRecordedIn == ["10.20.0.0/16"])
+precondition(recorded.exitOffers.first?.destinationsMayBeRecorded == true)
+precondition(older.destinationsMayBeRecordedIn.isEmpty)
 print("Status parser build identity checks passed")
