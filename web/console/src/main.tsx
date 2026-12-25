@@ -19,6 +19,7 @@ import { Posture } from "./views/posture";
 import { Dns } from "./views/dns";
 import { Routes } from "./views/routes";
 import { Audit } from "./views/audit";
+import { TrafficAudit } from "./views/traffic-audit";
 import { EstavelleServices } from "./views/estavelle-services";
 import { Locations } from "./views/locations";
 import { InfrastructureConnections } from "./views/infrastructure-connections";
@@ -27,7 +28,7 @@ import { Noc } from "./views/noc";
 import { Scaler } from "./views/scaler";
 import { Billing } from "./views/billing";
 
-type Route = "domains" | "machines" | "access" | "compliance" | "users" | "identity-providers" | "groups" | "bedrock" | "posture" | "dns" | "routes" | "audit" | "estavelles" | "connections" | "locations" | "noc" | "scaler" | "billing" | "settings";
+type Route = "domains" | "machines" | "access" | "compliance" | "users" | "identity-providers" | "groups" | "bedrock" | "posture" | "dns" | "routes" | "audit" | "traffic-audit" | "estavelles" | "connections" | "locations" | "noc" | "scaler" | "billing" | "settings";
 type Mode = "configure" | "observe";
 type NavItem = { route: Route; label: string; hash: string; group?: string };
 
@@ -61,6 +62,7 @@ const navObserve: NavItem[] = [
   { route: "noc", label: "NOC view", hash: "/noc" },
   { route: "posture", label: "Crypto posture", hash: "/posture" },
   { route: "audit", label: "Audit log", hash: "/audit" },
+  { route: "traffic-audit", label: "Traffic audit", hash: "/traffic-audit" },
   { route: "machines", label: "Devices", hash: "/machines/status" },
   { route: "routes", label: "Avens", hash: "/avens/metrics" },
 ];
@@ -176,6 +178,7 @@ function App({ auth, config }: { auth: AuthState; config: AuthConfig }) {
       {route === "dns" && <Dns />}
       {route === "routes" && <Routes key={mode} defaultTab={mode === "observe" ? "metrics" : "manage"} />}
       {route === "audit" && <Audit />}
+      {route === "traffic-audit" && <TrafficAudit />}
       {route === "estavelles" && <EstavelleServices />}
       {route === "connections" && <InfrastructureConnections />}
       {route === "locations" && <Locations />}

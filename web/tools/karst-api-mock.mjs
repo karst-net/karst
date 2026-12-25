@@ -212,6 +212,32 @@ function json(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
+// ADR-0082. Relative to the end of the period asked for, so that every preset
+// shows something: an Aven that fell silent two hours before it, an Estavelle
+// that covers all of it, and one that never reported.
+function trafficAudit(end) {
+  if (fixture.nodes.length === 0) return { reporters: [], records: [] };
+  const at = (minutesBefore) => new Date(end - minutesBefore * 60_000).toISOString();
+  const aven = fixture.nodes[1].handle;
+  const [estavelle, silent] = fixture.relays.map((relay) => relay.id);
+  const record = (kind, reporter_type, reporter_id, node, minutesBefore, bytes_in, bytes_out, destination) => ({ kind, reporter_type, reporter_id, node_id: node, window_start: at(minutesBefore + 5), window_end: at(minutesBefore), received_at: at(minutesBefore), bytes_in, bytes_out, ...(destination && { first_seen: at(minutesBefore + 4), last_seen: at(minutesBefore + 1), protocol: 6, destination_port: 443, ...destination }) });
+  const laptop = fixture.nodes[4].handle;
+  return {
+    reporters: [
+      { reporter_type: "aven", reporter_id: aven, first_window_start: at(32 * 1440), last_window_end: at(120), gaps: [{ start: at(300), end: at(295), reasons: ["destinations_omitted"] }], gaps_truncated: false },
+      { reporter_type: "estavelle", reporter_id: estavelle, first_window_start: at(32 * 1440), last_window_end: at(1), gaps: [], gaps_truncated: false },
+      { reporter_type: "estavelle", reporter_id: silent, first_window_start: null, last_window_end: null, gaps: [], gaps_truncated: false },
+    ],
+    records: [
+      ...Array.from({ length: 230 }, (_, index) => record("estavelle_usage", "estavelle", estavelle, fixture.nodes[index % 46 + 2].handle, 1 + 5 * Math.floor(index / 46), "104857600", "20480")),
+      record("aven_exit_flow", "aven", aven, laptop, 120, "52100", "9007199254740993", { destination_ip: "203.0.113.7", sni_host: "www.example.com" }),
+      record("aven_exit_flow", "aven", aven, laptop, 120, "4096", "8192", { destination_ip: "2001:db8::7", protocol: 17 }),
+      record("aven_subnet_flow", "aven", aven, "node-removed-karst-fixture-handle", 125, "900", "0", { destination_ip: "10.20.0.5", destination_port: 0, protocol: 1 }),
+      record("aven_usage", "aven", aven, laptop, 120, "56196", "9007199254749185"),
+    ],
+  };
+}
+
 function page(items, requestUrl) {
   const limit = Number.parseInt(requestUrl.searchParams.get("limit") ?? "50", 10);
   const cursor = Number.parseInt(requestUrl.searchParams.get("cursor") ?? "0", 10);
@@ -1095,6 +1121,25 @@ const server = http.createServer((request, response) => {
       return response.end(["sequence,created_at,actor,action,target,detail,previous_hash,hash", ...fixture.audit.map((entry) => [entry.sequence, entry.created_at, entry.actor, entry.action, entry.target, entry.detail ?? "", entry.previous_hash, entry.hash].join(","))].join("\n"));
     }
     return error(response, 400, "invalid_argument", "format must be json or csv");
+  }
+  if (method === "GET" && (karst === "/traffic-audit" || karst === "/traffic-audit/export")) {
+    const query = url.searchParams;
+    const [start, end] = [Date.parse(query.get("start") ?? ""), Date.parse(query.get("end") ?? "")];
+    if (!(end > start) || end - start > 31 * 86_400_000) return error(response, 422, "invalid_argument", "request a nonempty period of at most 31 days");
+    const { reporters, records } = trafficAudit(end);
+    const found = records.filter((record) => Date.parse(record.received_at) >= start && ["node_id", "reporter_id", "kind", "destination_ip", "destination_port", "sni_host"].every((key) => !query.get(key) || String(record[key] ?? "") === query.get(key)));
+    const head = { start: new Date(start).toISOString(), end: new Date(end).toISOString(), reporters: reporters.filter((reporter) => !query.get("reporter_id") || reporter.reporter_id === query.get("reporter_id")) };
+    if (karst === "/traffic-audit") {
+      const { items, next_cursor } = page(found, new URL(`?limit=${query.get("limit") ?? 200}&cursor=${query.get("cursor") ?? 0}`, url));
+      return json(response, 200, { ...head, records: items, next_cursor: next_cursor ?? "" });
+    }
+    if (query.get("format") === "json") return json(response, 200, { ...head, records: found });
+    if (query.get("format") === "csv") {
+      const columns = ["kind", "reporter_type", "reporter_id", "node_id", "window_start", "window_end", "received_at", "bytes_in", "bytes_out", "destination_ip", "destination_port", "protocol", "first_seen", "last_seen", "sni_host"];
+      response.writeHead(200, { "content-type": "text/csv; charset=utf-8" });
+      return response.end([columns, ...found.map((record) => columns.map((column) => record[column] ?? ""))].map((row) => row.join(",")).join("\n"));
+    }
+    return error(response, 422, "invalid_argument", "format must be json or csv");
   }
   if (method === "GET" && karst === "/audit/head") return json(response, 200, { sequence: 42, hash: "audit-hash-42" });
   if (method === "GET" && karst === "/audit/verify") return json(response, 200, { valid: false, first_bad_sequence: 42, head: { sequence: 42, hash: "audit-hash-42" } });

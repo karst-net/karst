@@ -22,6 +22,10 @@ input[readonly] { color: var(--muted); }
 .actions label { display: flex; align-items: center; gap: .4rem; margin: 0; }
 .actions input, .actions select { width: auto; margin-top: 0; }
 td .actions { margin: 0; }
+.traffic-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); align-items: end; gap: var(--space-1) var(--space-2); margin: var(--space-2) 0; }
+.traffic-filters label { margin: 0; }
+.traffic-filters button { justify-self: start; }
+td details ul { min-width: 16rem; margin: .25rem 0 0; padding-left: 1.2rem; }
 
 /* The platform's modal. `showModal()` supplies the behavior; this supplies
    only the appearance, including a backdrop that works in both themes. */

@@ -4,7 +4,7 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
-const routes = ["enroll", "domains", "machines", "access", "groups/compliance", "users", "identity-providers", "groups", "bedrock", "posture", "dns", "routes", "audit", "estavelles", "connections", "billing", "settings"];
+const routes = ["enroll", "domains", "machines", "access", "groups/compliance", "users", "identity-providers", "groups", "bedrock", "posture", "dns", "routes", "audit", "traffic-audit", "estavelles", "connections", "billing", "settings"];
 
 for (const route of routes) {
   test(`${route} has no accessibility violations`, async ({ page }) => {
