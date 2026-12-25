@@ -80,7 +80,8 @@ rather than being written into a config file as a literal `…`.
 - Anything gitleaks flags. Netmaps carry per-pair PSKs and TURN credentials;
   secret leakage into logs and diagnostics is a tracked residual risk
   (THREAT-MODEL.md R5), which is why the scan runs on every commit rather
-  than once.
+  than once. A false positive in prose under `docs/` can be cleared without
+  rewriting the branch; the header of `.gitleaksignore` says how.
 
 ## Licenses by path
 

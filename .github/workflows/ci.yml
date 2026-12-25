@@ -34,8 +34,14 @@ permissions:
 # first, and a new commit on a pull request cancels its predecessor, because
 # those share both event and ref. Two nightlies cannot overlap — the cron is
 # daily and the long step is capped at three hours.
+#
+# The two crons are told apart by `github.event.schedule`, which is empty for
+# every other event. Both are `schedule` runs on main, so without it the
+# monthly 04:00 run on the 1st shares the nightly's group and, starting an hour
+# later (or less, since GitHub delays scheduled runs unevenly), cancels the
+# nightly while its three-hour step can still be running.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.schedule }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -101,6 +107,11 @@ jobs:
           tar -xzf "$tarball" -C "$dir" gitleaks
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/gitleaks" version
+      # .gitleaksignore can clear a reviewed docs false positive in one named
+      # commit, so a branch need not be rewritten. Anything broader would hide
+      # real secrets too; the header of .gitleaksignore says what is accepted.
+      - name: .gitleaksignore holds only commit fingerprints under docs/
+        run: ./scripts/check-gitleaksignore.sh
       # Two scans: the working tree, and every commit reachable from the
       # checked-out commit. Gitleaks defaults to --all refs, which can pull
       # unrelated open-PR heads into this scan and make one PR depend on
