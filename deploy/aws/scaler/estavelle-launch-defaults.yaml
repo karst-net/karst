@@ -425,7 +425,8 @@ Resources:
   # Avens (ADR-0071, #768): the role of every aven instance this placement
   # launches. It reads the aven's invitation, on every start of karstd (a
   # re-key is a new invitation and a reboot), and the GHCR pull credential,
-  # and writes karstd's logs to this stack's log group. Named like the
+  # writes karstd's logs to this stack's log group, and tags its own
+  # instance with why a start failed (#777). Named like the
   # execution role, with this stack's name as the suffix, so
   # cloudformationdriver finds it from the execution role's name alone.
   AvenInstanceRole:
@@ -451,6 +452,20 @@ Resources:
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt EstavelleLogGroup.Arn
+              # Why a start of karstd failed (#777), in the karst:boot-error
+              # tag control reads: on the instance itself only (aws:ARN is
+              # the instance being tagged, ec2:SourceInstanceARN the one
+              # asking), on an aven only, and that one tag only.
+              - Effect: Allow
+                Action: ec2:CreateTags
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                Condition:
+                  StringEquals:
+                    aws:ARN: "${ec2:SourceInstanceARN}"
+                  "Null":
+                    aws:ResourceTag/karst:pool: "false"
+                  ForAllValues:StringEquals:
+                    aws:TagKeys: [karst:boot-error]
 
   AvenInstanceProfile:
     Type: AWS::IAM::InstanceProfile

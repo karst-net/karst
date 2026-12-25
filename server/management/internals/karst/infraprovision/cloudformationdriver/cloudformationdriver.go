@@ -346,18 +346,57 @@ Resources:
           region='${AWS::Region}'
           image='${Image}'
           pull_secret='${PullCredentialsSecretArn}'
+          errfile=/run/karst-aven-start.err
+          imds() {
+            local token
+            token=$(curl -fsS -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token) || return 1
+            curl -fsS -H "X-aws-ec2-metadata-token: $token" "http://169.254.169.254/latest/meta-data/$1"
+          }
+          boot_error() {
+            local instance
+            instance=$(imds instance-id) || return 0
+            aws ec2 create-tags --region "$region" --resources "$instance" \
+              --tags "$(python3 -c 'import json, sys; print(json.dumps([{"Key": "karst:boot-error", "Value": sys.argv[1]}]))' "$1")" \
+              >/dev/null 2>&1 || true
+          }
+          report() {
+            local reason
+            reason=$(printf '%s' "$1" | tr -s '\r\n\t' '   ' | cut -c1-250)
+            echo "karst-aven: $reason" >&2
+            boot_error "$reason"
+            aws logs create-log-stream --region "$region" --log-group-name '${LogGroup}' --log-stream-name 'aven/${PoolId}' >/dev/null 2>&1 || true
+            aws logs put-log-events --region "$region" --log-group-name '${LogGroup}' --log-stream-name 'aven/${PoolId}' \
+              --log-events "$(python3 -c 'import json, sys, time; print(json.dumps([{"timestamp": int(time.time() * 1000), "message": "karst-aven: " + sys.argv[1]}]))' "$reason")" \
+              >/dev/null 2>&1 || true
+          }
+          last_error() {
+            { grep -v '^[[:space:]]*$' "$errfile" | tail -n 1 | sed -e 's/^Error response from daemon: //' -e 's/^An error occurred //'; } || true
+          }
           nft -f /etc/karst-aven/metadata.nft
+          login_note=""
           if [ -n "$pull_secret" ]; then
-            creds=$(aws secretsmanager get-secret-value --region "$region" --secret-id "$pull_secret" --query SecretString --output text)
+            if ! creds=$(aws secretsmanager get-secret-value --region "$region" --secret-id "$pull_secret" --query SecretString --output text 2>"$errfile"); then
+              report "could not read the placement's GHCR pull-credentials secret: $(last_error)"
+              exit 1
+            fi
             user=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["username"])' <<<"$creds")
-            python3 -c 'import json, sys; print(json.load(sys.stdin)["password"])' <<<"$creds" \
-              | docker login ghcr.io --username "$user" --password-stdin \
-              || echo "karst-aven: GHCR login failed; pulling anonymously" >&2
+            if ! python3 -c 'import json, sys; print(json.load(sys.stdin)["password"])' <<<"$creds" \
+              | docker login ghcr.io --username "$user" --password-stdin 2>"$errfile"; then
+              login_note=" (the GHCR login had failed: $(last_error))"
+              echo "karst-aven: GHCR login failed; pulling anonymously" >&2
+            fi
           fi
-          docker pull "$image"
+          if ! docker pull "$image" 2>"$errfile"; then
+            report "could not pull $image: $(last_error)$login_note"
+            exit 1
+          fi
           install -d -m 0700 /var/lib/karst-aven
           umask 077
-          invitation=$(aws secretsmanager get-secret-value --region "$region" --secret-id '${InvitationSecretArn}' --query SecretString --output text)
+          if ! invitation=$(aws secretsmanager get-secret-value --region "$region" --secret-id '${InvitationSecretArn}' --query SecretString --output text 2>"$errfile"); then
+            report "could not read the invitation secret: $(last_error)"
+            exit 1
+          fi
+          boot_error ""
           printf 'KARST_INVITATION=%s\n' "$invitation" > /run/karst-aven.env
           docker rm --force karstd >/dev/null 2>&1 || true
           exec docker run --rm --name karstd --network host \
@@ -941,6 +980,51 @@ func stackOutput(stack cftypes.Stack, key string) string {
 }
 
 var _ infraprovision.Rekeyer = (*Driver)(nil)
+
+// bootErrorTagKey is the tag an aven's karst-aven-start sets on its own
+// instance when it cannot start karstd (#777): the image will not pull, or a
+// secret will not read. It holds one line saying why, and a start that gets
+// past those steps empties it. aven-instance.yaml writes the same line to the
+// allocation's log stream, aven/<allocation id>, for the operator.
+const bootErrorTagKey = "karst:boot-error"
+
+var _ infraprovision.BootReporter = (*Driver)(nil)
+
+// BootFailure is the karst:boot-error tag of stackName's instance: why its
+// last start of karstd failed, or "" if it has not failed, the stack has no
+// instance yet, or the stack is an estavelle or an aven from before #768,
+// none of which set it. The allocator already reads instances
+// (DescribeInstances), so this needs no new permission on its side.
+func (d *Driver) BootFailure(ctx context.Context, stackName string) (string, error) {
+	if !strings.HasPrefix(stackName, avenStackNamePrefix) {
+		return "", nil
+	}
+	stack, err := describeStack(ctx, d.cfn, stackName)
+	if err != nil {
+		return "", err
+	}
+	instanceID := stackOutput(stack, avenInstanceOutput)
+	if instanceID == "" {
+		return "", nil
+	}
+	if d.ec2 == nil {
+		return "", errors.New("this driver has no EC2 client")
+	}
+	out, err := d.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{instanceID}})
+	if err != nil {
+		return "", fmt.Errorf("describe instance %s: %w", instanceID, err)
+	}
+	for _, reservation := range out.Reservations {
+		for _, instance := range reservation.Instances {
+			for _, tag := range instance.Tags {
+				if aws.ToString(tag.Key) == bootErrorTagKey {
+					return strings.TrimSpace(aws.ToString(tag.Value)), nil
+				}
+			}
+		}
+	}
+	return "", nil
+}
 
 // TLSServerName re-reads stackName's own correlation label via
 // resolveInstance -- "", nil for "not yet" (stack still in progress, or

@@ -47,6 +47,9 @@ type fakeEC2 struct {
 type fakeInstance struct {
 	eni, privateIP, autoIP, zone string
 	state                        ec2types.InstanceStateName
+	// tags are the instance's own tags, beyond what DescribeInstances
+	// always reports: karst:boot-error (#777).
+	tags map[string]string
 }
 
 func newFakeEC2() *fakeEC2 {
@@ -123,11 +126,16 @@ func (f *fakeEC2) DescribeInstances(_ context.Context, in *ec2.DescribeInstances
 		} else if instance.autoIP != "" {
 			nic.Association = &ec2types.InstanceNetworkInterfaceAssociation{PublicIp: aws.String(instance.autoIP)}
 		}
+		var tags []ec2types.Tag
+		for key, value := range instance.tags {
+			tags = append(tags, ec2types.Tag{Key: aws.String(key), Value: aws.String(value)})
+		}
 		out.Reservations = append(out.Reservations, ec2types.Reservation{Instances: []ec2types.Instance{{
 			InstanceId:        aws.String(id),
 			State:             &ec2types.InstanceState{Name: instance.state},
 			Placement:         &ec2types.Placement{AvailabilityZone: aws.String(instance.zone)},
 			NetworkInterfaces: []ec2types.InstanceNetworkInterface{nic},
+			Tags:              tags,
 		}}})
 	}
 	return out, nil

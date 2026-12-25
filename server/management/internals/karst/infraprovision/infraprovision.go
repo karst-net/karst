@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -218,6 +219,57 @@ type EgressAddresser interface {
 	// no instance of the allocation is left. Releasing one that does not
 	// exist succeeds.
 	ReleaseEgressAddress(ctx context.Context, allocationID string) error
+}
+
+// BootReporter is implemented by drivers whose instances report why they
+// could not start their workload (#777): an aven whose image cannot be
+// pulled never enrolls, and without this the allocation waits out the whole
+// enroll window and fails with nothing but a timeout.
+type BootReporter interface {
+	// BootFailure is what instanceID last reported as the reason it could
+	// not start its workload, such as "could not pull <image>: manifest
+	// unknown". "", nil means it has reported nothing: it is still booting,
+	// it started, or it predates the report. A start that succeeds clears
+	// an earlier report.
+	BootFailure(ctx context.Context, instanceID string) (string, error)
+}
+
+// BootFailureIsFinal reports whether reason, from BootReporter.BootFailure,
+// names a failure that the instance's own retries will not fix: an image or
+// tag the registry does not have, a reference it cannot parse, or a
+// credential it or AWS refuses. A throttle, a timeout or a network error is
+// not final; the instance tries again, and only the enroll window ends it.
+func BootFailureIsFinal(reason string) bool {
+	r := strings.ToLower(reason)
+	for _, passing := range bootFailurePassing {
+		if strings.Contains(r, passing) {
+			return false
+		}
+	}
+	for _, final := range bootFailureFinal {
+		if strings.Contains(r, final) {
+			return true
+		}
+	}
+	return false
+}
+
+// bootFailurePassing are signs of a failure that may go away by itself.
+// They are checked first: a registry that is throttling or down says
+// nothing about whether the image exists.
+var bootFailurePassing = []string{
+	"toomanyrequests", "too many requests", "rate limit", "throttl",
+	"timeout", "timed out", "deadline exceeded", "temporary", "try again",
+	"connection reset", "connection refused", "no such host", "eof",
+	"internal server error", "bad gateway", "service unavailable", "gateway timeout",
+}
+
+// bootFailureFinal are what Docker, a registry or AWS say when the request
+// itself is wrong.
+var bootFailureFinal = []string{
+	"manifest unknown", "not found", "name unknown", "invalid reference format",
+	"repository does not exist", "denied", "unauthorized", "forbidden",
+	"accessdenied", "resourcenotfound", "invalidparameter",
 }
 
 // ErrEgressAddressUnsupported is what AttachEgressAddress wraps for an
