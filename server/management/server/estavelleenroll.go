@@ -41,6 +41,14 @@ const estavelleEnrollHashDomain = "karst-estavelle-enroll-v1:"
 // nothing should still be waiting on one of these after a few minutes.
 const defaultEstavelleEnrollKeyExpiry = 10 * time.Minute
 
+// maxEstavelleEnrollKeyExpiry caps how long any minted estavelle-enroll key
+// may stay usable, whatever the caller asks for. The token is a bearer
+// credential for an unauthenticated endpoint, so a caller-chosen lifetime
+// with no ceiling would let one leaked token admit a relay days later.
+// An hour leaves a slow cloud boot plenty of room over the 10-minute
+// default while keeping the "short-lived" promise ADR-0045 §6 makes.
+const maxEstavelleEnrollKeyExpiry = time.Hour
+
 func hashEstavelleEnrollSecret(secret string) string {
 	hashed := sha256.Sum256([]byte(estavelleEnrollHashDomain + strings.ToUpper(secret)))
 	return b64.StdEncoding.EncodeToString(hashed[:])
@@ -55,10 +63,14 @@ func hashEstavelleEnrollSecret(secret string) string {
 // same division of responsibility [MintBootstrapKey] uses.
 //
 // # Errors
-// If accountID is empty, or the key cannot be persisted.
+// If accountID is empty, expiresIn is above maxEstavelleEnrollKeyExpiry,
+// or the key cannot be persisted.
 func (am *DefaultAccountManager) MintEstavelleEnrollKey(ctx context.Context, accountID, poolID string, expiresIn time.Duration) (string, error) {
 	if accountID == "" {
 		return "", status.Errorf(status.InvalidArgument, "estavelle enroll key needs an account")
+	}
+	if expiresIn > maxEstavelleEnrollKeyExpiry {
+		return "", status.Errorf(status.InvalidArgument, "estavelle enroll key expiry %s is above the %s maximum", expiresIn, maxEstavelleEnrollKeyExpiry)
 	}
 	if expiresIn == 0 {
 		expiresIn = defaultEstavelleEnrollKeyExpiry

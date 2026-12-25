@@ -2130,6 +2130,14 @@ type estavelleEnrollTokenRequest struct {
 	ExpiresInSecs int64 `json:"expires_in_secs,omitempty"`
 }
 
+// maxEstavelleEnrollTokenSecs caps estavelleEnrollTokenRequest.ExpiresInSecs.
+// Mirrors server.maxEstavelleEnrollKeyExpiry (unexported there, so kept here
+// as its own copy, the same way estavellealloc keeps enrollTokenExpiry).
+// Checked here, on the raw seconds, before the value is turned into a
+// time.Duration: a large enough count of seconds overflows that
+// multiplication and could wrap round to a value under any duration cap.
+const maxEstavelleEnrollTokenSecs = int64(time.Hour / time.Second)
+
 type estavelleEnrollTokenResponse struct {
 	Token string `json:"token"`
 }
@@ -2158,6 +2166,10 @@ func (h *handler) estavelleEnrollTokensCreate(w http.ResponseWriter, r *http.Req
 	var req estavelleEnrollTokenRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		util.WriteErrorResponse("couldn't parse JSON request", http.StatusBadRequest, w)
+		return
+	}
+	if req.ExpiresInSecs < 0 || req.ExpiresInSecs > maxEstavelleEnrollTokenSecs {
+		util.WriteErrorResponse(fmt.Sprintf("expires_in_secs must be between 0 (the default) and %d", maxEstavelleEnrollTokenSecs), http.StatusBadRequest, w)
 		return
 	}
 	token, err := minter.MintEstavelleEnrollKey(r.Context(), user.AccountId, req.PoolID, time.Duration(req.ExpiresInSecs)*time.Second)
@@ -2222,14 +2234,21 @@ func (h *handler) estavellesEnroll(w http.ResponseWriter, r *http.Request) {
 		util.WriteError(r.Context(), status.Errorf(status.PreconditionFailed, "relay enrollment is not configured"), w)
 		return
 	}
-	accountID, keyID, err := consumer.ConsumeEstavelleEnrollKey(r.Context(), token)
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
+	// Parse and validate the entry before spending the token: the key is
+	// one-off, so a malformed body must cost the caller a retry, not the
+	// only credential its relay will ever be given.
 	var entry estavellereg.Entry
 	if err := json.NewDecoder(r.Body).Decode(&entry); err != nil {
 		util.WriteErrorResponse("couldn't parse JSON request", http.StatusBadRequest, w)
+		return
+	}
+	if _, err := estavellereg.Compile(entry); err != nil {
+		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "%s", err), w)
+		return
+	}
+	accountID, keyID, err := consumer.ConsumeEstavelleEnrollKey(r.Context(), token)
+	if err != nil {
+		util.WriteError(r.Context(), err, w)
 		return
 	}
 	ctx := estavellereg.WithAccount(r.Context(), accountID)
