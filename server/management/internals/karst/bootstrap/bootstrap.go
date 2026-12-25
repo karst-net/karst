@@ -51,6 +51,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/karst/firstrun"
 	"github.com/netbirdio/netbird/management/internals/karst/grouplocation"
 	"github.com/netbirdio/netbird/management/internals/karst/ha"
+	"github.com/netbirdio/netbird/management/internals/karst/httplimit"
 	"github.com/netbirdio/netbird/management/internals/karst/identity"
 	"github.com/netbirdio/netbird/management/internals/karst/infraconnections"
 	"github.com/netbirdio/netbird/management/internals/karst/knownevents"
@@ -214,6 +215,15 @@ func registerRelaySignedEndpointAuthBypasses() {
 			log.WithError(err).Errorf("karst: failed to register the auth bypass path %q", p)
 		}
 	}
+}
+
+// apiBodyLimit is the router-wide request body cap: httplimit's default for
+// every route, raised only for the relay usage upload, whose signed batches
+// can reach estavelleusage.MaxUploadBodyBytes.
+func apiBodyLimit() (*httplimit.BodyLimit, error) {
+	return httplimit.NewBodyLimit(httplimit.DefaultBodyLimit, map[string]int64{
+		estavelleusage.APIPrefix + estavelleusage.UploadPath: estavelleusage.MaxUploadBodyBytes,
+	})
 }
 
 // relaySignedEndpoints is what registerRelaySignedEndpoints' handlers need.
@@ -706,6 +716,11 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	// have not yet written their own policy. Persisting it here would turn one
 	// operator file into a global, cross-account policy revision.
 
+	bodyLimit, err := apiBodyLimit()
+	if err != nil {
+		return nil, fmt.Errorf("karst: API body limit: %w", err)
+	}
+
 	// Register after NewAPIHandler has installed the shared auth, CORS, and
 	// metrics middleware and its built-in routes, so the route ordering stays
 	// mechanically clear. router.Use'ing NewAPIHandler's AuthMiddleware onto
@@ -719,6 +734,11 @@ func Install(s *nbserver.BaseServer, pol *policy.Document, relays []*proto.Karst
 	// authentication provided" before the handler, and its actual signature
 	// check, ever runs.
 	if err := s.RegisterAPIExtension(nbserver.APIExtension{Register: func(router *mux.Router) {
+		// Cap every request body on the whole "/api" subrouter, NetBird's
+		// handlers included (they decode r.Body with no limit, some of them
+		// before any session check). gorilla runs router.Use middleware for
+		// every route at match time, whenever it was registered.
+		router.Use(bodyLimit.Middleware)
 		// estavellesEnroll (ADR-0045 §6) authenticates a not-yet-registered
 		// relay's own one-off enrollment token directly, exactly because it
 		// has no router-level session to present. Without this bypass entry

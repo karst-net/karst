@@ -21,6 +21,11 @@ func RegisterUploadEndpoint(router *mux.Router, store *Store) {
 	router.Handle(UploadPath, &uploadHandler{store: store, now: time.Now}).Methods(http.MethodPost)
 }
 
+// MaxUploadBodyBytes is the largest request body the upload endpoint reads:
+// one signed batch at MaxPayloadSize. The router-wide body cap
+// (httplimit, wired in bootstrap) raises its limit to this for UploadPath.
+const MaxUploadBodyBytes int64 = maxEncodedSize
+
 // APIPrefix is the management server's "/api" subrouter prefix
 // (internals/server/boot.go's apiPrefix). Every relay-signed route is
 // registered on that subrouter, so a real request arrives as APIPrefix
@@ -58,7 +63,7 @@ func (h *uploadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "relay usage upload rejected", http.StatusForbidden)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxEncodedSize))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxUploadBodyBytes))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {

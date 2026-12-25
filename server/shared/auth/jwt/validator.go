@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -58,15 +60,32 @@ type JSONWebKey struct {
 type KeyFetcher func(ctx context.Context) (*Jwks, error)
 
 type Validator struct {
+	// lock serializes key refreshes and guards lastForcedRefresh. Readers of
+	// the current key set use keys, which is swapped atomically, so token
+	// validation never races a refresh and never waits on a JWKS fetch.
 	lock                     sync.Mutex
 	issuer                   string
 	audienceList             []string
 	keysLocation             string
 	idpSignkeyRefreshEnabled bool
 	keyFetcher               KeyFetcher
-	keys                     *Jwks
+	keys                     atomic.Pointer[Jwks]
 	lastForcedRefresh        time.Time
 }
+
+const (
+	// jwksFetchTimeout bounds one JWKS fetch, connection to last byte. A
+	// refresh runs inside a request's token validation, so an IdP that
+	// accepts the connection and never answers must not hold that request.
+	jwksFetchTimeout = 10 * time.Second
+	// maxJWKSBytes bounds the JWKS document read from keysLocation. Real key
+	// sets are a few kilobytes.
+	maxJWKSBytes = 1 << 20
+)
+
+// jwksHTTPClient fetches keysLocation. It has an overall timeout, unlike
+// http.DefaultClient.
+var jwksHTTPClient = &http.Client{Timeout: jwksFetchTimeout}
 
 var (
 	errKeyNotFound  = errors.New("unable to find appropriate key")
@@ -81,13 +100,14 @@ func NewValidator(issuer string, audienceList []string, keysLocation string, idp
 		log.WithField("keysLocation", keysLocation).Warnf("could not get keys from location: %s, it will try again on the next http request", err)
 	}
 
-	return &Validator{
-		keys:                     keys,
+	v := &Validator{
 		issuer:                   issuer,
 		audienceList:             audienceList,
 		keysLocation:             keysLocation,
 		idpSignkeyRefreshEnabled: idpSignkeyRefreshEnabled,
 	}
+	v.keys.Store(keys)
+	return v
 }
 
 // NewValidatorWithKeyFetcher creates a Validator that fetches keys directly using the
@@ -102,13 +122,22 @@ func NewValidatorWithKeyFetcher(issuer string, audienceList []string, keyFetcher
 		keys = &Jwks{}
 	}
 
-	return &Validator{
-		keys:                     keys,
+	v := &Validator{
 		issuer:                   issuer,
 		audienceList:             audienceList,
 		idpSignkeyRefreshEnabled: true,
 		keyFetcher:               keyFetcher,
 	}
+	v.keys.Store(keys)
+	return v
+}
+
+// currentKeys returns the key set in use. It is never nil.
+func (v *Validator) currentKeys() *Jwks {
+	if keys := v.keys.Load(); keys != nil {
+		return keys
+	}
+	return &Jwks{}
 }
 
 // forcedRefreshCooldown is the minimum time between forced key refreshes
@@ -128,12 +157,12 @@ func (v *Validator) getKeyFunc(ctx context.Context) jwt.Keyfunc {
 		// If keys are rotated, verify the keys prior to token validation
 		if v.idpSignkeyRefreshEnabled {
 			// If the keys are invalid, retrieve new ones
-			if !v.keys.stillValid() {
+			if !v.currentKeys().stillValid() {
 				v.refreshKeys(ctx)
 			}
 		}
 
-		publicKey, err := getPublicKey(token, v.keys)
+		publicKey, err := getPublicKey(token, v.currentKeys())
 		if err == nil {
 			return publicKey, nil
 		}
@@ -143,7 +172,7 @@ func (v *Validator) getKeyFunc(ctx context.Context) jwt.Keyfunc {
 		// Use a cooldown to prevent abuse from tokens with fake kid values.
 		if errors.Is(err, errKeyNotFound) && v.idpSignkeyRefreshEnabled {
 			if v.forceRefreshKeys(ctx) {
-				publicKey, err = getPublicKey(token, v.keys)
+				publicKey, err = getPublicKey(token, v.currentKeys())
 				if err == nil {
 					return publicKey, nil
 				}
@@ -165,14 +194,19 @@ func (v *Validator) refreshKeys(ctx context.Context) {
 	v.lock.Lock()
 	defer v.lock.Unlock()
 
+	// Another request may have refreshed the keys while this one waited.
+	if v.currentKeys().stillValid() {
+		return
+	}
+
 	refreshedKeys, err := v.fetchKeys(ctx)
-	if err != nil {
+	if err != nil || refreshedKeys == nil {
 		log.WithContext(ctx).Debugf("cannot get JSONWebKey: %v, falling back to old keys", err)
 		return
 	}
 
 	log.WithContext(ctx).Debugf("keys refreshed, new UTC expiration time: %s", refreshedKeys.ExpiresInTime.UTC())
-	v.keys = refreshedKeys
+	v.keys.Store(refreshedKeys)
 }
 
 // forceRefreshKeys refreshes keys if the cooldown period has passed.
@@ -190,13 +224,13 @@ func (v *Validator) forceRefreshKeys(ctx context.Context) bool {
 	log.WithContext(ctx).Debugf("key not found in cache, forcing JWKS refresh")
 
 	refreshedKeys, err := v.fetchKeys(ctx)
-	if err != nil {
+	if err != nil || refreshedKeys == nil {
 		log.WithContext(ctx).Debugf("cannot get JSONWebKey: %v, falling back to old keys", err)
 		return false
 	}
 
 	log.WithContext(ctx).Debugf("keys refreshed, new UTC expiration time: %s", refreshedKeys.ExpiresInTime.UTC())
-	v.keys = refreshedKeys
+	v.keys.Store(refreshedKeys)
 	v.lastForcedRefresh = time.Now()
 	return true
 }
@@ -217,6 +251,9 @@ func (v *Validator) ValidateAndParse(ctx context.Context, token string) (*jwt.To
 		jwt.WithAudience(v.audienceList...),
 		jwt.WithIssuer(v.issuer),
 		jwt.WithIssuedAt(),
+		// A token without exp would never expire; golang-jwt only checks
+		// exp when the claim is present unless told to require it.
+		jwt.WithExpirationRequired(),
 	)
 
 	// Check if there was an error in parsing...
@@ -248,13 +285,17 @@ func getPemKeys(keysLocation string) (*Jwks, error) {
 		return jwks, err
 	}
 
-	resp, err := http.Get(requestURI.String())
+	resp, err := jwksHTTPClient.Get(requestURI.String())
 	if err != nil {
 		return jwks, err
 	}
 	defer resp.Body.Close()
 
-	err = json.NewDecoder(resp.Body).Decode(jwks)
+	if resp.StatusCode != http.StatusOK {
+		return jwks, fmt.Errorf("unexpected JWKS response status %d", resp.StatusCode)
+	}
+
+	err = json.NewDecoder(io.LimitReader(resp.Body, maxJWKSBytes)).Decode(jwks)
 	if err != nil {
 		return jwks, err
 	}
