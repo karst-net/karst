@@ -1387,8 +1387,10 @@ jobs:
         run: ./scripts/check-anchor-addresses.sh
 
   # Fuzzing targets the pre-authentication path: the fragment codec and the
-  # reassembler (THREAT-MODEL R1). Short smoke runs per PR; OSS-Fuzz runs
-  # continuously.
+  # reassembler (THREAT-MODEL R1), the handshake responder, the KarstDNS wire
+  # decoder and the exit Aven's TLS server-name reader. Every target in
+  # fuzz/Cargo.toml gets a smoke run here. Short smoke runs per PR; OSS-Fuzz
+  # runs continuously.
   fuzz:
     name: Fuzz smoke
     runs-on: ubuntu-latest
@@ -1416,6 +1418,7 @@ jobs:
       - run: cargo fuzz run fragment_header    -- -max_total_time=60
       - run: cargo fuzz run reassembly         -- -max_total_time=120
       - run: cargo fuzz run handshake_respond  -- -max_total_time=180 -max_len=4096
+      - run: cargo fuzz run dns_message        -- -max_total_time=60
       - run: cargo fuzz run client_hello       -- -max_total_time=60
 
   # The fuzz job above pins RUSTUP_TOOLCHAIN to nightly-2026-10-31 because
