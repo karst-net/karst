@@ -30,7 +30,7 @@
 //! datagram, not merely when the magic is absent, and the caller then offers it
 //! to PHREATIC where a genuine one will pass its own MAC.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 
 use karst_resurgence::consts::{MAGIC, TAG_LEN};
@@ -130,9 +130,44 @@ fn rank(votes: HashMap<SocketAddr, usize>, interfaces: &[SocketAddr]) -> Vec<Soc
     ranked.into_iter().map(|(a, _)| a).collect()
 }
 
+/// What makes a peer the same peer after a netmap.
+///
+/// `our_tag` is an HMAC under the pair's disco key over the epoch and our own
+/// id, so it stands for all three without comparing a secret. The key hint is
+/// what [`crate::engine::Engine::reconfigure`] carries a peer by: a peer that
+/// is new to the datapath has to be new here too, or the two would disagree
+/// about which endpoint is installed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Identity {
+    their_id: [u8; 32],
+    our_tag: [u8; TAG_LEN],
+    key_hint: [u8; 32],
+}
+
+/// The identity a netmap gives a peer, or `None` for one discovery cannot use.
+fn identity_of(peer: &crate::config::Peer, our_id: &[u8], epoch: u32) -> Option<Identity> {
+    if peer.node_id.is_empty() {
+        return None;
+    }
+    Some(Identity {
+        their_id: node_id_bytes(&peer.node_id)?,
+        our_tag: DiscoKey::new(peer.disco_key?).tag(our_id, epoch),
+        key_hint: karst_noise::handshake::peer_id_hint(&peer.public.kem_pk.to_bytes()),
+    })
+}
+
+/// A control-plane handle as the 32 bytes Resurgence and Ponor use.
+fn node_id_bytes(handle: &[u8]) -> Option<[u8; 32]> {
+    std::str::from_utf8(handle)
+        .ok()
+        .and_then(karst_control_client::handle_bytes)
+}
+
 /// One peer's discovery state.
 struct Peer {
     key: DiscoKey,
+    /// The peer's [`Identity::key_hint`].
+    key_hint: [u8; 32],
     route_index: usize,
     /// The peer's Ponor node id, for addressing a relayed `CallMeMaybe`.
     their_id: [u8; 32],
@@ -153,6 +188,33 @@ struct Peer {
     /// One slot per peer, deliberately: this is the peer's claim about us, and
     /// a peer that lies should cost one vote rather than fill the list.
     reflexive: Option<SocketAddr>,
+}
+
+impl Peer {
+    fn identity(&self) -> Identity {
+        Identity {
+            their_id: self.their_id,
+            our_tag: self.our_tag,
+            key_hint: self.key_hint,
+        }
+    }
+
+    /// The chosen path, if the datapath can use it.
+    ///
+    /// §8.4: a chosen path that is the *relay* is never installable — its
+    /// `addr` is a bookkeeping key for ranking (`PathSet::set_relay`), not a
+    /// socket this daemon may send raw datapath traffic to. `Engine::via`
+    /// (`bins/karstd/src/engine.rs`) already has its own, separate, correct
+    /// relay dispatch (Ponor, addressed by node id); withdrawing the direct
+    /// install is what hands control back to it, the same as when discovery
+    /// has no confirmed path at all.
+    fn installable(&self) -> Option<SocketAddr> {
+        let paths = self.engine.paths();
+        match paths.chosen_kind() {
+            Some(kind) if kind.is_direct() => paths.chosen(),
+            _ => None,
+        }
+    }
 }
 
 /// What one poll of discovery wants put on the wire.
@@ -409,6 +471,7 @@ impl Disco {
         self.relay_peers.insert(id, index);
         self.peers.push(Peer {
             key,
+            key_hint: [0; 32],
             route_index,
             their_id: id,
             our_tag,
@@ -614,8 +677,8 @@ impl Disco {
         }
     }
 
-    /// Withdraw every endpoint this node installed, against the roster they
-    /// were installed on.
+    /// Withdraw the endpoints this node installed for peers that `config` drops
+    /// or replaces, against the roster they were installed on.
     ///
     /// A netmap replaces the roster, and a roster index names a different peer
     /// afterwards. So the releases have to be issued *before* the swap, or the
@@ -623,9 +686,23 @@ impl Disco {
     /// anything and leaves the old addresses on the datapath for good — the
     /// same defect this type's transitions exist to prevent, re-entering
     /// through reconfiguration.
-    pub fn release_all(&mut self) -> Vec<PathChange> {
+    ///
+    /// A peer that [`Self::reconcile`] keeps is left alone. This used to
+    /// withdraw every path, and it runs on every netmap refresh: once a minute,
+    /// each peer fell back to the relay until it had been probed again (#727).
+    pub fn release_replaced(&mut self, config: &crate::config::Config) -> Vec<PathChange> {
+        let kept: HashSet<Identity> = node_id_bytes(&config.node_id).map_or_default(|our_id| {
+            config
+                .peers
+                .iter()
+                .filter_map(|peer| identity_of(peer, &our_id, config.psk_epoch))
+                .collect()
+        });
         let mut out = Vec::new();
         for peer in &mut self.peers {
+            if kept.contains(&peer.identity()) {
+                continue;
+            }
             if let Some(installed) = peer.installed.take() {
                 out.push(PathChange::Release {
                     peer: peer.route_index,
@@ -636,13 +713,37 @@ impl Disco {
         out
     }
 
-    /// Replace discovery state from the current control-plane roster.
+    /// Every confirmed direct path again, for a datapath whose roster was just
+    /// replaced.
     ///
-    /// A netmap replaces pair keys and peer handles atomically, so retaining a
-    /// prior candidate under a new roster would bind it to the wrong identity.
-    /// Starting fresh is conservative: configured endpoints are reintroduced
-    /// as unconfirmed candidates, while relay-delivered candidates arrive via
-    /// `CallMeMaybe` once the relay client is connected.
+    /// Usually these change nothing. They matter when a handshake has since
+    /// taught the datapath another address: [`Self::path_changes`] reports
+    /// transitions, so it would never correct that.
+    #[must_use]
+    pub fn confirmed_paths(&self) -> Vec<PathChange> {
+        self.peers
+            .iter()
+            .filter_map(|peer| {
+                let endpoint = peer.installed?;
+                (peer.installable() == Some(endpoint)).then_some(PathChange::Install {
+                    peer: peer.route_index,
+                    endpoint,
+                })
+            })
+            .collect()
+    }
+
+    /// Bring discovery state in line with the current control-plane roster.
+    ///
+    /// **A peer that is still the same peer keeps what was learned about it**:
+    /// its paths, its probe schedule and what it reported about us. Most
+    /// netmaps change nothing about most peers, and every refresh comes through
+    /// here, unchanged ones included.
+    ///
+    /// Any other peer starts fresh, because a candidate kept under a new
+    /// [`Identity`] would be bound to the wrong peer: configured endpoints are
+    /// introduced as unconfirmed candidates, while relay-delivered candidates
+    /// arrive via `CallMeMaybe` once the relay client is connected.
     ///
     /// **A configured endpoint is adopted, not merely probed.** Discovery
     /// records it as the endpoint the datapath is already holding, which is
@@ -650,24 +751,21 @@ impl Disco {
     /// nobody owns produces a measurement and no consequence — that was
     /// finding 15.
     pub fn reconcile(&mut self, config: &crate::config::Config, now_ms: u64) {
-        self.peers.clear();
+        let mut previous: HashMap<Identity, Peer> = std::mem::take(&mut self.peers)
+            .into_iter()
+            .map(|peer| (peer.identity(), peer))
+            .collect();
         self.tags = TagTable::new();
         self.relay_peers.clear();
         self.epoch = config.psk_epoch;
-        let Some(our_id) = std::str::from_utf8(&config.node_id)
-            .ok()
-            .and_then(karst_control_client::handle_bytes)
-        else {
+        let Some(our_id) = node_id_bytes(&config.node_id) else {
             return;
         };
         for (route_index, peer) in config.peers.iter().enumerate() {
             let (Some(raw_key), false) = (peer.disco_key, peer.node_id.is_empty()) else {
                 continue;
             };
-            let Some(their_id) = std::str::from_utf8(&peer.node_id)
-                .ok()
-                .and_then(karst_control_client::handle_bytes)
-            else {
+            let Some(their_id) = node_id_bytes(&peer.node_id) else {
                 tracing::warn!(
                     "karstd: Resurgence peer {} has an invalid control handle; discovery disabled",
                     peer.name
@@ -681,6 +779,17 @@ impl Disco {
                     peer.name
                 );
                 continue;
+            }
+            if let (Some(slot), Some(identity)) = (
+                self.peers.last_mut(),
+                identity_of(peer, &our_id, config.psk_epoch),
+            ) {
+                slot.key_hint = identity.key_hint;
+                if let Some(before) = previous.remove(&identity) {
+                    slot.engine = before.engine;
+                    slot.installed = before.installed;
+                    slot.reflexive = before.reflexive;
+                }
             }
             if peer.endpoint.is_some() || !peer.candidates.is_empty() {
                 let index = PeerIndex(self.peers.len() - 1);
@@ -704,9 +813,10 @@ impl Disco {
                 }
             }
         }
-        // Every peer here is new, so each starts with an empty candidate list
-        // and would otherwise never advertise until this node's interfaces next
-        // changed — which on a stable host is never.
+        // A new peer starts with an empty candidate list and would otherwise
+        // never advertise until this node's interfaces next changed — which on
+        // a stable host is never. For a peer that was kept this does nothing
+        // unless the list changed.
         self.republish();
     }
 
@@ -1091,17 +1201,7 @@ impl Disco {
         let mut out = Vec::new();
         for peer in &mut self.peers {
             let paths = peer.engine.paths();
-            // §8.4: a chosen path that is the *relay* is never installable —
-            // its `addr` is a bookkeeping key for ranking (`PathSet::set_relay`),
-            // not a socket this daemon may send raw datapath traffic to.
-            // `Engine::via` (bins/karstd/src/engine.rs) already has its own,
-            // separate, correct relay dispatch (Ponor, addressed by node id);
-            // withdrawing the direct install below is what hands control back
-            // to it, the same as when discovery has no confirmed path at all.
-            let installable = match paths.chosen_kind() {
-                Some(kind) if kind.is_direct() => paths.chosen(),
-                _ => None,
-            };
+            let installable = peer.installable();
             if installable == peer.installed {
                 continue;
             }
@@ -1745,27 +1845,6 @@ mod tests {
         assert!(
             d.path_changes().is_empty(),
             "a working endpoint was withdrawn"
-        );
-    }
-
-    /// A netmap replaces the roster, and a route index names a different peer
-    /// afterwards. Whatever was installed has to be withdrawn before that
-    /// happens, or it is never withdrawn at all.
-    #[test]
-    fn a_roster_replacement_withdraws_what_was_installed() {
-        let (mut d, _) = with_confirmed_path(Some(addr(1)));
-        assert_eq!(d.path_changes().len(), 1);
-
-        assert_eq!(
-            d.release_all(),
-            vec![PathChange::Release {
-                peer: 0,
-                installed: addr(9),
-            }]
-        );
-        assert!(
-            d.release_all().is_empty(),
-            "the same withdrawal was issued twice"
         );
     }
 

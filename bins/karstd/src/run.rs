@@ -3838,6 +3838,31 @@ fn apply_path_changes(changes: &[disco::PathChange], engine: &Engine) {
     }
 }
 
+/// Move the datapath and discovery to the roster in `updated` together.
+///
+/// **The caller holds the discovery lock across the whole swap**, and the order
+/// inside it is load-bearing. A roster index names a different peer after
+/// `reconfigure`, so the endpoints discovery installed for peers that are going
+/// away or being replaced are withdrawn first, while the indices still mean what
+/// they meant when they were written. The lock is what stops the timer thread
+/// from applying a path in the middle and pointing one peer's traffic at
+/// another's address.
+///
+/// Every netmap refresh comes through here, unchanged ones included, so a peer
+/// that is still the same peer has to keep its direct path throughout (#727).
+fn replace_roster(
+    discovery: &mut disco::Disco,
+    engine: &Engine,
+    updated: &Arc<Config>,
+    now: u64,
+) -> crate::engine::Reconfigured {
+    apply_path_changes(&discovery.release_replaced(updated), engine);
+    let report = engine.reconfigure(updated);
+    discovery.reconcile(updated, now);
+    apply_path_changes(&discovery.confirmed_paths(), engine);
+    report
+}
+
 /// Update the installed routes, recovering from a poisoned lock.
 ///
 /// A poisoned lock means a thread panicked while holding it; the tracked set is
@@ -7223,20 +7248,11 @@ fn refresh_netmap(
             engine.config().filter.set_scoped_ready(false);
             apply_gateway(gateway, gateway_error, &updated);
 
-            // **The whole roster swap happens under the discovery lock**,
-            // and the ordering inside it is load-bearing. A roster index
-            // names a different peer after `reconfigure`, so endpoints
-            // discovery installed are withdrawn first, while the indices
-            // still mean what they meant when they were written. Holding
-            // the lock across all three steps is what stops the timer
-            // thread from applying a path in the middle and pointing one
-            // peer's traffic at another's address.
+            // Under the discovery lock throughout: see `replace_roster`.
             let mut discovery = disco
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            apply_path_changes(&discovery.release_all(), engine);
-            let report = engine.reconfigure(&updated);
-            discovery.reconcile(&updated, now_ms(started));
+            let report = replace_roster(&mut discovery, engine, &updated, now_ms(started));
             drop(discovery);
             report
         };
@@ -8455,6 +8471,171 @@ mod route_tests {
             Some(addr(7)),
             "a stale discovery result overwrote a freshly learned endpoint"
         );
+    }
+
+    // ── what a netmap refresh does to paths ───────────────────────────────
+
+    use super::replace_roster;
+    use crate::disco::{Disco, Verdict};
+    use karst_resurgence::msg::{self, Endpoint, Message, TxId};
+    use karst_resurgence::DiscoKey;
+
+    const EPOCH: u32 = 1;
+
+    fn handle_of(n: u8) -> String {
+        karst_control_client::handle(&[n; 2592])
+    }
+
+    /// This node with two peers that discovery can work with.
+    fn two_peers() -> Config {
+        let mut cfg = config(
+            &["100.64.0.1/16"],
+            &[&["100.64.0.2/32"], &["100.64.0.3/32"]],
+        );
+        cfg.node_id = handle_of(1).into_bytes();
+        for (peer, n) in cfg.peers.iter_mut().zip(2u8..) {
+            peer.node_id = handle_of(n).into_bytes();
+            peer.disco_key = Some([n; 32]);
+        }
+        cfg
+    }
+
+    /// Discovery and a datapath on [`two_peers`], each peer confirmed on a
+    /// direct path: `addr(12)` for the first and `addr(13)` for the second.
+    fn both_direct() -> (Disco, Engine) {
+        let cfg = Arc::new(two_peers());
+        let engine = Engine::new(&cfg);
+        let mut disco = Disco::new(EPOCH);
+        disco.reconcile(&cfg, 0);
+        for (index, n) in [(0, 2u8), (1, 3u8)] {
+            let at = addr(10 + n);
+            let key = DiscoKey::new([n; 32]);
+            disco
+                .engine_mut(karst_resurgence::key::PeerIndex(index))
+                .expect("peer")
+                .add_peer_candidate(at, 0, true);
+            let sent = disco.poll(0, || TxId([n; 12])).datagrams;
+            let (probe, _) = sent.iter().find(|(_, to)| *to == at).expect("a probe");
+            let Ok(Message::Ping { tx }) = msg::open(probe, &key) else {
+                panic!("the probe was not a Ping");
+            };
+            let their_id = karst_control_client::handle_bytes(&handle_of(n)).expect("handle");
+            let pong = Message::Pong {
+                tx,
+                observed: Endpoint(addr(1)),
+            }
+            .encode(&key, &key.tag(&their_id, EPOCH), EPOCH);
+            assert!(matches!(disco.inbound(&pong, at, 10), Verdict::Handled(_)));
+        }
+        apply_path_changes(&disco.path_changes(), &engine);
+        assert_eq!(engine.endpoint(0), Some(addr(12)));
+        assert_eq!(engine.endpoint(1), Some(addr(13)));
+        (disco, engine)
+    }
+
+    /// **#727.** A refresh that changed nothing withdrew every direct path, so
+    /// once a minute each peer fell back to the relay until it was probed again.
+    #[test]
+    fn a_netmap_that_changes_nothing_keeps_direct_paths() {
+        let (mut disco, engine) = both_direct();
+        let same = Arc::new(two_peers());
+
+        assert!(
+            disco.release_replaced(&same).is_empty(),
+            "a direct path was withdrawn from a peer that did not change"
+        );
+        replace_roster(&mut disco, &engine, &same, 20);
+
+        assert_eq!(engine.endpoint(0), Some(addr(12)));
+        assert_eq!(engine.endpoint(1), Some(addr(13)));
+        assert!(
+            disco.path_changes().is_empty(),
+            "discovery no longer agrees with the datapath about what is installed"
+        );
+    }
+
+    /// The path follows the peer, not the roster index it used to have.
+    #[test]
+    fn a_kept_path_moves_with_its_peer_when_the_roster_shifts() {
+        let (mut disco, engine) = both_direct();
+        let mut cfg = two_peers();
+        cfg.peers.remove(0);
+
+        replace_roster(&mut disco, &engine, &Arc::new(cfg), 20);
+        assert_eq!(engine.endpoint(0), Some(addr(13)));
+
+        // And back again, now as the second peer: the first is new, so nothing
+        // is known about it.
+        replace_roster(&mut disco, &engine, &Arc::new(two_peers()), 30);
+        assert_eq!(engine.endpoint(0), None, "a new peer inherited a path");
+        assert_eq!(engine.endpoint(1), Some(addr(13)));
+    }
+
+    /// A new disco key means the old probes prove nothing any more, even though
+    /// the datapath keeps the peer's session.
+    #[test]
+    fn a_peer_with_a_new_disco_key_loses_its_path_and_the_other_does_not() {
+        let (mut disco, engine) = both_direct();
+        let mut cfg = two_peers();
+        cfg.peers.first_mut().expect("peer").disco_key = Some([0x77; 32]);
+
+        replace_roster(&mut disco, &engine, &Arc::new(cfg), 20);
+
+        assert_eq!(engine.endpoint(0), None);
+        assert_eq!(engine.endpoint(1), Some(addr(13)));
+    }
+
+    /// The datapath starts a peer with a new encryption key from nothing, so
+    /// discovery must not go on believing its path is installed.
+    #[test]
+    fn a_peer_with_a_new_encryption_key_starts_over() {
+        let (mut disco, engine) = both_direct();
+        let mut cfg = two_peers();
+        let other = config(&[], &[&[], &[], &["100.64.0.9/32"]]);
+        cfg.peers.first_mut().expect("peer").public =
+            Arc::clone(&other.peers.last().expect("peer").public);
+
+        replace_roster(&mut disco, &engine, &Arc::new(cfg), 20);
+
+        assert_eq!(engine.endpoint(0), None);
+        assert!(disco.path_changes().is_empty());
+        assert_eq!(engine.endpoint(1), Some(addr(13)));
+    }
+
+    /// A handshake can teach the datapath an address discovery never confirmed.
+    /// A refresh puts the confirmed path back.
+    #[test]
+    fn a_refresh_restores_a_confirmed_path_a_handshake_displaced() {
+        let (mut disco, engine) = both_direct();
+        assert!(engine.set_endpoint(0, addr(99)));
+
+        replace_roster(&mut disco, &engine, &Arc::new(two_peers()), 20);
+
+        assert_eq!(engine.endpoint(0), Some(addr(12)));
+    }
+
+    /// Keeping a path across refreshes must not keep a dead one: with nothing
+    /// answering, it is still withdrawn.
+    #[test]
+    fn a_kept_path_that_stops_answering_is_still_withdrawn() {
+        let (mut disco, engine) = both_direct();
+        let same = Arc::new(two_peers());
+        for tick in 1..1_200u64 {
+            let now = tick * 100;
+            if tick % 600 == 0 {
+                replace_roster(&mut disco, &engine, &same, now);
+            }
+            let mut n = 0u8;
+            let _ = disco.poll(now, || {
+                n = n.wrapping_add(1);
+                let mut id = [n; 12];
+                id[..8].copy_from_slice(&now.to_be_bytes());
+                TxId(id)
+            });
+            apply_path_changes(&disco.path_changes(), &engine);
+        }
+        assert_eq!(engine.endpoint(0), None);
+        assert_eq!(engine.endpoint(1), None);
     }
 
     #[test]
