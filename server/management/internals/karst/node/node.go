@@ -119,6 +119,16 @@ type Identity struct {
 	NetmapGeneration  uint64 `gorm:"not null;default:0"`
 	NetmapDeliveredAt *time.Time
 
+	// SessionsLastSeenAt is the newest last-seen time of this device's
+	// control-channel sessions that [SessionRetention] has already deleted
+	// (#832). Session history is pruned after ninety days, but "Last seen" is
+	// what an administrator uses to find devices nobody has used in a long
+	// time, so the one fact the pruned rows still owe the device list is
+	// carried here before they go. It is written by [Store.RecoverSessions]
+	// only, never per request: read a device's last-seen time with
+	// [Store.LastSeen], which also looks at the sessions still on record.
+	SessionsLastSeenAt *time.Time
+
 	// Candidates is this node's own self-reported AVEN candidate list
 	// (`karst_control.proto`'s `KarstNetmapRequest.candidates`), order
 	// preserved, redistributed to this node's peers as

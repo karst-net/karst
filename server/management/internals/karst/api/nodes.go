@@ -72,6 +72,7 @@ type nodeReader interface {
 	AllSessionObservations() ([]node.SessionObservation, error)
 	All() ([]node.Identity, error)
 	RespondingHandles(handles []string) (map[string]struct{}, error)
+	LastSeen(handle string) (*time.Time, error)
 }
 
 type nodeDeleter interface {
@@ -1225,12 +1226,12 @@ func (h *handler) meRenameDevice(w http.ResponseWriter, r *http.Request) {
 		util.WriteError(r.Context(), err, w)
 		return
 	}
-	observations, err := h.nodes.SessionObservations(updated.Key)
+	response, err := h.nodeResponse(updated, identity)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
 		return
 	}
-	util.WriteJSONObject(r.Context(), w, toNodeResponse(updated, identity, postureFromObservations(observations)))
+	util.WriteJSONObject(r.Context(), w, response)
 }
 
 func (h *handler) meRevokeDevice(w http.ResponseWriter, r *http.Request) {
@@ -5639,12 +5640,12 @@ func (h *handler) updateNode(w http.ResponseWriter, r *http.Request) {
 		util.WriteError(r.Context(), err, w)
 		return
 	}
-	observations, err := h.nodes.SessionObservations(updated.Key)
+	response, err := h.nodeResponse(updated, identity)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
 		return
 	}
-	util.WriteJSONObject(r.Context(), w, toNodeResponse(updated, identity, postureFromObservations(observations)))
+	util.WriteJSONObject(r.Context(), w, response)
 }
 
 func (h *handler) deleteNode(w http.ResponseWriter, r *http.Request) {
@@ -5748,22 +5749,35 @@ func (h *handler) nodesForPeers(peers []*peer.Peer) ([]nodeResponse, error) {
 		if err != nil {
 			return nil, err
 		}
-		observations, err := h.nodes.SessionObservations(p.Key)
+		response, err := h.nodeResponse(p, identity)
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, toNodeResponse(p, identity, postureFromObservations(observations)))
+		result = append(result, response)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Handle < result[j].Handle })
 	return result, nil
 }
 
-func toNodeResponse(p *peer.Peer, identity *node.Identity, posture nodePosture) nodeResponse {
-	var lastSeen *time.Time
-	if p.Status != nil && !p.Status.LastSeen.IsZero() {
-		seen := p.Status.LastSeen.UTC()
-		lastSeen = &seen
+// nodeResponse joins a peer and its identity with what the node store
+// observed of it: the posture its sessions report and when it was last seen.
+func (h *handler) nodeResponse(p *peer.Peer, identity *node.Identity) (nodeResponse, error) {
+	observations, err := h.nodes.SessionObservations(p.Key)
+	if err != nil {
+		return nodeResponse{}, err
 	}
+	lastSeen, err := h.nodes.LastSeen(p.Key)
+	if err != nil {
+		return nodeResponse{}, err
+	}
+	return toNodeResponse(p, identity, lastSeen, postureFromObservations(observations)), nil
+}
+
+// toNodeResponse takes lastSeen from the device's control-channel sessions
+// (node.Store.LastSeen), never from p.Status.LastSeen: only the inherited
+// NetBird sync advances that, and Karst nodes do not use it, so it would show
+// the enrollment time forever (#832).
+func toNodeResponse(p *peer.Peer, identity *node.Identity, lastSeen *time.Time, posture nodePosture) nodeResponse {
 	return nodeResponse{
 		Handle: p.Key, Name: p.Name, Platform: peerPlatform(p), UserID: p.UserID, Tags: []string{},
 		DomainID: p.DomainID, DNSLabel: p.DNSLabel,

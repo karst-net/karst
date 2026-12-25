@@ -16,12 +16,12 @@ func TestSoftwareProjectionNeverUsesPeerActivityAsAnObservation(t *testing.T) {
 	seen := time.Now().UTC()
 	p := &peer.Peer{Status: &peer.PeerStatus{LastSeen: seen}}
 	identity := &node.Identity{SoftwareVersion: "unobserved", CreatedAt: seen}
-	require.Nil(t, toNodeResponse(p, identity, nodePosture{}).Software)
+	require.Nil(t, toNodeResponse(p, identity, nil, nodePosture{}).Software)
 
 	observed := seen.Add(-time.Hour)
 	identity.SoftwareObservedAt = &observed
 	identity.SoftwareVersion = ""
-	software := toNodeResponse(p, identity, nodePosture{}).Software
+	software := toNodeResponse(p, identity, nil, nodePosture{}).Software
 	require.NotNil(t, software)
 	require.True(t, software.ObservedAt.Equal(observed))
 	require.Nil(t, software.Version)

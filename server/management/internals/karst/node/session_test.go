@@ -349,3 +349,98 @@ func TestConnectedHandlesWithNoHandlesQueriesNothing(t *testing.T) {
 		t.Fatalf("got %d, want none", len(connected))
 	}
 }
+
+// #832: "Last seen" is the last request the device made on its control
+// channel, not the time it enrolled.
+func TestLastSeenIsTheNewestRequestAcrossSessions(t *testing.T) {
+	s := newSessionStore(t)
+	if seen, err := s.LastSeen("never-connected"); err != nil || seen != nil {
+		t.Fatalf("a device with no session reported last seen %v (err %v), want nil", seen, err)
+	}
+
+	earlier, _ := s.OpenSession("laptop", "203.0.113.7:1", time.Now().Add(-48*time.Hour))
+	if err := s.CloseSession(earlier, time.Now().Add(-47*time.Hour)); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	start := time.Now().Add(-2 * time.Hour)
+	live, _ := s.OpenSession("laptop", "203.0.113.7:2", start)
+	request := start.Add(90 * time.Minute)
+	if err := s.TouchSession(live, request); err != nil {
+		t.Fatalf("touch: %v", err)
+	}
+
+	seen, err := s.LastSeen("laptop")
+	if err != nil {
+		t.Fatalf("last seen: %v", err)
+	}
+	if seen == nil || !seen.Truncate(time.Second).Equal(request.UTC().Truncate(time.Second)) {
+		t.Fatalf("last seen %v, want the live session's last request %v", seen, request.UTC())
+	}
+}
+
+// #832: closed sessions are deleted after SessionRetention, and a device that
+// has been away for longer than that is exactly the one an administrator is
+// looking for. Pruning its history must not make it look never seen.
+func TestLastSeenSurvivesTheRetentionPrune(t *testing.T) {
+	s := newSessionStore(t)
+	handle, err := s.Register(newIdentity(t).Public(), testKeys())
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	gone := time.Now().Add(-2 * node.SessionRetention)
+	older, _ := s.OpenSession(handle, "203.0.113.7:1", gone.Add(-24*time.Hour))
+	if err := s.CloseSession(older, gone.Add(-23*time.Hour)); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	last, _ := s.OpenSession(handle, "203.0.113.7:2", gone.Add(-time.Hour))
+	if err := s.CloseSession(last, gone); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	_, pruned, err := s.RecoverSessions(time.Now())
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if pruned != 2 {
+		t.Fatalf("pruned %d sessions, want 2", pruned)
+	}
+	if rows, _ := s.SessionsForHandles([]string{handle}, 0); len(rows) != 0 {
+		t.Fatalf("expected the device's history to be gone, got %d rows", len(rows))
+	}
+	seen, err := s.LastSeen(handle)
+	if err != nil {
+		t.Fatalf("last seen: %v", err)
+	}
+	if seen == nil || !seen.Truncate(time.Second).Equal(gone.UTC().Truncate(time.Second)) {
+		t.Fatalf("last seen %v after the prune, want the newest pruned session's %v", seen, gone.UTC())
+	}
+
+	// The device comes back: its new session is newer than what was kept.
+	back := time.Now().Add(-time.Minute)
+	if _, err := s.OpenSession(handle, "203.0.113.7:3", back); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	seen, err = s.LastSeen(handle)
+	if err != nil {
+		t.Fatalf("last seen: %v", err)
+	}
+	if seen == nil || !seen.Truncate(time.Second).Equal(back.UTC().Truncate(time.Second)) {
+		t.Fatalf("last seen %v after returning, want the new session's %v", seen, back.UTC())
+	}
+
+	// A later prune of rows older than the kept value does not move it back.
+	stale, _ := s.OpenSession(handle, "203.0.113.7:4", gone.Add(-72*time.Hour))
+	if err := s.CloseSession(stale, gone.Add(-71*time.Hour)); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if _, _, err := s.RecoverSessions(time.Now()); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	identity, err := s.Get(handle)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if identity.SessionsLastSeenAt == nil || !identity.SessionsLastSeenAt.Truncate(time.Second).Equal(gone.UTC().Truncate(time.Second)) {
+		t.Fatalf("kept last seen %v, want it to stay at %v", identity.SessionsLastSeenAt, gone.UTC())
+	}
+}
