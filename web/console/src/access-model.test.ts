@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright the Karst contributors.
 
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { withGrant, withoutGrant, type AccessDocument, type AccessGrant } from "./access-model";
+import { isManagedExit, managedExitPrefix, recordingChanges, withGrant, withoutGrant, type AccessDocument, type AccessGrant } from "./access-model";
 const grant: AccessGrant = { id: "one", name: "Engineering web", source_groups: ["stable-id"], target_groups: ["servers"], ports: "443" };
 
 test("grant edits preserve legacy rules, memberships, bindings and empty SSH gate", () => {
@@ -20,4 +21,35 @@ test("removing the last SSH grant preserves the additional deny-by-default gate"
   expect(doc.ssh).toEqual([]);
   expect(withoutGrant(doc,grant.id).ssh).toEqual([]);
   expect(withGrant(doc,{...grant,ssh:false}).ssh).toEqual([]);
+});
+
+test("recording changes name what starts, changes and stops being recorded", () => {
+  const subnet: AccessGrant = { id: "subnet", name: "Payroll", source_groups: ["g"], networks: ["10.0.0.0/24"], ports: "443" };
+  const audited = { ...subnet, audit: true };
+  const ids = (before: AccessDocument, after: AccessDocument) => { const { recorded, stopped } = recordingChanges(before, after); return [recorded.map(g => g.id), stopped.map(g => g.id)]; };
+  expect(ids({ grants: [subnet] }, { grants: [audited] })).toEqual([["subnet"], []]);
+  expect(ids({}, { grants: [audited, grant] })).toEqual([["subnet"], []]);
+  expect(ids({ grants: [audited] }, { grants: [{ ...audited, networks: ["10.0.0.0/8"] }] })).toEqual([["subnet"], []]);
+  expect(ids({ grants: [audited] }, { grants: [{ ...audited, name: "Renamed" }] })).toEqual([[], []]);
+  expect(ids({ grants: [audited] }, { grants: [subnet] })).toEqual([[], ["subnet"]]);
+  expect(ids({ grants: [audited] }, {})).toEqual([[], ["subnet"]]);
+});
+
+// The console once kept names that the server had changed, and its mock API hid
+// that. These read the server's own source.
+const server = (path: string) => readFileSync(new URL(`../../../server/management/internals/karst/${path}`, import.meta.url), "utf8");
+
+test("grants have the fields that the server's policy schema has", () => {
+  const every: Required<AccessGrant> = { ...grant, target_nodes: [], aven: "", networks: [], ssh: false, audit: false, target_groups: [] };
+  const line = server("policy/schema.go").split("\n").find(text => text.trim().startsWith('"grants":'));
+  const schema = JSON.parse(`{${line!.trim().replace(/,$/, "")}}`) as { grants: { items: { properties: Record<string, unknown> } } };
+  expect(Object.keys(every).sort()).toEqual(Object.keys(schema.grants.items.properties).sort());
+});
+
+test("managed exits are recognized by the server's prefix", () => {
+  const source = server("estavelleservice/access.go");
+  expect(source).toContain(`policy.Grant{ID: "${managedExitPrefix}" + service.ID`);
+  expect(source).toContain(`fmt.Sprintf("${managedExitPrefix}%s-%d", service.ID, i)`);
+  expect(isManagedExit(`${managedExitPrefix}eu`)).toBe(true);
+  expect(isManagedExit("eu")).toBe(false);
 });

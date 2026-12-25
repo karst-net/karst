@@ -13,7 +13,7 @@ export function EstavelleAccess({ service, relayId, onClose, onSaved }: { servic
   const targets = useResource(api.estavelleAdmissionTargets);
   const publication = useResource(api.estavellePublication);
   const policySchema = useResource(api.policySchema);
-  const scopedGatewaySupported = Boolean((policySchema.value?.properties as { grants?: { items?: { properties?: { gateway?: unknown } } } } | undefined)?.grants?.items?.properties?.gateway);
+  const scopedAvenSupported = Boolean((policySchema.value?.properties as { grants?: { items?: { properties?: { aven?: unknown } } } } | undefined)?.grants?.items?.properties?.aven);
   const machines = useResource(async () => { const result = await api.nodes(); while (result.next_cursor) { const next = await api.nodes(result.next_cursor); result.items.push(...next.items); result.next_cursor = next.next_cursor; } return result; });
   const [draft, setDraft] = useState<ManagedEstavelleService>(service ? { id: service.id, ponor_id: service.ponor_id, access_managed: true, allowed_groups: service.allowed_groups ?? [], aven_handle: service.aven_handle ?? "", exit_ipv4: service.exit_ipv4 ?? false, exit_ipv6: service.exit_ipv6 ?? false, metric: service.metric || 9999, revision: service.revision ?? 0 } : { id: "", ponor_id: relayId ?? "", access_managed: true, allowed_groups: [], metric: 9999 });
   const [busy, setBusy] = useState(false);
@@ -21,7 +21,7 @@ export function EstavelleAccess({ service, relayId, onClose, onSaved }: { servic
   const [acknowledged, setAcknowledged] = useState(false);
   const [message, setMessage] = useState<string>();
   const supported = targets.value?.some(target => target.estavelle_id === draft.ponor_id) ?? false;
-  const ready = publication.value?.mode === "services" && supported && (draft.allowed_groups?.length ?? 0) > 0 && Boolean(draft.id.trim()) && (!(draft.exit_ipv4 || draft.exit_ipv6) || Boolean(scopedGatewaySupported && draft.aven_handle && machines.value?.items.some(node => node.handle === draft.aven_handle)));
+  const ready = publication.value?.mode === "services" && supported && (draft.allowed_groups?.length ?? 0) > 0 && Boolean(draft.id.trim()) && (!(draft.exit_ipv4 || draft.exit_ipv6) || Boolean(scopedAvenSupported && draft.aven_handle && machines.value?.items.some(node => node.handle === draft.aven_handle)));
   const save = async () => {
     setBusy(true); setMessage(undefined);
     try { if (service) await api.setEstavelleAccess(draft); else await api.addEstavelleService({ ...draft, id: draft.id.trim() }); onSaved(); }
@@ -34,7 +34,7 @@ export function EstavelleAccess({ service, relayId, onClose, onSaved }: { servic
     {relays.error && <Failure message={relays.error} retry={relays.reload} />}
     {targets.error && <Failure message={targets.error} retry={targets.reload} />}
     {policySchema.error && <Failure message={policySchema.error} retry={policySchema.reload} />}
-    {(draft.exit_ipv4 || draft.exit_ipv6) && !policySchema.loading && !scopedGatewaySupported && <p role="alert">Upgrade the control service to support destination-scoped Aven ingress before configuring internet egress.</p>}
+    {(draft.exit_ipv4 || draft.exit_ipv6) && !policySchema.loading && !scopedAvenSupported && <p role="alert">Upgrade the control service to support destination-scoped Aven ingress before configuring internet egress.</p>}
     {publication.error && <Failure message={publication.error} retry={publication.reload} />}
     {publication.value?.mode === "legacy" && <p role="status">Preview and enable service publication on the Estavelles page before applying group access. Existing estavelle publication stays unchanged until then.</p>}
     {!review ? <form onSubmit={event => { event.preventDefault(); setReview(true); setAcknowledged(false); }}>

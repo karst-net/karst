@@ -5,6 +5,7 @@ import { useState } from "react";
 import type { AvenOffer } from "@karst-net/api-client";
 import { Dialog, EmptyState, Status } from "@karst-net/ui";
 import { api, type Group, type NetworkRoute, type NetworkRouteDraft } from "../api";
+import { isManagedExit } from "../access-model";
 import { Failure, Notice, Rows, useMutation, useResource } from "../common";
 import { TutorialHint } from "../tutorial";
 import { ClientVersionObservation } from "./client-version";
@@ -129,7 +130,7 @@ export function Routes({ defaultTab = "manage" }: { defaultTab?: "manage" | "met
             <td>{names(route.access_control_groups ?? [])}</td>
             <td><Status state={route.enabled ? "healthy" : "unknown"} label={route.enabled ? (isExit(route.network) ? "offered · client consent required" : "offered") : "disabled"} /></td>
             <td><div className="actions">
-              {route.id.startsWith("relay-exit-") ? <a href="#/estavelles">Configure in Estavelles</a> : <>
+              {isManagedExit(route.id) ? <a href="#/estavelles">Configure in Estavelles</a> : <>
               <button onClick={() => edit(route)}>Edit</button>
               <button onClick={() => toggle(route)}>{route.enabled ? "Disable" : "Enable"}</button>
               <button className="danger" onClick={() => remove(route)}>Delete</button>

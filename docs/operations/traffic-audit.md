@@ -99,8 +99,11 @@ in the account's policy:
 
 Every Aven that reports then records the addresses and ports the group's nodes
 reach in `10.20.0.0/24` on port 443. Add `aven` to limit the grant, and so the
-recording, to one Aven. The console has no control for this yet, but keeps the
-setting when it edits such a grant.
+recording, to one Aven.
+
+In the console, the same setting is **Record which destinations these groups
+reach**, on a grant to Aven networks under **Groups & access**. A grant's `aven`
+can be set only through the API.
 
 - `audit` needs `networks`.
 - It selects traffic and permits nothing by itself, but the grant it is on
@@ -126,9 +129,9 @@ law where your users are requires.
 - Such a grant covers every address, so it also records the group's destinations
   in subnets. Name an `aven` that serves only the exit to avoid that.
 - The grant of a managed exit service, `estavelle-exit-<service>`, can only be
-  changed through its service, except for `audit`, which you set in the policy.
-  It is kept when the service changes, and off again if you remove the exit from
-  the service.
+  changed through its service, except for `audit`: use **Change recording** on
+  that grant in the console, or set it in the policy. It is kept when the
+  service changes, and off again if you remove the exit from the service.
 - An older Aven, or an older control server, records nothing for an exit.
 
 ### How much is stored

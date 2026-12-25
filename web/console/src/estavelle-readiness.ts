@@ -3,6 +3,7 @@
 
 import type { AvenInventory } from "@karst-net/api-client";
 import type { ManagedEstavelleService } from "./api";
+import { managedExitPrefix } from "./access-model";
 
 export type Observation = { label: string; state: "healthy" | "warning" | "unknown" };
 export function admissionObservation(refreshed: string | undefined, now: number): Observation {
@@ -21,7 +22,7 @@ export function exitObservations(service: ManagedEstavelleService, inventory?: A
     const base = { family: family.family, state: "unknown" as const };
     if (!service.aven_handle) return { ...base, label: "Aven not bound" };
     if (!inventory) return { ...base, label: "Aven readiness unavailable" };
-    const routeID = `relay-exit-${service.id}-${index}`;
+    const routeID = `${managedExitPrefix}${service.id}-${index}`;
     if (inventory.unresolved_routes.includes(routeID)) return { ...base, label: "Exit route unresolved" };
     if (inventory.unsupported_routes.includes(routeID)) return { ...base, label: "Managed exit declaration unsupported" };
     const matches = inventory.avens.filter(node => node.node_handle === service.aven_handle);
