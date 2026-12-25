@@ -99,7 +99,7 @@ impl NodeSet {
 /// ingress constraints in `PacketFilter`'s separate forwarding list. Ordinary
 /// machine-ingress and SSH rules always leave it empty. Forwarding rules use
 /// their own conjunctive evaluator rather than `Rule::permits`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Rule {
     nodes: NodeSet,
     dst_prefixes: Vec<Prefix>,
@@ -252,6 +252,22 @@ impl PacketFilter {
             ingress: Some(inbound),
             egress: Some(outbound),
         }
+    }
+
+    /// Whether `other` holds exactly these rules, so that it gives every
+    /// packet, from or to every peer index, the verdict this filter gives.
+    ///
+    /// For [`crate::engine::Engine::reconfigure`], which keeps the flow table
+    /// across a netmap sync only when the policy behind it did not change.
+    /// Rules are compared in order, so the same rules in another order count
+    /// as a change: that costs a flow table, never a revocation. The readiness
+    /// flags are not part of the policy and are checked on every packet
+    /// anyway, so they are left out.
+    #[must_use]
+    pub fn same_rules(&self, other: &Self) -> bool {
+        self.ingress == other.ingress
+            && self.egress == other.egress
+            && self.forwarding == other.forwarding
     }
 
     /// May `from` send this packet to us?

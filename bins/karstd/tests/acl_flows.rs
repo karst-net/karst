@@ -308,6 +308,79 @@ fn a_policy_change_revokes_flows_it_opened() {
     );
 }
 
+/// **A reconfiguration that is not a policy change keeps open connections.**
+///
+/// Every netmap sync reconfigures the engine, `Unchanged` ones included, and
+/// so do pushes about routes, other peers and audit scopes. Clearing the flow
+/// table on each of those is GitHub issue #830: the reply half of a download
+/// is admitted only by its flow, so data arriving after the clear was dropped
+/// before the receiver saw it, the receiver had nothing to answer, and the
+/// transfer hung. The end-to-end symptom was a flaky usage-audit row whose
+/// fetch stalled, was retried, and counted twice.
+#[test]
+fn a_reconfiguration_with_the_same_policy_keeps_open_flows() {
+    let handle = "peer-handle";
+    let client = node(
+        0x01,
+        0x02,
+        "100.64.0.2/24",
+        "100.64.0.3/32",
+        ssh_only(handle),
+    );
+    let reply = tcp(B_IP, SSH, A_IP, EPHEMERAL);
+
+    client.permits_for_test(Direction::Out, 0, &tcp(A_IP, EPHEMERAL, B_IP, SSH), 0);
+    assert!(client.permits_for_test(Direction::In, 0, &reply, 1));
+
+    // A fresh `Config`, compiled again from the same rules: what a netmap sync
+    // that changed nothing about the policy hands the engine.
+    client.reconfigure(&config_for(
+        0x01,
+        0x02,
+        "100.64.0.2/24",
+        "100.64.0.3/32",
+        ssh_only(handle),
+    ));
+
+    assert!(
+        client.permits_for_test(Direction::In, 0, &reply, 2),
+        "a netmap sync that changed no policy cut off a connection in progress"
+    );
+}
+
+/// The same rules are not the same policy once this node's own address
+/// changes, because the address decides whether a packet is delivered here or
+/// forwarded, and the two are checked against different rules. So the flow
+/// table goes, as it does for a rule change.
+#[test]
+fn a_new_interface_address_revokes_flows_like_a_policy_change() {
+    let handle = "peer-handle";
+    let client = node(
+        0x01,
+        0x02,
+        "100.64.0.2/24",
+        "100.64.0.3/32",
+        ssh_only(handle),
+    );
+    let reply = tcp(B_IP, SSH, A_IP, EPHEMERAL);
+
+    client.permits_for_test(Direction::Out, 0, &tcp(A_IP, EPHEMERAL, B_IP, SSH), 0);
+    assert!(client.permits_for_test(Direction::In, 0, &reply, 1));
+
+    client.reconfigure(&config_for(
+        0x01,
+        0x02,
+        "100.64.0.9/24",
+        "100.64.0.3/32",
+        ssh_only(handle),
+    ));
+
+    assert!(
+        !client.permits_for_test(Direction::In, 0, &reply, 2),
+        "a flow outlived the address change that should have cleared it"
+    );
+}
+
 /// The independent compliance gate (#363): a third mandatory check on top of
 /// the general ACL and SSH gate this whole file is otherwise about. An empty
 /// permit snapshot (today's real production shape, per
