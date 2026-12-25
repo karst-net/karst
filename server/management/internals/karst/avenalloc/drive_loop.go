@@ -317,6 +317,12 @@ func enrollStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 	if _, err := driver.TLSServerName(ctx.infra, allocation.InstanceID); err != nil {
 		return failAllocation(ctx.alloc, store, allocation, err)
 	}
+	// An instance that cannot pull its image, or read a secret, says so
+	// (#777); when retrying cannot help, fail now with its reason.
+	reported := bootFailure(ctx.infra, driver, allocation.ID, allocation.InstanceID)
+	if infraprovision.BootFailureIsFinal(reported) {
+		return failAllocation(ctx.alloc, store, allocation, bootFailed("the instance", reported))
+	}
 	// The allocation's egress address goes on the first instance before it
 	// enrolls: where the driver keeps one (#688), the instance may have no
 	// other way out to control. Until the window runs out a failure is
@@ -336,7 +342,7 @@ func enrollStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 	switch len(group.Peers) {
 	case 0:
 		if time.Since(allocation.UpdatedAt) > enrollTimeout {
-			return failAllocation(ctx.alloc, store, allocation, fmt.Errorf("the instance did not enroll within %s -- check its logs on the infrastructure connection", enrollTimeout))
+			return failAllocation(ctx.alloc, store, allocation, enrollTimedOut("the instance", reported))
 		}
 		return nil
 	case 1:
@@ -354,6 +360,38 @@ func enrollStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocati
 		Reason: "instance enrolled as peer " + peer.ID, PeerID: peer.ID, PeerKey: peer.Key,
 	})
 	return err
+}
+
+// bootFailure is what instanceID last reported as the reason it could not
+// start karstd (#777), or "" when it reported nothing or its driver cannot
+// report. Reading it is best effort: when it fails, the enroll window alone
+// decides, as it did before instances could report.
+func bootFailure(ctx context.Context, driver infraprovision.Driver, allocationID, instanceID string) string {
+	reporter, ok := driver.(infraprovision.BootReporter)
+	if !ok || instanceID == "" {
+		return ""
+	}
+	reason, err := reporter.BootFailure(ctx, instanceID)
+	if err != nil {
+		log.WithError(err).WithField("allocation_id", allocationID).Debug("karst: aven allocation: could not read the instance's boot report")
+		return ""
+	}
+	return reason
+}
+
+// bootFailed is the failure of an instance that reported a reason retrying
+// cannot fix, such as an image the registry does not have.
+func bootFailed(instance, reason string) error {
+	return fmt.Errorf("%s could not start karstd: %s", instance, reason)
+}
+
+// enrollTimedOut is the failure of an instance that did not enroll within
+// enrollTimeout, with the last thing it reported, if anything.
+func enrollTimedOut(instance, reported string) error {
+	if reported != "" {
+		return fmt.Errorf("%s did not enroll within %s; its last start of karstd failed: %s", instance, enrollTimeout, reported)
+	}
+	return fmt.Errorf("%s did not enroll within %s -- check its logs on the infrastructure connection", instance, enrollTimeout)
 }
 
 // avenRoutes returns the account's routes this allocation owns: the ones
@@ -540,8 +578,15 @@ func rekeyStep(ctx scopedContexts, store *Store, deps Deps, allocation Allocatio
 	}
 	switch len(group.Peers) {
 	case 0:
+		reported := ""
+		if driver, err := deps.InfraConnections.ActuationDriver(ctx.infra, allocation.InfraConnectionID, allocation.Location); err == nil {
+			reported = bootFailure(ctx.infra, driver, allocation.ID, allocation.InstanceID)
+		}
+		if infraprovision.BootFailureIsFinal(reported) {
+			return endRekey(ctx, store, allocation, bootFailed("the re-keyed instance", reported))
+		}
 		if time.Since(*allocation.RekeyLaunchedAt) > enrollTimeout {
-			return endRekey(ctx, store, allocation, fmt.Errorf("the re-keyed instance did not enroll within %s -- check its logs on the infrastructure connection", enrollTimeout))
+			return endRekey(ctx, store, allocation, enrollTimedOut("the re-keyed instance", reported))
 		}
 		return nil
 	case 1:

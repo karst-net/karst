@@ -210,6 +210,22 @@ type fakeDriver struct {
 	instanceID string
 	rekeys     []rekeyCall
 	rekeyErr   error
+	// booted is what each instance reports as the reason its last start
+	// of karstd failed (#777), by instance ID; bootErr fails the read.
+	booted  map[string]string
+	bootErr error
+}
+
+func (d *fakeDriver) BootFailure(_ context.Context, instanceID string) (string, error) {
+	return d.booted[instanceID], d.bootErr
+}
+
+// bootFails has instanceID report reason as why karstd did not start.
+func (d *fakeDriver) bootFails(instanceID, reason string) {
+	if d.booted == nil {
+		d.booted = map[string]string{}
+	}
+	d.booted[instanceID] = reason
 }
 
 type rekeyCall struct {
@@ -461,6 +477,77 @@ func TestEnroll_TimesOutAnInstanceThatNeverEnrolls(t *testing.T) {
 	a := current(t, e, created.ID)
 	require.Equal(t, StateFailed, a.State)
 	require.Contains(t, a.FailureReason, "did not enroll")
+}
+
+// #777: an instance that cannot pull its image says why, and the allocation
+// fails at once with that reason instead of after the enroll window.
+func TestEnroll_FailsFastWhenTheInstanceCannotPullItsImage(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	created, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+	tick(t, e, deps)
+	a := current(t, e, created.ID)
+	require.Equal(t, StateProvisioning, a.State)
+
+	driver.bootFails(a.InstanceID, "could not pull ghcr.io/karst-net/karstd:v0.0.0-does-not-exist: manifest unknown")
+	tick(t, e, deps)
+	a = current(t, e, created.ID)
+	require.Equal(t, StateFailed, a.State)
+	require.Equal(t, StateProvisioning, a.FailedStep)
+	require.Contains(t, a.FailureReason, "could not start karstd")
+	require.Contains(t, a.FailureReason, "ghcr.io/karst-net/karstd:v0.0.0-does-not-exist: manifest unknown")
+	require.NotContains(t, a.FailureReason, "did not enroll")
+}
+
+// A failure the instance's own retries may get past, such as a registry
+// throttling it, fails nothing early; if the window runs out anyway, the
+// timeout says what the instance last reported.
+func TestEnroll_WaitsOutAPassingBootFailureAndNamesItOnTimeout(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	created, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+	tick(t, e, deps)
+	a := current(t, e, created.ID)
+
+	reason := "could not pull ghcr.io/karst-net/karstd:v1: toomanyrequests: retry-after: 30s"
+	driver.bootFails(a.InstanceID, reason)
+	tick(t, e, deps)
+	require.Equal(t, StateProvisioning, current(t, e, created.ID).State)
+
+	require.NoError(t, e.db.Model(&Allocation{}).Where("id = ?", created.ID).Update("updated_at", time.Now().Add(-enrollTimeout-time.Minute)).Error)
+	tick(t, e, deps)
+	a = current(t, e, created.ID)
+	require.Equal(t, StateFailed, a.State)
+	require.Contains(t, a.FailureReason, "did not enroll")
+	require.Contains(t, a.FailureReason, reason)
+}
+
+// An instance that started and enrolled is bound as before, and a driver
+// whose report cannot be read leaves the enroll window to decide.
+func TestEnroll_AnUnreadableBootReportChangesNothing(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{bootErr: errors.New("describe instance: throttled")}
+	deps := testDeps(accounts, driver)
+	created, err := e.store.Create(scoped(), e.draft())
+	require.NoError(t, err)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	require.Equal(t, StateProvisioning, current(t, e, created.ID).State)
+	accounts.enroll(current(t, e, created.ID).GroupID)
+	tick(t, e, deps)
+	require.Equal(t, StateRouting, current(t, e, created.ID).State)
+}
+
+func TestBootFailure_IsEmptyForADriverThatCannotReport(t *testing.T) {
+	driver := &fakeDriver{}
+	driver.bootFails("i-1", "could not pull x: manifest unknown")
+	require.Equal(t, "could not pull x: manifest unknown", bootFailure(context.Background(), driver, "a", "i-1"))
+	require.Empty(t, bootFailure(context.Background(), plainDriver{driver}, "a", "i-1"))
+	require.Empty(t, bootFailure(context.Background(), driver, "a", ""))
 }
 
 // readyThenRevoked drives a fresh allocation to ready, requests its
@@ -762,6 +849,29 @@ func TestRekey_AnAttemptThatNeverEnrollsIsRetried(t *testing.T) {
 	a = current(t, e, a.ID)
 	require.Equal(t, StateRekeying, a.State, a.FailureReason)
 	require.Equal(t, 2, a.RekeyAttempts)
+}
+
+// #777 on the re-key path: a reboot whose pull fails for good ends the
+// attempt at once, with the reason.
+func TestRekey_AnInstanceThatCannotPullEndsTheAttemptAtOnce(t *testing.T) {
+	e := fixture(t)
+	accounts, driver := newFakeAccounts(), &fakeDriver{}
+	deps := testDeps(accounts, driver)
+	a, peer := readyAven(t, e, accounts, deps)
+	degradeAven(t, e, deps, a, peer, rekeyAfter+time.Minute)
+	tick(t, e, deps)
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateRekeying, a.State, a.FailureReason)
+	require.NotNil(t, a.RekeyLaunchedAt)
+
+	driver.bootFails(a.InstanceID, "could not pull ghcr.io/karst-net/karstd:v1: unauthorized: authentication required")
+	tick(t, e, deps)
+	a = current(t, e, a.ID)
+	require.Equal(t, StateDegraded, a.State)
+	require.Contains(t, a.FailureReason, "attempt 1 of 3 failed")
+	require.Contains(t, a.FailureReason, "the re-keyed instance could not start karstd")
+	require.Contains(t, a.FailureReason, "unauthorized")
 }
 
 func TestRekey_ADriverFailureDeletesTheFreshKey(t *testing.T) {

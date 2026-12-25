@@ -244,6 +244,25 @@ func TestReplace_ANewAvenThatNeverForwardsIsNeverOffered(t *testing.T) {
 	require.Len(t, r.driver.requests, launched, "resuming launched nothing")
 }
 
+// #777 on the replace path: a new instance that cannot pull the desired
+// image fails the replacement at once, and the Aven of record keeps serving.
+func TestReplace_ANewInstanceThatCannotPullFailsTheReplacementAtOnce(t *testing.T) {
+	r := newReplacementRig(t)
+	a := r.replacing(t)
+	r.tick(t)
+	a = current(t, r.e, a.ID)
+	require.Equal(t, ReplacementStateEnrolling, a.ReplacementState, a.ReplacementFailureReason)
+
+	r.driver.bootFails(a.ReplacementInstanceID, "could not pull ghcr.io/karst-net/karstd:v2: manifest unknown")
+	r.tick(t)
+	a = current(t, r.e, a.ID)
+	require.Equal(t, ReplacementStateFailed, a.ReplacementState)
+	require.Equal(t, ReplacementStateEnrolling, a.ReplacementFailedStep)
+	require.Contains(t, a.ReplacementFailureReason, "the new instance could not start karstd")
+	require.Contains(t, a.ReplacementFailureReason, "v2: manifest unknown")
+	require.Equal(t, StateReady, a.State, "the Aven of record is untouched")
+}
+
 // Past the confirm deadline the old Aven is retired anyway.
 func TestReplace_TheConfirmDeadlineRetiresTheOldAvenAnyway(t *testing.T) {
 	r := newReplacementRig(t)

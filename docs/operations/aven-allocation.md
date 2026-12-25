@@ -43,8 +43,24 @@ The instance runs with the placement stack's `karst-aven-instance-<stack>`
 instance profile. Control finds it from the placement's execution role,
 `karst-estavelle-execution-<stack>`, so no new setting is needed. The profile
 may read the `karst-aven-*` invitation secrets and the placement's
-pull-credentials secret, and write `karstd`'s logs to the placement's log
-group, in the stream `aven/<allocation id>`.
+pull-credentials secret, write `karstd`'s logs to the placement's log
+group, in the stream `aven/<allocation id>`, and tag its own instance with
+`karst:boot-error`.
+
+**Image and secret failures fail fast (#777).** When the instance can't pull
+its image (a tag that doesn't exist, a deleted image, a GHCR credential that
+expired or can't read the package) or can't read a secret, it writes one
+line saying why to the stream `aven/<allocation id>` and to its
+`karst:boot-error` tag. Control reads the tag and fails the allocation within
+a minute or two with that reason, such as `the instance could not start
+karstd: could not pull ghcr.io/karst-net/karstd:v0.0.0-does-not-exist:
+manifest unknown`, rather than after the 20-minute enroll timeout. A
+replacement and a re-key do the same. A failure that may pass by itself, such
+as GHCR throttling or a network timeout, keeps the instance retrying, and if
+the window runs out, the timeout names what it last reported. Placement
+stacks deployed before this change need one redeploy of
+`estavelle-launch-defaults.yaml` for the tag; until then, the reason still
+reaches the log stream, and control falls back to the timeout.
 
 Exit traffic is masqueraded out of the instance's interface, so a client's
 packet to the instance metadata service would reach it as the instance's

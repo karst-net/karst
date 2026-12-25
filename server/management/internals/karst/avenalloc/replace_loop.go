@@ -146,6 +146,12 @@ func replaceEnrollStep(ctx scopedContexts, store *Store, deps Deps, allocation A
 	if _, err := driver.TLSServerName(ctx.infra, allocation.ReplacementInstanceID); err != nil {
 		return failReplacement(ctx.alloc, store, allocation, from, err)
 	}
+	// And as there, an instance that reported a failure retrying cannot
+	// fix (#777) fails the replacement now; the Aven of record keeps serving.
+	reported := bootFailure(ctx.infra, driver, allocation.ID, allocation.ReplacementInstanceID)
+	if infraprovision.BootFailureIsFinal(reported) {
+		return failReplacement(ctx.alloc, store, allocation, from, bootFailed("the new instance", reported))
+	}
 	// An address of its own until the allocation's moves to it at cutover
 	// (#688): the Aven of record keeps the allocation's, and keeps serving.
 	if _, err := attachEgress(ctx, store, driver, allocation, allocation.ReplacementInstanceID, infraprovision.InstanceAddress); err != nil {
@@ -177,7 +183,7 @@ func replaceEnrollStep(ctx scopedContexts, store *Store, deps Deps, allocation A
 	switch len(enrolled) {
 	case 0:
 		if time.Since(allocation.ReplacementUpdatedAt) > enrollTimeout {
-			return failReplacement(ctx.alloc, store, allocation, from, fmt.Errorf("the new instance did not enroll within %s -- check its logs on the infrastructure connection", enrollTimeout))
+			return failReplacement(ctx.alloc, store, allocation, from, enrollTimedOut("the new instance", reported))
 		}
 		return nil
 	case 1:

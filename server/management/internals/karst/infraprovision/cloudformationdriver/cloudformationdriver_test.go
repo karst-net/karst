@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -910,6 +912,10 @@ func TestAvenTemplateConfiguresTheHost(t *testing.T) {
 		"add rule inet karst_aven_metadata forward ip6 daddr fd00:ec2::254 drop",
 		"VolumeType: gp2",
 		"WantedBy=multi-user.target",
+		// #777: a start that cannot pull or read a secret says why.
+		`report "could not pull $image: $(last_error)$login_note"`,
+		`"Key": "karst:boot-error"`,
+		"aws logs put-log-events --region \"$region\" --log-group-name '${LogGroup}' --log-stream-name 'aven/${PoolId}'",
 	} {
 		if !strings.Contains(avenTemplate, want) {
 			t.Errorf("avenTemplate lacks %q", want)
@@ -920,6 +926,87 @@ func TestAvenTemplateConfiguresTheHost(t *testing.T) {
 	start := strings.Index(avenTemplate, "cat > /usr/local/sbin/karst-aven-start")
 	if nft, run := strings.Index(avenTemplate[start:], "nft -f /etc/karst-aven/metadata.nft"), strings.Index(avenTemplate[start:], "exec docker run"); nft < 0 || run < 0 || nft > run {
 		t.Error("karst-aven-start must load the metadata table before it starts karstd")
+	}
+}
+
+// karst-aven-start is shell inside YAML inside a Go string: have bash parse
+// it, with CloudFormation's substitutions made, so a quoting slip fails here
+// and not on an instance that then never says why (#777).
+func TestAvenStartScriptParses(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	const begin = "cat > /usr/local/sbin/karst-aven-start <<'EOF'\n"
+	start := strings.Index(avenTemplate, begin)
+	if start < 0 {
+		t.Fatal("avenTemplate has no karst-aven-start")
+	}
+	var lines []string
+	for _, line := range strings.Split(avenTemplate[start+len(begin):], "\n") {
+		line = strings.TrimPrefix(line, "          ")
+		if line == "EOF" {
+			break
+		}
+		lines = append(lines, line)
+	}
+	script := regexp.MustCompile(`\$\{[A-Za-z:]+\}`).ReplaceAllString(strings.Join(lines, "\n"), "x")
+	cmd := exec.Command(bash, "-n")
+	cmd.Stdin = strings.NewReader(script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("karst-aven-start does not parse: %v\n%s\n%s", err, out, script)
+	}
+	// A failure is reported before the start gives up, and the tag is
+	// emptied only once the steps that can fail are behind it.
+	for _, step := range []string{"docker pull", "--secret-id '${InvitationSecretArn}'"} {
+		at := strings.Index(avenTemplate[start:], step)
+		if at < 0 || !strings.Contains(avenTemplate[start+at:start+at+400], "report ") {
+			t.Errorf("karst-aven-start does not report a failed %q", step)
+		}
+	}
+	if clear, run := strings.Index(avenTemplate[start:], `boot_error ""`), strings.Index(avenTemplate[start:], "exec docker run"); clear < 0 || clear > run {
+		t.Error("karst-aven-start must empty karst:boot-error before it starts karstd")
+	}
+}
+
+// #777: BootFailure is the karst:boot-error tag of an aven's instance, and
+// nothing for a stack that has no instance yet or is an estavelle.
+func TestBootFailure_ReadsTheInstancesBootErrorTag(t *testing.T) {
+	ecsFake := newFakeECS()
+	cfn := newFakeCFN(ecsFake)
+	d := testDriver(cfn, ecsFake)
+	ctx := context.Background()
+
+	cfn.instantComplete = false
+	inst, err := d.Create(ctx, "alloc-1", avenRequest())
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if reason, err := d.BootFailure(ctx, inst.ID); err != nil || reason != "" {
+		t.Fatalf("BootFailure of a stack still being created = %q, %v; want nothing", reason, err)
+	}
+	cfn.completeStack(inst.ID)
+	if reason, err := d.BootFailure(ctx, inst.ID); err != nil || reason != "" {
+		t.Fatalf("BootFailure of an instance that reported nothing = %q, %v; want nothing", reason, err)
+	}
+	want := "could not pull ghcr.io/karst-net/karstd:v0.0.0-does-not-exist: manifest unknown"
+	cfn.ec2.instances["i-"+inst.ID].tags = map[string]string{bootErrorTagKey: want + "\n"}
+	if reason, err := d.BootFailure(ctx, inst.ID); err != nil || reason != want {
+		t.Fatalf("BootFailure = %q, %v; want %q", reason, err, want)
+	}
+	// A later start that got past the pull empties the tag.
+	cfn.ec2.instances["i-"+inst.ID].tags[bootErrorTagKey] = ""
+	if reason, err := d.BootFailure(ctx, inst.ID); err != nil || reason != "" {
+		t.Fatalf("BootFailure after a good start = %q, %v; want nothing", reason, err)
+	}
+
+	cfn.instantComplete = true
+	estavelle, err := d.Create(ctx, "alloc-2", infraprovision.CreateRequest{Image: "ghcr.io/karst-net/karst-estavelle:v1", Token: "tok"})
+	if err != nil {
+		t.Fatalf("Create estavelle: %v", err)
+	}
+	if reason, err := d.BootFailure(ctx, estavelle.ID); err != nil || reason != "" {
+		t.Fatalf("BootFailure of an estavelle = %q, %v; want nothing", reason, err)
 	}
 }
 
