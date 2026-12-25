@@ -1192,6 +1192,19 @@ func TestPolicyPreviewDescribesSshGrantsSeparately(t *testing.T) {
 	require.Empty(t, result.SSHRemoved)
 }
 
+// The console reads the length of each list, so `null` for "nothing was
+// removed" broke its review of every policy change that only added access.
+func TestPolicyPreviewSendsEmptyListsNotNull(t *testing.T) {
+	router := mux.NewRouter()
+	RegisterEndpoints(fakeNodes{"prod": {Handle: "prod"}}, fakePeers{{Key: "prod", UserID: "user-a"}}, nil, nil, scanPolicy{}, nil, nil, nil, nil, scanPermissions{role: types.UserRoleOwner}, nil, nil, nil, "", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, router)
+	req := httptest.NewRequest(http.MethodPost, "/karst/v1/policy/preview", strings.NewReader(`{"document":"{}"}`))
+	req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{AccountId: "account-a", UserId: "user-a"})
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, req)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.JSONEq(t, `{"added":[],"removed":[],"ssh_added":[],"ssh_removed":[]}`, response.Body.String())
+}
+
 func TestBedrockEnforcingStaleacknowledgmentReturnsConflict(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:api-bedrock-409?mode=memory&cache=shared"), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)

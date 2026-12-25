@@ -52,7 +52,8 @@ export function Access() {
   const allGroups = groups.value ?? [];
   const names = (ids: string[]) => ids.map(id => allGroups.find(g => g.id === id)?.name ?? "Unavailable group").join(", ");
   const describe = (grant: AccessGrant) => [...(grant.target_groups?.length ? [names(grant.target_groups)] : []), ...(grant.target_nodes ?? []).map(id => machines.value?.items.find(n => n.handle === id)?.name ?? "Unavailable device"), ...(grant.networks ?? []).map(network => network === "0.0.0.0/0" ? "Internet (IPv4)" : network === "::/0" ? "Internet (IPv6)" : network)].join(", ");
-  const avenName = (grant: AccessGrant) => machines.value?.items.find(n => n.handle === grant.aven)?.name ?? "an unavailable Aven";
+  // "Unavailable" is a claim about the Aven, so not before the names are known.
+  const avenName = (grant: AccessGrant) => machines.value ? machines.value.items.find(n => n.handle === grant.aven)?.name ?? "an unavailable Aven" : "one Aven";
   const preview = async (candidate: AccessDocument) => {
     setBusy(true); setNotice(undefined);
     try {

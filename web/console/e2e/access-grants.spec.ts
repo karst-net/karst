@@ -87,3 +87,26 @@ test("a managed route is configured through its Estavelle", async ({ page }) => 
   await expect(row(page, "denver").getByRole("link", { name: "Configure in Estavelles" })).toBeVisible();
   await expect(row(page, "denver").getByRole("button", { name: "Delete" })).toHaveCount(0);
 });
+
+// A control server from before the fix sends null where nothing changed.
+test("a change can be reviewed when the server lists nothing as added or removed", async ({ page }) => {
+  await page.route("**/api/karst/v1/policy/preview", (route) => route.fulfill({ json: { added: null, removed: null, ssh_added: null, ssh_removed: null } }));
+  const saved = await open(page, managed);
+  await page.getByRole("button", { name: `Change recording for ${managed.name}` }).click();
+  await record(page).check();
+  await page.getByRole("button", { name: "Review access changes" }).click();
+  await expect(page.getByRole("dialog", { name: "Review access changes" })).toContainText("0 connections added; 0 removed.");
+  await page.getByRole("button", { name: "Back" }).click();
+  await apply(page);
+  expect(saved[0].grants[0].audit).toBe(true);
+});
+
+test("an Aven is not called unavailable before the device names load", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/karst/v1/nodes**", async (route) => { await held; await route.continue(); });
+  await open(page, managed);
+  await expect(row(page, managed.name)).toContainText("only through one Aven");
+  release();
+  await expect(row(page, managed.name)).toContainText("only through prod-db-01");
+});
