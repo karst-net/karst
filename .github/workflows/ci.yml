@@ -1161,17 +1161,40 @@ jobs:
   # `just walkthrough-b` / `just walkthrough-c` on a throwaway host.
   walkthrough-b:
     name: Walkthrough path B (containers)
-    runs-on: ubuntu-latest
+    # Pinned rather than ubuntu-latest, so a change of image shows up as a
+    # change to this file instead of as a new way for this job to fail.
+    runs-on: ubuntu-26.04
     # Two container images built from source, plus a ninety-second admission
     # lease waited out and recovered from. The lease is not compressible: it is
     # the property being tested.
     timeout-minutes: 60
     if: github.event_name != 'pull_request'
+    env:
+      # Some hosted runners already hold 0.0.0.0:443 before the job starts,
+      # and the estavelle's `docker compose up` then fails with "address
+      # already in use" (Dec 20 and Dec 24 nightlies, on the same image that
+      # passed hours later). Nothing in this job binds 443 first. The host
+      # side of the estavelle's port is the deployer's choice: bootstrap.sh
+      # writes it into estavelles.json and docker-compose.yml publishes it,
+      # both from this variable, and nodes dial what the registry says. So
+      # the walkthrough still tests the §5 deployment, on a port the runner
+      # leaves alone; 443 inside the container is unchanged.
+      KARST_ESTAVELLE_PORT: "8443"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-protoc
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Kept even with the estavelle off 443: if the port the job does use is
+      # ever taken, this names the process instead of leaving only Docker's
+      # "address already in use".
+      - name: What already listens on the estavelle's ports
+        run: |
+          sudo ss -ltnp 'sport = :443 or sport = :8443'
+          if sudo ss -Hltn "sport = :$KARST_ESTAVELLE_PORT" | grep -q .; then
+            echo "::error::port $KARST_ESTAVELLE_PORT is already in use on this runner"
+            exit 1
+          fi
       # The compose deployment PLAN.md §5 makes the default, brought up for
       # real: the images built, bootstrap.sh run, the pins converted with §5's
       # own base64→hex pipeline, a node enrolled with the key §8.1 mints, and
