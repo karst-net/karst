@@ -342,6 +342,22 @@ impl Disco {
         self.reflected()
     }
 
+    /// Where this node's own socket can be reached, as far as it knows without
+    /// taking a peer's word for it: [`Self::candidates`] less what only peers
+    /// have reported.
+    #[must_use]
+    pub fn own_endpoints(&self) -> Vec<SocketAddr> {
+        let mut out: Vec<_> = self
+            .explicit_mapping
+            .into_iter()
+            .chain(self.interfaces.iter().copied())
+            .chain(self.reflected())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// The addresses reflectors have reported, most-reported first — §7.2.
     fn reflected(&self) -> Vec<SocketAddr> {
         let mut votes: HashMap<SocketAddr, usize> = HashMap::new();
@@ -2111,6 +2127,27 @@ mod tests {
             Verdict::Handled(_)
         ));
         assert_eq!(d.candidates(), vec![Endpoint(mapped())]);
+    }
+
+    /// An Aven keeps these out of its destination records, so a peer that could
+    /// add one could hide where it went.
+    #[test]
+    fn a_peers_claim_is_not_one_of_our_own_endpoints() {
+        let (mut d, key) = with_peer();
+        d.set_interfaces(&[ip(4)], 51820);
+        let gateway = SocketAddr::from(([203, 0, 113, 7], 40000));
+        let reflected = SocketAddr::from(([203, 0, 113, 8], 40001));
+        let claimed = SocketAddr::from(([203, 0, 113, 9], 443));
+        d.set_explicit_mapping(Some(gateway));
+        d.set_reflector(RELAY_ID, REFLECT_KEY, reflector_addr());
+        answer_reflect(&mut d, reflected, 1_000);
+        report_reflexive(&mut d, &key, 0, claimed, 2_000);
+
+        assert!(d.candidates().contains(&Endpoint(claimed)));
+        assert_eq!(
+            d.own_endpoints(),
+            [SocketAddr::new(ip(4), 51820), gateway, reflected]
+        );
     }
 
     #[test]

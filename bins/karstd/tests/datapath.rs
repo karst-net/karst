@@ -1759,6 +1759,58 @@ fn an_exit_is_recorded_as_one() {
     assert_eq!((to.from_node, to.contact.host.as_ref()), (120, None));
 }
 
+/// A node looks for a direct path to its Aven at every address the Aven has,
+/// and one inside the served subnet is routed through the Aven itself.
+#[test]
+fn a_probe_of_the_avens_own_socket_is_not_a_destination() {
+    let mut pair = AvenPair::new("dest8", aven_config("dest8"), true);
+    pair.hub.set_audit_scopes(&[audit_scope()]);
+    pair.hub
+        .set_own_endpoints(&["10.99.0.5:51820".parse().unwrap()]);
+    let node = [10, 77, 0, 3];
+    let datagram = |src, dst, protocol: u8, from: u16, to: u16| {
+        let mut p = packet(src, dst, &[0; 20]);
+        p[9] = protocol;
+        p[20..22].copy_from_slice(&from.to_be_bytes());
+        p[22..24].copy_from_slice(&to.to_be_bytes());
+        p
+    };
+    for (server, protocol, port) in [
+        ([10, 99, 0, 5], 17, 51820),
+        // Another port, protocol or host is somewhere the node went.
+        ([10, 99, 0, 5], 17, 53),
+        ([10, 99, 0, 5], 6, 51820),
+        ([10, 99, 0, 6], 17, 51820),
+    ] {
+        pair.now += 1;
+        let up = datagram(node, server, protocol, 51820, port);
+        let out = pair.spoke.outbound(&up, pair.now);
+        let from = "127.0.0.1:51823".parse().unwrap();
+        deliver(&pair.hub, &mut pair.reasm_hub, from, out, pair.now);
+        let down = datagram(server, node, protocol, port, 51820);
+        let _ = pair.hub.outbound(&down, pair.now);
+    }
+    let drained = pair.hub.drain_forwarded(pair.now);
+    let mut got: Vec<_> = drained
+        .destinations
+        .iter()
+        .map(|(_, to)| {
+            let to = to.contact.destination;
+            (to.ip.to_string(), to.protocol, to.port)
+        })
+        .collect();
+    got.sort_unstable();
+    assert_eq!(
+        got,
+        [
+            ("10.99.0.5".to_owned(), 6, 51820),
+            ("10.99.0.5".to_owned(), 17, 53),
+            ("10.99.0.6".to_owned(), 17, 51820),
+        ]
+    );
+    assert_eq!(drained.usage.len(), 1);
+}
+
 #[test]
 fn one_node_cannot_use_up_the_room_for_destinations() {
     let mut pair = AvenPair::new("dest4", aven_config("dest4"), true);

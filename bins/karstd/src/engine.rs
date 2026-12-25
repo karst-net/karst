@@ -449,6 +449,8 @@ struct Forwarding {
     peers: Vec<Option<Arc<ForwardedBytes>>>,
     /// Whose destinations to record.
     audited: crate::filter::AuditScopes,
+    /// See [`Engine::set_own_endpoints`].
+    own_endpoints: Vec<SocketAddr>,
     limit: Arc<destinations::Limit>,
 }
 
@@ -471,6 +473,7 @@ struct ForwardedUsage {
     by_node: ForwardedByNode,
     /// As the control plane sent them; compiled for each roster's peers.
     scopes: Vec<karst_control_client::transport::pb::KarstTrafficAuditScope>,
+    own_endpoints: Vec<SocketAddr>,
     limit: Arc<destinations::Limit>,
 }
 
@@ -511,6 +514,13 @@ impl Roster {
             Direction::In => (ports.destination, ports.source),
             Direction::Out => (ports.source, ports.destination),
         };
+        if ports.protocol == 17
+            && forwarding
+                .own_endpoints
+                .contains(&SocketAddr::new(far_end, port))
+        {
+            return;
+        }
         if forwarding.audited.cover(peer, far_end, port) {
             let tcp = ports.protocol == 6;
             let counted = destinations::Packet {
@@ -682,6 +692,24 @@ impl Engine {
         self.reconfigure(&config);
     }
 
+    /// Where peers can reach this node's own UDP socket. Traffic to these is
+    /// never recorded as a destination: a node looking for a direct path to
+    /// this Aven probes them, and its routes may send those probes through the
+    /// tunnel. The user of that node went nowhere.
+    ///
+    /// Must hold no address that only a peer vouches for, or a node could name
+    /// a real destination and so keep it out of the records.
+    pub fn set_own_endpoints(&self, endpoints: &[SocketAddr]) {
+        match Self::lock(&self.forwarded).as_mut() {
+            Some(usage) if usage.own_endpoints != endpoints => {
+                usage.own_endpoints = endpoints.to_vec();
+            }
+            _ => return,
+        }
+        let config = self.config();
+        self.reconfigure(&config);
+    }
+
     /// Networks where an Aven may record this node's destinations, and the IDs
     /// of the offered routes that lead there.
     pub fn set_recorded_networks(&self, networks: &[String], routes: &[String]) {
@@ -766,6 +794,7 @@ impl Engine {
                 .map(|id| id.map(|id| Arc::clone(usage.by_node.entry(id).or_default())))
                 .collect(),
             audited: crate::filter::AuditScopes::compile(&usage.scopes, &handles),
+            own_endpoints: usage.own_endpoints.clone(),
             limit: Arc::clone(&usage.limit),
         })
     }

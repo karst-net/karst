@@ -221,6 +221,12 @@ These details were refined while implementing it:
   from the subnet is counted in `aven_usage`, but its other end is not a
   destination the node chose, and the node's replies must not make it look like
   one. Who opened a connection is known only if its first packet was seen.
+- **Karst's own path probes to the Aven are not recorded.** A node looks for a
+  direct path at every address the Aven advertises, and its routes may send
+  those probes through the Aven. UDP to the Aven's own socket is therefore left
+  out of the destinations, though it still counts in `aven_usage`. An address
+  that only a peer reported does not qualify: a node could use one to hide a
+  destination. Probes to other nodes, sent through an exit, are still recorded.
 - **The number of destinations is bounded, and the excess is declared.** An Aven
   keeps 4,096 per node and 65,536 in all; beyond that the window carries a
   `destinations_omitted` gap. Forwarding and `aven_usage` are unaffected.
