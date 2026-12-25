@@ -106,6 +106,46 @@ func TestAnAuthenticatedStreamOpensAndClosesASession(t *testing.T) {
 	t.Fatalf("the stream ended and the session was not closed: %v", closed)
 }
 
+// The node here vanishes behind a proxy: its stream never ends by itself.
+func TestASilentNodesSessionIsClosed(t *testing.T) {
+	const maxSilence = 300 * time.Millisecond
+	f := newEnrolledFixture(t, "node-1")
+	defer f.cleanup()
+	spy, changes := f.recordSessionChanges()
+	f.svc.CloseSilentSessionsAfter(maxSilence)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	stream, err := f.client.Session(ctx)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	cl, err := control.Dial(stream, f.svc.Pins(), identity.ControlVerifier{}, []byte("node-1"),
+		identity.ControlSigner{Key: f.nodeKey}, true)
+	if err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	// Each request buys more time: together these outlast the limit twice.
+	for start := time.Now(); time.Since(start) < 2*maxSilence; time.Sleep(maxSilence / 10) {
+		if _, err := cl.Request([]byte("hello")); err != nil {
+			t.Fatalf("a node that makes requests lost its session: %v", err)
+		}
+	}
+	if _, _, _, closed := spy.snapshot(); len(closed) != 0 {
+		t.Fatal("a node that makes requests had its session closed")
+	}
+
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if got := changes(); len(got) == 2 {
+			if got[1] != (sessionChange{"node-1", false}) {
+				t.Fatalf("announced %v, want node-1 disconnecting", got[1])
+			}
+			return
+		}
+	}
+	t.Fatalf("the session of a silent node was not closed: %v", changes())
+}
+
 // A connection that never authenticates is not a session. Recording one would
 // let an unauthenticated caller append rows by connecting, and would show a
 // user attempts that were never their device.

@@ -50,6 +50,14 @@ const (
 	// managementIdleTimeout closes keep-alive connections with no active
 	// request or stream. Clients reconnect transparently.
 	managementIdleTimeout = 120 * time.Second
+	// managementPingAfter and managementPingTimeout close an HTTP/2 connection
+	// whose client is gone. Such a client says nothing, so its streams would
+	// stay open, and an Aven that lost power would keep its routes (#831).
+	// gRPC's own keepalive does not cover this port, where net/http and not
+	// gRPC reads the connection. karstd pings every 30 seconds itself, so the
+	// server only ever pings one that has stopped.
+	managementPingAfter   = 40 * time.Second
+	managementPingTimeout = 10 * time.Second
 	// challengeServerTimeout bounds every phase of a request on the plain
 	// HTTP listener that only answers ACME challenges and redirects.
 	challengeServerTimeout = 30 * time.Second
@@ -62,6 +70,10 @@ func newManagementHTTPServer(handler http.Handler) *http.Server {
 		Handler:           handler,
 		ReadHeaderTimeout: managementReadHeaderTimeout,
 		IdleTimeout:       managementIdleTimeout,
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout: managementPingAfter,
+			PingTimeout:     managementPingTimeout,
+		},
 	}
 }
 
@@ -412,8 +424,8 @@ func (s *BaseServer) serveGRPCWithHTTP(ctx context.Context, listener net.Listene
 		} else {
 			// the following magic is needed to support HTTP2 without TLS
 			// and still share a single port between gRPC and HTTP APIs.
-			// The http2.Server takes its IdleTimeout from the http.Server
-			// below (h2c passes it as BaseConfig).
+			// The http2.Server takes its IdleTimeout and HTTP2 settings from
+			// the http.Server below (h2c passes it as BaseConfig).
 			//lint:ignore SA1019 h2c also handles the HTTP/1 Upgrade mechanism, which http.Server's Protocols field does not
 			h1s := newManagementHTTPServer(h2c.NewHandler(handler, &http2.Server{}))
 			err = h1s.Serve(listener)
