@@ -315,6 +315,19 @@ jobs:
     # so a release can never go out without them. Both macOS jobs have to
     # read "skipped": `macos-package` is also skipped when `macos-build`
     # fails, and a failed build must not pass for a branch that needed none.
+    #
+    # On main, a macOS job that GitHub cancelled also lets the rest of the
+    # set through. macOS arm64 runners have capacity limits, and a job that
+    # is "not acquired by Runner of type hosted" is cancelled with no step
+    # run; that says nothing about the code, and the Linux, Windows and web
+    # artifacts of the same commit are still worth assembling and checking.
+    # Only "cancelled" counts, never "failure": a macOS build or signing job
+    # that ran and failed still blocks the set. `macos-package` reads
+    # "skipped" when `macos-build` was cancelled, and "cancelled" itself when
+    # the build finished but signing got no runner. Tags keep requiring
+    # `macos-package` to succeed, so a release still cannot ship without the
+    # macOS packages. A cancelled macOS job still marks the run itself as
+    # failed; this only stops it from also taking the release set down.
     if: >-
       !cancelled()
       && needs.packages.result == 'success'
@@ -325,7 +338,12 @@ jobs:
       && (needs.macos-package.result == 'success'
           || (needs.macos-build.result == 'skipped'
               && needs.macos-package.result == 'skipped'
-              && github.ref_type == 'branch' && github.ref != 'refs/heads/main'))
+              && github.ref_type == 'branch' && github.ref != 'refs/heads/main')
+          || (github.ref == 'refs/heads/main'
+              && ((needs.macos-build.result == 'cancelled'
+                   && needs.macos-package.result == 'skipped')
+                  || (needs.macos-build.result == 'success'
+                      && needs.macos-package.result == 'cancelled'))))
     runs-on: ubuntu-latest
     env:
       RELEASE_GPG_KEY: ${{ secrets.RELEASE_GPG_KEY }}
@@ -350,6 +368,12 @@ jobs:
           pattern: macos-package-*-${{ github.sha }}
           path: dist/release
           merge-multiple: true
+      # Only reachable on main (see the job's `if:`), and said out loud so a
+      # release set without the macOS packages is never mistaken for a full one.
+      - name: Note missing macOS packages
+        if: needs.macos-package.result != 'success'
+        run: |
+          echo "::warning::macOS jobs were cancelled (build: ${{ needs.macos-build.result }}, signing: ${{ needs.macos-package.result }}); this release set has no macOS packages"
       # The console/portal tarball — #249. An operator artifact, like
       # karst-control and karst-estavelle above, not something release-manifest.sh
       # lists on the portal's own end-user download page (it names exactly
