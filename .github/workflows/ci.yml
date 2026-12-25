@@ -856,8 +856,9 @@ jobs:
   #
   # Only the pnpm lockfile. Cargo.lock and the go.sum files already have
   # stricter gates with their own reviewed exceptions, and govulncheck.sh
-  # deliberately fails only on vulnerabilities our code calls. A second
-  # scanner over them would fail on exactly the findings those gates accept.
+  # deliberately only warns on modules whose vulnerable package is never
+  # built. A second scanner over them would fail on exactly the findings
+  # those gates accept.
   #
   # Installed with `go install` at a fixed version, so the Go checksum
   # database verifies what runs. Exit 1 is a finding; any other non-zero
@@ -948,10 +949,11 @@ jobs:
       # the coordination server is a vulnerability in the component that holds
       # every per-pair PSK.
       #
-      # Not the stock action: two findings reach us through testcontainers and
-      # have no fixed version to upgrade to, and the action cannot express an
-      # exception. The script names them individually and fails on anything
-      # else — including on an exception that has gone stale.
+      # Not the stock action: it cannot express an exception, and it treats
+      # every finding the same. The script fails on vulnerabilities our code
+      # calls and on vulnerable packages compiled in but not called, warns on
+      # modules whose vulnerable package is never built, names any exception
+      # individually, and fails on an exception that has gone stale.
       # Pinned like osv-scanner above, so a new govulncheck release changes
       # what this gate means only through a commit here.
       - name: Install govulncheck
@@ -959,7 +961,7 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - name: No called vulnerabilities
+      - name: No called or imported vulnerabilities
         working-directory: .
         run: ./scripts/govulncheck.sh server
 

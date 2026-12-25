@@ -230,7 +230,7 @@ go-test:
     cd server && go test ./...
 
 go-vuln:
-    cd server && govulncheck ./...
+    ./scripts/govulncheck.sh server
 
 # Regenerate Karst's isolated API models from its contract. The generated
 # package intentionally does not share the fork's api package: both documents
