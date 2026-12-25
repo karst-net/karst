@@ -2020,7 +2020,7 @@ components:
         node_id: { type: string }
         node_handle: { type: string, description: "Enrolled node public handle for explicit resource bindings. Optional for compatibility with older control servers; never infer it from names or addresses." }
         name: { type: string }
-        control_connected: { type: boolean }
+        control_connected: { type: boolean, description: "Whether the node has a control-channel session and made a request on it in the last 3 minutes. A node that vanishes without disconnecting can show as connected for that long." }
         software: {$ref: '#/components/schemas/NodeSoftware'}
         control_check: {$ref: '#/components/schemas/NodeControlCheck'}
         forwarding_readiness: { type: string, enum: [unreported, ready, degraded], description: "Aggregated across this node's own offers, degraded-first." }

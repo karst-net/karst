@@ -308,6 +308,37 @@ func TestConnectedHandlesReportsOnlyLiveSessions(t *testing.T) {
 	}
 }
 
+// A device that vanishes behind a reverse proxy leaves its session open.
+func TestRespondingHandlesLeavesOutASilentDevice(t *testing.T) {
+	s := newSessionStore(t)
+	longAgo := time.Now().Add(-time.Hour)
+	ids := map[string]uint64{}
+	for _, handle := range []string{"silent", "talking", "left"} {
+		id, err := s.OpenSession(handle, "203.0.113.7:1", longAgo)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		ids[handle] = id
+	}
+	if err := s.TouchSession(ids["silent"], time.Now().Add(-node.ResponsiveWithin-time.Second)); err != nil {
+		t.Fatalf("touch: %v", err)
+	}
+	if err := s.TouchSession(ids["talking"], time.Now().Add(-time.Minute)); err != nil {
+		t.Fatalf("touch: %v", err)
+	}
+	if err := s.CloseSession(ids["left"], time.Now().Add(-node.ConnectedGracePeriod-time.Second)); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	got, err := s.RespondingHandles([]string{"silent", "talking", "left", "never-enrolled"})
+	if err != nil {
+		t.Fatalf("responding: %v", err)
+	}
+	if _, ok := got["talking"]; !ok || len(got) != 1 {
+		t.Fatalf("got %v, want only the device that is still talking", got)
+	}
+}
+
 func TestConnectedHandlesWithNoHandlesQueriesNothing(t *testing.T) {
 	s := newSessionStore(t)
 	connected, err := s.ConnectedHandles(nil)

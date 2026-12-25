@@ -116,6 +116,7 @@ func (h *handler) avens(w http.ResponseWriter, r *http.Request) {
 	// already uses -- a nil h.routeTelemetry (not configured at all) is
 	// the "feature not enabled" case and reports unreported throughout;
 	// a configured store that fails to read is a real backend error.
+	// Keyed by node handle, which is the peer's key and not its ID.
 	var telemetry map[string]map[string]routetelemetry.StoredAvenHealth
 	if reader, ok := h.routeTelemetry.(interface {
 		LatestByAven(context.Context, string) (map[string]map[string]routetelemetry.StoredAvenHealth, error)
@@ -131,7 +132,7 @@ func (h *handler) avens(w http.ResponseWriter, r *http.Request) {
 		if p == nil {
 			continue
 		}
-		nodes[p.ID] = avenNode{NodeID: p.ID, NodeHandle: p.Key, Name: p.Name, ControlConnected: p.Status != nil && p.Status.Connected, Offers: []avenOffer{}}
+		nodes[p.ID] = avenNode{NodeID: p.ID, NodeHandle: p.Key, Name: p.Name, Offers: []avenOffer{}}
 	}
 	members := make(map[string][]string)
 	for _, group := range groups {
@@ -170,8 +171,8 @@ func (h *handler) avens(w http.ResponseWriter, r *http.Request) {
 		for id := range candidates {
 			if current, ok := nodes[id]; ok {
 				candidateView := view
-				candidateView.ForwardingReadiness = offerForwardingReadiness(telemetry[id], string(offer.GetResourceID()))
-				candidateView.ObservedEgressIP, candidateView.EgressDrift = offerEgressDrift(telemetry[id], string(offer.GetResourceID()), offer.PinnedEgressIP)
+				candidateView.ForwardingReadiness = offerForwardingReadiness(telemetry[current.NodeHandle], string(offer.GetResourceID()))
+				candidateView.ObservedEgressIP, candidateView.EgressDrift = offerEgressDrift(telemetry[current.NodeHandle], string(offer.GetResourceID()), offer.PinnedEgressIP)
 				current.Offers = append(current.Offers, candidateView)
 				nodes[id] = current
 				resolved = true
@@ -181,8 +182,25 @@ func (h *handler) avens(w http.ResponseWriter, r *http.Request) {
 			result.UnresolvedRoutes = append(result.UnresolvedRoutes, view.ID)
 		}
 	}
+	// Not peer.Status.Connected: only the inherited NetBird sync sets that, and
+	// Karst nodes use the Karst control channel.
+	var connected map[string]struct{}
+	if h.nodes != nil {
+		var handles []string
+		for _, current := range nodes {
+			if len(current.Offers) > 0 {
+				handles = append(handles, current.NodeHandle)
+			}
+		}
+		connected, err = h.nodes.RespondingHandles(handles)
+		if err != nil {
+			util.WriteError(r.Context(), err, w)
+			return
+		}
+	}
 	for _, current := range nodes {
 		if len(current.Offers) > 0 {
+			_, current.ControlConnected = connected[current.NodeHandle]
 			// Resolve software only for visible gateway candidates, through
 			// the same authenticated-node record used by machine details.
 			if h.nodes != nil {

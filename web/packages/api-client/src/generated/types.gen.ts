@@ -40,6 +40,9 @@ export type AvenNode = {
      */
     node_handle?: string;
     name: string;
+    /**
+     * Whether the node has a control-channel session and made a request on it in the last 3 minutes. A node that vanishes without disconnecting can show as connected for that long.
+     */
     control_connected: boolean;
     software?: NodeSoftware;
     control_check?: NodeControlCheck;

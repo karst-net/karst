@@ -71,6 +71,7 @@ type nodeReader interface {
 	SessionObservations(reporter string) ([]node.SessionObservation, error)
 	AllSessionObservations() ([]node.SessionObservation, error)
 	All() ([]node.Identity, error)
+	RespondingHandles(handles []string) (map[string]struct{}, error)
 }
 
 type nodeDeleter interface {
