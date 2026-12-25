@@ -309,10 +309,12 @@ jobs:
   # the signature is required there.
   release-artifacts:
     name: Checksums, signatures and SBOMs
-    needs: [packages, packages-verify, packages-systemd, enrollment-desktop, macos-package, web-assets]
+    needs: [packages, packages-verify, packages-systemd, enrollment-desktop, macos-build, macos-package, web-assets]
     # A branch push that skipped the macOS packages still assembles and
     # checks the rest of the set. A skip is only possible off main and tags,
-    # so a release can never go out without them.
+    # so a release can never go out without them. Both macOS jobs have to
+    # read "skipped": `macos-package` is also skipped when `macos-build`
+    # fails, and a failed build must not pass for a branch that needed none.
     if: >-
       !cancelled()
       && needs.packages.result == 'success'
@@ -321,7 +323,8 @@ jobs:
       && needs.enrollment-desktop.result == 'success'
       && needs.web-assets.result == 'success'
       && (needs.macos-package.result == 'success'
-          || (needs.macos-package.result == 'skipped'
+          || (needs.macos-build.result == 'skipped'
+              && needs.macos-package.result == 'skipped'
               && github.ref_type == 'branch' && github.ref != 'refs/heads/main'))
     runs-on: ubuntu-latest
     env:
@@ -680,8 +683,28 @@ jobs:
             echo "::notice::no macOS packaging changes on this branch: the macOS packages are built on main"
           fi
 
-  macos-package:
-    name: macOS package (${{ matrix.arch }})
+  # ## Why building and signing are two jobs
+  #
+  # `macos-build` compiles and stages the unsigned tree and is given no Apple
+  # secret at all. `macos-package` starts on a fresh runner, compiles
+  # nothing, and is the only job that ever sees the Developer ID
+  # certificates, the provisioning profiles or the App Store Connect key.
+  #
+  # One job used to do both, first with the keys in every step's
+  # environment and then (#784) with the keys only in the signing steps. The
+  # second still left the compile and the signing on one runner: every
+  # dependency's `build.rs` and proc macros, and SwiftPM's own build, run on
+  # a branch whenever it changes `Cargo.lock`, and code there that set out to
+  # tamper with the runner (GITHUB_ENV, GITHUB_PATH, the checkout, a binary
+  # the signing steps call) could reach the steps that hold the keys. Across
+  # a job boundary the only thing that crosses is the staged tree, which is
+  # what gets signed anyway.
+  #
+  # The cost is one more macOS runner per architecture per build. The
+  # signing job is short (minutes, except for notarization on tags), but it
+  # waits for a runner like any other macOS job.
+  macos-build:
+    name: macOS build (${{ matrix.arch }})
     needs: macos-changes
     if: needs.macos-changes.outputs.macos == 'true'
     runs-on: ${{ matrix.runner }}
@@ -696,22 +719,6 @@ jobs:
             runner: macos-15
           - arch: x86_64
             runner: macos-15-intel
-    env:
-      # Whether the certificates are configured, as the string "true" or
-      # "false", and never the certificates themselves. The `secrets` context
-      # is not available in a step's `if:`, and a step's own `env:` is not
-      # visible to its own `if:` either, so the question "was this secret
-      # configured?" has to be answered at job scope. It used to be answered
-      # by lifting APPLE_CERT_P12 and APPLE_NOTARY_KEY themselves to job
-      # scope, which put the Developer ID private key and the App Store
-      # Connect key in the environment of every step: the third-party actions
-      # above, and every dependency's `build.rs` and proc macro that `cargo
-      # build` runs. A comparison evaluated here leaves only the answer.
-      #
-      # An unset secret is an empty string, so this is "false" on a fork and
-      # on any repository that has not yet completed the Apple Developer
-      # Program enrolment.
-      APPLE_SIGNING: ${{ secrets.APPLE_CERT_P12 != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # A tag names a release version; anything else gets a version nobody
@@ -729,29 +736,90 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # Everything that compiles runs here, before any Apple credential exists
-      # on the runner: no secret in the environment and no signing keychain
-      # to sign with. This is the step that runs third-party code (every
-      # dependency's `build.rs` and proc macros, SwiftPM's own build), so it
-      # is the one that must not be able to reach the keys. The steps from
-      # here to "Remove the signing keychain" below run only this repository's
-      # own script and Apple's tools.
-      #
-      # This separates the compile from the keys in time, not in isolation:
-      # the build step still runs on the same runner as the signing steps, so
-      # code in it that set out to tamper with the runner (GITHUB_ENV, the
-      # checkout) could still reach a later step. Signing in a separate job on
-      # a fresh runner would close that too, at the cost of another macOS
-      # runner per build; this removes the direct read, which is the common
-      # case of a compromised or careless dependency.
+      # Everything that compiles runs here, in a job that has no Apple secret
+      # and no signing keychain. This is the step that runs third-party code
+      # (every dependency's `build.rs` and proc macros, SwiftPM's own build).
       - name: Build and stage (no signing credentials)
         run: ./scripts/build-macos-pkg.sh --arch ${{ matrix.arch }} --stage-only
+
+      # A tarball rather than the directory itself: upload-artifact drops
+      # file modes, and the staged bundle's executables must stay executable.
+      # COPYFILE_DISABLE and --no-mac-metadata keep bsdtar from adding `._`
+      # AppleDouble files, which `codesign` rejects inside a bundle.
+      - name: Pack the staged tree
+        run: |
+          COPYFILE_DISABLE=1 tar --no-mac-metadata -C dist/macos \
+            -czf "$RUNNER_TEMP/macos-stage-${{ matrix.arch }}.tar.gz" \
+            "root-status-${{ matrix.arch }}"
+      # Not named `macos-package-*`: release-artifacts collects that pattern,
+      # and an unsigned staging tree is not part of a release.
+      - name: Upload the staged tree
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-stage-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/macos-stage-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          # Long enough to re-run a signing job that never got a runner.
+          retention-days: 7
+          compression-level: 0
+
+  macos-package:
+    name: macOS package (${{ matrix.arch }})
+    needs: macos-build
+    runs-on: ${{ matrix.runner }}
+    # Signing and packaging take minutes; notarization on a tag is the long
+    # part, and `notarytool --wait` is usually done well inside this.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The same architecture as the build: the install check below runs
+          # the binaries it packaged, and x86_64 ones cannot run on Apple
+          # Silicon without Rosetta.
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    env:
+      # Whether the certificates are configured, as the string "true" or
+      # "false", and never the certificates themselves. The `secrets` context
+      # is not available in a step's `if:`, and a step's own `env:` is not
+      # visible to its own `if:` either, so the question "was this secret
+      # configured?" has to be answered at job scope. A comparison evaluated
+      # here leaves only the answer in the environment.
+      #
+      # An unset secret is an empty string, so this is "false" on a fork and
+      # on any repository that has not yet completed the Apple Developer
+      # Program enrolment.
+      APPLE_SIGNING: ${{ secrets.APPLE_CERT_P12 != '' }}
+    steps:
+      # For the packaging script and the files it reads (entitlements,
+      # Distribution.xml, the install scripts). Nothing here builds them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Recomputed rather than passed on: the same script on the same ref and
+      # commit gives the same values the build job compiled in.
+      - name: Compute release version
+        run: ./scripts/release-version.sh >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-stage-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/macos-stage
+      # `xattr -cr` clears any extended attribute the unpack left behind, so
+      # `codesign` has nothing to call "detritus" in the bundle.
+      - name: Unpack the staged tree
+        run: |
+          mkdir -p dist/macos
+          tar --no-mac-metadata -C dist/macos \
+            -xzf "$RUNNER_TEMP/macos-stage/macos-stage-${{ matrix.arch }}.tar.gz"
+          xattr -cr "dist/macos/root-status-${{ matrix.arch }}"
+          rm -rf "$RUNNER_TEMP/macos-stage"
 
       # A throwaway keychain, not the login one. The runner is ephemeral, but
       # the login keychain is unlocked for the whole job and every later step
       # would be able to sign with these; a dedicated keychain that is created
-      # after the build and deleted straight after signing keeps the
-      # certificates reachable only where they are used. `-x` marks the
+      # just before signing and deleted straight after keeps the certificates
+      # reachable only where they are used. `-x` marks the
       # imported private keys non-extractable, so even a step that can use the
       # keychain cannot export them from it.
       #
@@ -804,7 +872,7 @@ jobs:
           fi
 
       # Nothing compiles here: `--from-stage` signs, packages, notarizes and
-      # hashes the tree the build step staged. Notarization runs on tags only,
+      # hashes the tree the build job staged. Notarization runs on tags only,
       # so the App Store Connect key is not even put in this step's
       # environment on any other ref. It is written to a file only for the
       # length of this step and removed when the step ends, rather than left
@@ -830,8 +898,9 @@ jobs:
           fi
 
       # Straight after signing, not at the end of the job: the install check
-      # runs the package's own scripts as root, and the upload is a
-      # third-party action, and neither needs to sign anything.
+      # runs the package's own scripts and the binaries the build job
+      # compiled, and the upload is a third-party action, and none of them
+      # needs to sign anything.
       - name: Remove the signing keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/karst-signing.keychain-db" 2>/dev/null || true

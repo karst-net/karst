@@ -73,8 +73,10 @@
 # ## Two phases
 #
 # With no phase flag this does everything in one run, which is what a
-# developer at their own Mac wants. CI splits it in two so the Apple
-# credentials are never in reach of the compile:
+# developer at their own Mac wants. CI splits it in two, and runs the two
+# phases as separate jobs on separate runners (deliverables.yml's
+# `macos-build` and `macos-package`), so the Apple credentials are never in
+# reach of the compile:
 #
 #   --stage-only   compile and stage the unsigned tree under dist/macos, then
 #                  stop. This runs every dependency's `build.rs`, proc macros
