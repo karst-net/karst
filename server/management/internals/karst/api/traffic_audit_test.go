@@ -40,6 +40,8 @@ type trafficAuditStub struct {
 	account  string
 	queries  int
 	failFrom int
+	dnsName  string
+	last     trafficaudit.Query
 }
 
 func (s *trafficAuditStub) Normalize(q trafficaudit.Query) (trafficaudit.Query, error) {
@@ -51,6 +53,7 @@ func (s *trafficAuditStub) Normalize(q trafficaudit.Query) (trafficaudit.Query, 
 
 func (s *trafficAuditStub) List(_ context.Context, q trafficaudit.Query) ([]trafficaudit.Sample, string, error) {
 	s.account = q.AccountID
+	s.last = q
 	s.queries++
 	if s.failFrom != 0 && s.queries >= s.failFrom {
 		return nil, "", errors.New("database is down")
@@ -64,6 +67,10 @@ func (s *trafficAuditStub) List(_ context.Context, q trafficaudit.Query) ([]traf
 	}
 	sample.Kind, sample.DestinationIP, sample.DestinationPort, sample.Protocol = trafficaudit.KindAvenExitFlow, "10.0.0.5", 443, 6
 	sample.SNIHost = "a.example"
+	if s.dnsName != "" {
+		sample.Kind, sample.DestinationPort, sample.Protocol, sample.SNIHost = trafficaudit.KindAvenSubnetFlow, 53, 17, ""
+		sample.DNSName = s.dnsName
+	}
 	sample.FirstSeen, sample.LastSeen = &q.Start, &q.End
 	return []trafficaudit.Sample{sample}, "", nil
 }
@@ -143,7 +150,7 @@ func TestTrafficAuditListIsDescribedByTheSpecAndRecorded(t *testing.T) {
 	require.Equal(t, "aven", body["reporters"].([]any)[1].(map[string]any)["reporter_type"])
 	require.Equal(t, "1152921504606846976", records[0].(map[string]any)["bytes_in"])
 	require.Equal(t, "1.1", body["next_cursor"])
-	require.Equal(t, []string{`viewer traffic_audit.query start=2026-10-01T00:00:00Z end=2026-10-02T00:00:00Z node_id="" reporter_id="relay" kind="" destination_ip="" destination_port=0 sni_host=""`}, auditLog.entries)
+	require.Equal(t, []string{`viewer traffic_audit.query start=2026-10-01T00:00:00Z end=2026-10-02T00:00:00Z node_id="" reporter_id="relay" kind="" destination_ip="" destination_port=0 sni_host="" dns_name=""`}, auditLog.entries)
 	require.NotContains(t, records[0], "destination_ip", "a usage record has no destination")
 
 	response = getTrafficAudit(types.UserRoleOwner, &trafficAuditStub{}, auditLog, "?cursor=1.1&kind=aven_exit_flow&destination_ip=::ffff:10.0.0.5&destination_port=443&sni_host=A.example.&"+trafficAuditPeriod)
@@ -156,7 +163,17 @@ func TestTrafficAuditListIsDescribedByTheSpecAndRecorded(t *testing.T) {
 	require.EqualValues(t, 443, record["destination_port"])
 	require.Equal(t, "a.example", record["sni_host"])
 	require.Equal(t, "2026-10-01T00:00:00Z", record["first_seen"])
-	require.Contains(t, auditLog.entries[1], `kind="aven_exit_flow" destination_ip="10.0.0.5" destination_port=443 sni_host="a.example"`)
+	require.Contains(t, auditLog.entries[1], `kind="aven_exit_flow" destination_ip="10.0.0.5" destination_port=443 sni_host="a.example" dns_name=""`)
+
+	stub := &trafficAuditStub{dnsName: "payroll.internal"}
+	response = getTrafficAudit(types.UserRoleOwner, stub, auditLog, "?cursor=1.1&dns_name=Payroll.Internal.&"+trafficAuditPeriod)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	body = nil
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	assertDeclaredResponseFields(t, spec, schema, body, "traffic audit")
+	require.Equal(t, "payroll.internal", body["records"].([]any)[0].(map[string]any)["dns_name"])
+	require.Equal(t, "payroll.internal", stub.last.DNSName)
+	require.Contains(t, auditLog.entries[2], `dns_name="payroll.internal"`)
 }
 
 func TestTrafficAuditExportsEveryPage(t *testing.T) {
@@ -174,8 +191,8 @@ func TestTrafficAuditExportsEveryPage(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
 	require.Equal(t, "+node=", rows[1][3])
-	require.Equal(t, []string{"", "", "", "", "", ""}, rows[1][9:])
-	require.Equal(t, []string{"10.0.0.5", "443", "6", "2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z", "a.example"}, rows[2][9:])
+	require.Equal(t, []string{"", "", "", "", "", "", ""}, rows[1][9:])
+	require.Equal(t, []string{"10.0.0.5", "443", "6", "2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z", "a.example", ""}, rows[2][9:])
 	require.Len(t, auditLog.entries, 2)
 	require.True(t, strings.HasSuffix(auditLog.entries[1], "format=csv"))
 }

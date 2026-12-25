@@ -236,6 +236,7 @@ function trafficAudit(end) {
       record("aven_exit_flow", "aven", aven, laptop, 120, "52100", "9007199254740993", { destination_ip: "203.0.113.7", sni_host: "www.example.com" }),
       record("aven_exit_flow", "aven", aven, laptop, 120, "4096", "8192", { destination_ip: "2001:db8::7", protocol: 17 }),
       record("aven_subnet_flow", "aven", aven, "node-removed-karst-fixture-handle", 125, "900", "0", { destination_ip: "10.20.0.5", destination_port: 0, protocol: 1 }),
+      record("aven_subnet_flow", "aven", aven, laptop, 125, "120", "310", { destination_ip: "10.10.0.53", destination_port: 53, protocol: 17, dns_name: "payroll.corp.example.test" }),
       record("aven_usage", "aven", aven, laptop, 120, "56196", "9007199254749185"),
     ],
   };
@@ -1138,7 +1139,7 @@ const server = http.createServer((request, response) => {
     const [start, end] = [Date.parse(query.get("start") ?? ""), Date.parse(query.get("end") ?? "")];
     if (!(end > start) || end - start > 31 * 86_400_000) return error(response, 422, "invalid_argument", "request a nonempty period of at most 31 days");
     const { reporters, records } = trafficAudit(end);
-    const found = records.filter((record) => Date.parse(record.received_at) >= start && ["node_id", "reporter_id", "kind", "destination_ip", "destination_port", "sni_host"].every((key) => !query.get(key) || String(record[key] ?? "") === query.get(key)));
+    const found = records.filter((record) => Date.parse(record.received_at) >= start && ["node_id", "reporter_id", "kind", "destination_ip", "destination_port", "sni_host", "dns_name"].every((key) => !query.get(key) || String(record[key] ?? "") === query.get(key)));
     const head = { start: new Date(start).toISOString(), end: new Date(end).toISOString(), reporters: reporters.filter((reporter) => !query.get("reporter_id") || reporter.reporter_id === query.get("reporter_id")) };
     if (karst === "/traffic-audit") {
       const { items, next_cursor } = page(found, new URL(`?limit=${query.get("limit") ?? 200}&cursor=${query.get("cursor") ?? 0}`, url));
@@ -1146,7 +1147,7 @@ const server = http.createServer((request, response) => {
     }
     if (query.get("format") === "json") return json(response, 200, { ...head, records: found });
     if (query.get("format") === "csv") {
-      const columns = ["kind", "reporter_type", "reporter_id", "node_id", "window_start", "window_end", "received_at", "bytes_in", "bytes_out", "destination_ip", "destination_port", "protocol", "first_seen", "last_seen", "sni_host"];
+      const columns = ["kind", "reporter_type", "reporter_id", "node_id", "window_start", "window_end", "received_at", "bytes_in", "bytes_out", "destination_ip", "destination_port", "protocol", "first_seen", "last_seen", "sni_host", "dns_name"];
       response.writeHead(200, { "content-type": "text/csv; charset=utf-8" });
       return response.end([columns, ...found.map((record) => columns.map((column) => record[column] ?? ""))].map((row) => row.join(",")).join("\n"));
     }

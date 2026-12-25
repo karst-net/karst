@@ -64,3 +64,53 @@ func TestAuditNeedsNetworks(t *testing.T) {
 	require.NoError(t, auditGrant(func(g *Grant) { g.Networks = []string{"0.0.0.0/0", "::/0"} }).Validate())
 	require.ErrorIs(t, auditGrant(func(g *Grant) { g.Networks, g.TargetNodes = nil, []string{"a"} }).Validate(), ErrInvalid)
 }
+
+func TestQueryNamesAreRecordedOnlyForAdministratorResolversOnSubnets(t *testing.T) {
+	staff := Node{Handle: "s", GroupIDs: []string{"staff", "dns-users"}}
+	elsewhere := Node{Handle: "e", GroupIDs: []string{"staff"}}
+	aven := Node{Handle: "a"}
+	all := []Node{staff, elsewhere, aven}
+	resolver := NamedResolver{Addr: netip.MustParseAddrPort("10.0.0.53:53"), Groups: []string{"dns-users"}}
+	dnsGrant := func(change func(*Grant)) *Document {
+		return auditGrant(func(g *Grant) {
+			g.Ports = "53"
+			if change != nil {
+				change(g)
+			}
+		})
+	}
+
+	record, recorded, err := dnsGrant(nil).CompileDNSAudit(aven, all, []NamedResolver{resolver})
+	require.NoError(t, err)
+	require.Equal(t, []AuditScope{{Srcs: []string{"s"}, DstCidrs: []string{"10.0.0.53/32"}, Ports: []PortRange{{First: 53, Last: 53}}}}, record,
+		"only sources that both the grant and the nameserver group name")
+	require.Empty(t, recorded)
+
+	_, recorded, err = dnsGrant(nil).CompileDNSAudit(staff, all, []NamedResolver{resolver})
+	require.NoError(t, err)
+	require.Equal(t, []RecordedResolver{{Addr: resolver.Addr, Prefix: netip.MustParsePrefix("10.0.0.0/24")}}, recorded)
+	_, recorded, err = dnsGrant(nil).CompileDNSAudit(elsewhere, all, []NamedResolver{resolver})
+	require.NoError(t, err)
+	require.Empty(t, recorded, "a node the nameserver group does not serve sends it no queries")
+
+	for name, change := range map[string]func(*Grant){
+		"port not covered":  func(g *Grant) { g.Ports = "443" },
+		"default route":     func(g *Grant) { g.Networks = []string{"0.0.0.0/0"} },
+		"outside network":   func(g *Grant) { g.Networks = []string{"192.168.0.0/24"} },
+		"audit off":         func(g *Grant) { g.Audit = false },
+		"another aven only": func(g *Grant) { g.Aven = "other" },
+	} {
+		record, _, err := dnsGrant(change).CompileDNSAudit(aven, all, []NamedResolver{resolver})
+		require.NoError(t, err, name)
+		require.Empty(t, record, name)
+	}
+
+	record, _, err = dnsGrant(func(g *Grant) { g.Ports = "*" }).CompileDNSAudit(aven, all, nil)
+	require.NoError(t, err)
+	require.Empty(t, record, "nothing without a marked resolver")
+
+	v6 := NamedResolver{Addr: netip.MustParseAddrPort("[fd00::53]:5353"), Groups: []string{"dns-users"}}
+	record, _, err = dnsGrant(func(g *Grant) { g.Networks, g.Ports = []string{"fd00::/64"}, "*" }).CompileDNSAudit(aven, all, []NamedResolver{v6})
+	require.NoError(t, err)
+	require.Equal(t, []AuditScope{{Srcs: []string{"s"}, DstCidrs: []string{"fd00::53/128"}, Ports: []PortRange{{First: 5353, Last: 5353}}}}, record)
+}

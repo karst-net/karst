@@ -598,6 +598,11 @@ digit or `_`; a reporter MUST leave out any other name, because the server
 rejects the batch. It is empty when there is no such name, and only this kind of
 row may set it.
 
+An `AVEN_SUBNET_FLOW` row to a resolver in `traffic_audit_dns_scopes` MAY set
+`dns_name`, the name in the question of a plain DNS query over UDP, with the
+same form and rules as `sni_host`. Different names to one resolver are
+different rows. Only this kind of row may set it.
+
 Two `KarstNetmapResponse` fields offer reporting to a node:
 
 | `traffic_audit_schema` | `traffic_audit_mapping` | Meaning |
@@ -610,7 +615,7 @@ Both are sent even when `unchanged` is set and are excluded from the netmap
 version. A node MUST take them only from a live response, never from its cache,
 and MUST NOT upload on a connection that has not carried schema 1.
 
-Three more fields concern destinations, and follow the same rules:
+Five more fields concern destinations, and follow the same rules:
 
 - `traffic_audit_scopes` tells an Aven which traffic an administrator asked to
   have recorded, as source nodes, destination prefixes and ports. An Aven MUST
@@ -621,6 +626,13 @@ Three more fields concern destinations, and follow the same rules:
   be recording its destinations. A node SHOULD make them visible to its user.
 - `traffic_audit_recorded_route_ids` names the offered routes that lead there. A
   node SHOULD tell its user before accepting consent to such an exit route.
+- `traffic_audit_dns_scopes` tells an Aven to which resolvers, an
+  administrator says their own, the query names of which nodes are to be
+  recorded. An Aven MUST NOT set `dns_name` for traffic outside both these and
+  `traffic_audit_scopes`, or for traffic through an exit route.
+- `traffic_audit_dns_recorded` tells any node, as `ip:port`, the resolvers at
+  which an Aven may be recording the names it looks up. A node SHOULD make
+  them visible to its user.
 
 ## 6. Key schedule
 

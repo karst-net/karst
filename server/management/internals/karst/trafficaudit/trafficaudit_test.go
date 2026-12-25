@@ -520,3 +520,32 @@ func TestHostNamesAreStoredFilteredAndChecked(t *testing.T) {
 	subnet.SniHost = "a.example"
 	require.ErrorIs(t, e.send(t, "aven", window(2, epoch0, subnet)), ErrInvalid)
 }
+
+func TestQueryNamesAreStoredFilteredAndChecked(t *testing.T) {
+	e := newEnv(t)
+	account := e.mapping(t, "a")
+	_, err := e.OfferAven(context.Background(), "aven", "a")
+	require.NoError(t, err)
+	dnsRow := func(name string) *proto.KarstTrafficAuditRow {
+		r := flowRow(1, account, netip.MustParseAddr("10.0.0.53"), 53)
+		r.Protocol = 17
+		r.DnsName = name
+		return r
+	}
+	require.NoError(t, e.send(t, "aven", window(1, epoch0, dnsRow("payroll.internal"), dnsRow("wiki.internal"), dnsRow(""))))
+	q := e.lastDay("a")
+	q.DNSName = "payroll.internal"
+	samples, _, err := e.List(context.Background(), q)
+	require.NoError(t, err)
+	require.Len(t, samples, 1)
+	require.Equal(t, KindAvenSubnetFlow, samples[0].Kind)
+	require.Equal(t, "payroll.internal", samples[0].DNSName)
+	require.Empty(t, samples[0].SNIHost)
+
+	for _, name := range []string{"Payroll.internal", "=cmd", "a b", strings.Repeat("a", 254)} {
+		require.ErrorIs(t, e.send(t, "aven", window(2, epoch0, dnsRow(name))), ErrInvalid, name)
+	}
+	exit := exitRow(1, account, "")
+	exit.DnsName = "a.example"
+	require.ErrorIs(t, e.send(t, "aven", window(2, epoch0, exit)), ErrInvalid, "never on exit traffic")
+}

@@ -2038,6 +2038,10 @@ components:
           description: Search domain status for match domains. It should be true only if domains list is not empty.
           type: boolean
           example: true
+        record_query_names:
+          description: Marks these resolvers as operated by the administrator, so that an Aven forwarding queries to them over an audited subnet route records the names asked for (ADR-0082). Plain DNS over UDP only; refused with DNS-over-TLS nameservers.
+          type: boolean
+          example: false
       required:
         - name
         - description

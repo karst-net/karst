@@ -192,6 +192,16 @@ pub fn tcp_payload(packet: &[u8]) -> Option<(u32, &[u8])> {
     Some((sequence.wrapping_add(syn), header.get(length..)?))
 }
 
+/// A UDP datagram's payload, as far as the IP packet holds it.
+#[must_use]
+pub fn udp_payload(packet: &[u8]) -> Option<&[u8]> {
+    let (protocol, header) = transport(packet)?;
+    if protocol != proto::UDP {
+        return None;
+    }
+    header.get(8..)
+}
+
 /// The upper-layer protocol and what follows the IP headers. `None` as for
 /// [`ports`].
 fn transport(packet: &[u8]) -> Option<(u8, &[u8])> {
@@ -438,6 +448,16 @@ mod tests {
         }
         assert!(!opens_tcp(&v4_with(17, &segment(0x02))));
         assert!(!opens_tcp(&v4_with(6, &[0; 13])), "truncated");
+    }
+
+    #[test]
+    fn udp_payload_follows_the_header() {
+        let mut header = vec![0u8; 8];
+        header.extend_from_slice(b"query");
+        assert_eq!(udp_payload(&v4_with(17, &header)), Some(&b"query"[..]));
+        assert_eq!(udp_payload(&v6_with(17, &header)), Some(&b"query"[..]));
+        assert_eq!(udp_payload(&v4_with(6, &header)), None);
+        assert_eq!(udp_payload(&v4_with(17, &header[..7])), None, "cut short");
     }
 
     #[test]

@@ -11,6 +11,7 @@ processes attacker-controlled bytes before anything is verified.
 | `handshake_respond` | `respond()` (§6.1) — ML-KEM decap and AEAD on unauthenticated bytes |
 | `dns_message` | KarstDNS client and upstream DNS wire decoder |
 | `client_hello` | The TLS server-name reader of an audited exit Aven |
+| `dns_query` | The DNS query-name reader of an Aven, for resolvers an administrator marked as their own |
 
 ## Seed the corpus first
 
@@ -26,7 +27,7 @@ tests nothing is worse than none, because it reads as assurance.
 ## Long runs
 
 ```sh
-for t in fragment_header reassembly handshake_respond dns_message client_hello; do
+for t in fragment_header reassembly handshake_respond dns_message client_hello dns_query; do
     cargo +nightly fuzz run "$t" -- -max_total_time=1920 -workers=15 -jobs=15 -max_len=4096 &
 done
 ```

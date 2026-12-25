@@ -214,10 +214,18 @@ impl Collector {
                             } else {
                                 pb::KarstTrafficAuditKind::AvenSubnetFlow as i32
                             };
-                            row.sni_host = contact
+                            let host = contact
                                 .host
                                 .as_deref()
                                 .map_or_else(String::new, str::to_owned);
+                            // Behind an exit the name is from TLS; on a subnet
+                            // it is a DNS question to the administrator's own
+                            // resolver.
+                            if contact.exit {
+                                row.sni_host = host;
+                            } else {
+                                row.dns_name = host;
+                            }
                             row.dst_ip = match to.ip {
                                 IpAddr::V4(ip) => ip.octets().to_vec(),
                                 IpAddr::V6(ip) => ip.octets().to_vec(),
@@ -436,6 +444,35 @@ mod tests {
                 (exit, "", 10),
                 (exit, "a.example", 20),
                 (exit, "b.example", 10)
+            ]
+        );
+    }
+
+    #[test]
+    fn names_asked_of_a_subnet_resolver_are_query_names() {
+        let dir = Temp::new();
+        let start = Now::read();
+        let mut c = Collector::open(&dir.0, KIND, start).unwrap();
+        for host in [Some("a.internal"), Some("b.internal"), None] {
+            let mut one = flow(1, 53, start, 0, 0);
+            one.contact.destination.protocol = 17;
+            one.contact.host = host.map(std::sync::Arc::from);
+            c.add_flows([one]);
+        }
+        c.seal(at(start, 60)).unwrap();
+        let rows = stored(&mut c).remove(0).2.rows;
+        let got: Vec<_> = rows
+            .iter()
+            .filter(|r| !r.dst_ip.is_empty())
+            .map(|r| (r.kind(), r.dns_name.as_str(), r.sni_host.as_str()))
+            .collect();
+        let subnet = pb::KarstTrafficAuditKind::AvenSubnetFlow;
+        assert_eq!(
+            got,
+            [
+                (subnet, "", ""),
+                (subnet, "a.internal", ""),
+                (subnet, "b.internal", "")
             ]
         );
     }

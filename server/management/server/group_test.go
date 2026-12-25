@@ -840,7 +840,7 @@ func TestGroupAccountPeersUpdate(t *testing.T) {
 				Port:   nbdns.DefaultDNSPort,
 			}},
 			[]string{"groupC"},
-			true, nil, true, userID, false,
+			true, nil, true, userID, false, false,
 		)
 		assert.NoError(t, err)
 

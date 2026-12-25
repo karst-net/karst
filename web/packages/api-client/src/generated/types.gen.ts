@@ -266,6 +266,10 @@ export type TrafficAuditRecord = {
      * On aven_exit_flow records only: the server name in the TLS handshake, as the client claimed it. Absent for other protocols, including HTTP/3. With Encrypted Client Hello it can be the name of a shared front end.
      */
     sni_host?: string;
+    /**
+     * On aven_subnet_flow records to a resolver an administrator marked to record query names only: the name a plain DNS query over UDP asked for, as the client sent it. It is what was asked, not what was answered.
+     */
+    dns_name?: string;
 };
 
 export type TrafficAuditExport = {
@@ -6447,6 +6451,10 @@ export type ListTrafficAuditData = {
          * One exact host name.
          */
         sni_host?: string;
+        /**
+         * One exact DNS query name.
+         */
+        dns_name?: string;
         destination_port?: number;
         limit?: number;
         /**
@@ -6496,6 +6504,10 @@ export type ExportTrafficAuditData = {
          * One exact host name.
          */
         sni_host?: string;
+        /**
+         * One exact DNS query name.
+         */
+        dns_name?: string;
         destination_port?: number;
     };
     url: '/traffic-audit/export';

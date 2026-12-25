@@ -409,7 +409,7 @@ func TestCreateNameServerGroup(t *testing.T) {
 				testCase.inputArgs.domains,
 				testCase.inputArgs.enabled,
 				userID,
-				testCase.inputArgs.searchDomains,
+				testCase.inputArgs.searchDomains, false,
 			)
 
 			testCase.errFunc(t, err)
@@ -1018,6 +1018,28 @@ func TestValidateNSList(t *testing.T) {
 	}
 }
 
+func TestValidateRecordQueryNames(t *testing.T) {
+	udp := nbdns.NameServer{IP: netip.MustParseAddr("10.0.0.53"), NSType: nbdns.UDPNameServerType, Port: 53}
+	dot := nbdns.NameServer{
+		IP: netip.MustParseAddr("10.0.0.53"), NSType: nbdns.DoTNameServerType, Port: 853,
+		TLSServerName: "resolver.internal",
+	}
+	testCases := []struct {
+		name    string
+		group   nbdns.NameServerGroup
+		errFunc require.ErrorAssertionFunc
+	}{
+		{"flag off with DoT", nbdns.NameServerGroup{NameServers: []nbdns.NameServer{dot}}, require.NoError},
+		{"flag on with plain DNS", nbdns.NameServerGroup{RecordQueryNames: true, NameServers: []nbdns.NameServer{udp}}, require.NoError},
+		{"flag on with DoT is refused", nbdns.NameServerGroup{RecordQueryNames: true, NameServers: []nbdns.NameServer{udp, dot}}, require.Error},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			testCase.errFunc(t, validateRecordQueryNames(&testCase.group))
+		})
+	}
+}
+
 func TestNameServerAccountPeersUpdate(t *testing.T) {
 	manager, updateManager, account, peer1, peer2, peer3 := setupNetworkMapTest(t)
 
@@ -1059,7 +1081,7 @@ func TestNameServerAccountPeersUpdate(t *testing.T) {
 				Port:   nbdns.DefaultDNSPort,
 			}},
 			[]string{"groupA"},
-			true, []string{}, true, userID, false,
+			true, []string{}, true, userID, false, false,
 		)
 		assert.NoError(t, err)
 
@@ -1104,7 +1126,7 @@ func TestNameServerAccountPeersUpdate(t *testing.T) {
 				Port:   nbdns.DefaultDNSPort,
 			}},
 			[]string{"groupB"},
-			true, []string{}, true, userID, false,
+			true, []string{}, true, userID, false, false,
 		)
 		assert.NoError(t, err)
 

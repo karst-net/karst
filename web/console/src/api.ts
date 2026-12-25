@@ -143,7 +143,7 @@ export type Group = { id: string; name: string; peers_count: number; resources_c
 export type GroupSnapshot = { group: Group; revision: string };
 
 export type Nameserver = { ip: string; ns_type: "udp"; port: number };
-export type NameserverGroup = { id: string; name: string; description: string; nameservers: Nameserver[]; enabled: boolean; groups: string[]; primary: boolean; domains: string[]; search_domains_enabled: boolean };
+export type NameserverGroup = { id: string; name: string; description: string; nameservers: Nameserver[]; enabled: boolean; groups: string[]; primary: boolean; domains: string[]; search_domains_enabled: boolean; record_query_names?: boolean };
 export type NameserverGroupDraft = Omit<NameserverGroup, "id">;
 
 export type NetworkRoute = { id: string; network_id: string; description: string; enabled: boolean; network: string; peer_groups: string[]; groups: string[]; access_control_groups: string[]; metric: number; masquerade: boolean; keep_route: boolean; skip_auto_apply: boolean; dns_zone?: string; pinned_egress_ip?: string };

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -238,4 +239,123 @@ func (d *Document) CompileAudit(target Node, all []Node) (record []AuditScope, r
 		record = append(record, AuditScope{Srcs: srcs, DstCidrs: cidrs, Ports: ports})
 	}
 	return record, recorded, nil
+}
+
+// NamedResolver is a resolver an administrator marked as their own, whose
+// query names an Aven may record (ADR-0082 §2). Groups are the distribution
+// groups of its nameserver group: the nodes that send it their queries.
+type NamedResolver struct {
+	Addr   netip.AddrPort
+	Groups []string
+}
+
+// RecordedResolver is a resolver to which a node's query names may be recorded,
+// behind the audited network that covers it.
+type RecordedResolver struct {
+	Addr netip.AddrPort
+	// Prefix is the audited network the resolver lies in.
+	Prefix netip.Prefix
+	// Aven is the only one that records them, or empty for every Aven.
+	Aven string
+}
+
+// CompileDNSAudit returns the resolvers whose query names target must record
+// if it is an Aven, and the resolvers to which target's own query names may be
+// recorded, so that its user can be told. A resolver counts only inside an
+// audited grant network that is not a default route, on a port the grant
+// covers, and only for sources that both the grant names and the resolver's
+// nameserver group serves. Names travelling through an exit are never recorded.
+func (d *Document) CompileDNSAudit(target Node, all []Node, resolvers []NamedResolver) (record []AuditScope, recorded []RecordedResolver, err error) {
+	if target.Inactive || len(resolvers) == 0 {
+		return nil, nil, nil
+	}
+	for _, grant := range d.Grants {
+		if !grant.Audit {
+			continue
+		}
+		ports, err := parsePorts(grant.Ports)
+		if err != nil {
+			return nil, nil, err
+		}
+		selectors := make([]string, len(grant.SourceGroups))
+		for i, id := range grant.SourceGroups {
+			selectors[i] = "group-id:" + id
+		}
+		targetIsSource := false
+		for _, selector := range selectors {
+			if d.matches(selector, target) {
+				targetIsSource = true
+				break
+			}
+		}
+		srcs := d.resolveSources(selectors, all)
+		for _, network := range grant.Networks {
+			prefix, err := netip.ParsePrefix(network)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: invalid destination network", ErrInvalid)
+			}
+			prefix = prefix.Masked()
+			if prefix.Bits() == 0 {
+				continue
+			}
+			for _, resolver := range resolvers {
+				addr := resolver.Addr.Addr().Unmap()
+				if !prefix.Contains(addr) || !portCovered(ports, resolver.Addr.Port()) {
+					continue
+				}
+				if targetIsSource && inAnyGroup(target, resolver.Groups) {
+					recorded = append(recorded, RecordedResolver{Addr: netip.AddrPortFrom(addr, resolver.Addr.Port()), Prefix: prefix, Aven: grant.Aven})
+				}
+				if grant.Aven != "" && grant.Aven != target.Handle {
+					continue
+				}
+				users := resolverSources(srcs, all, resolver.Groups)
+				if len(users) == 0 {
+					continue
+				}
+				port := resolver.Addr.Port()
+				record = append(record, AuditScope{
+					Srcs:     users,
+					DstCidrs: []string{netip.PrefixFrom(addr, addr.BitLen()).String()},
+					Ports:    []PortRange{{First: port, Last: port}},
+				})
+			}
+		}
+	}
+	return record, recorded, nil
+}
+
+func portCovered(ports []PortRange, port uint16) bool {
+	for _, r := range ports {
+		if r.First <= port && port <= r.Last {
+			return true
+		}
+	}
+	return false
+}
+
+func inAnyGroup(n Node, groups []string) bool {
+	for _, id := range groups {
+		if contains(n.GroupIDs, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolverSources narrows a grant's sources to the nodes that use the
+// resolver. A wildcard source becomes every node the resolver serves.
+func resolverSources(srcs []string, all []Node, groups []string) []string {
+	wildcard := len(srcs) == 1 && srcs[0] == Wildcard
+	var out []string
+	for _, n := range all {
+		if n.Inactive || !inAnyGroup(n, groups) {
+			continue
+		}
+		if wildcard || contains(srcs, n.Handle) {
+			out = append(out, n.Handle)
+		}
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
 }

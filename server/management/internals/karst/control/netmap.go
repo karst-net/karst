@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/status"
 	pb "google.golang.org/protobuf/proto"
 
+	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/management/internals/karst/bedrock"
 	"github.com/netbirdio/netbird/management/internals/karst/compat"
 	"github.com/netbirdio/netbird/management/internals/karst/ephemeralanchor"
@@ -880,8 +881,10 @@ func (h *NetmapHandler) offerTrafficAudit(ctx context.Context, self, accountID s
 		}
 		resp.TrafficAuditMapping = mapping
 		resp.TrafficAuditScopes = compiled.scopes
+		resp.TrafficAuditDnsScopes = compiled.dnsScopes
 		break
 	}
+	resp.TrafficAuditDnsRecorded = dnsRecordedForRecipient(self, compiled.dnsRecorded, resp.GetRoutes())
 	resp.TrafficAuditSchema = 1
 }
 
@@ -913,6 +916,28 @@ func recordedForRecipient(self string, recorded []policy.AuditedNetwork, routes 
 	return slices.Compact(cidrs), slices.Compact(routeIDs)
 }
 
+// dnsRecordedForRecipient says to which resolvers this node's query names may
+// be recorded: only those it reaches through someone else's Aven on a subnet
+// route, since names are never recorded on exit traffic.
+func dnsRecordedForRecipient(self string, recorded []policy.RecordedResolver, routes []*proto.KarstRouteOffer) []string {
+	var out []string
+	for _, offer := range routes {
+		aven := string(offer.GetAvenId())
+		route, err := netip.ParsePrefix(offer.GetPrefix())
+		if err != nil || aven == self || route.Bits() == 0 {
+			continue
+		}
+		for _, resolver := range recorded {
+			if !route.Contains(resolver.Addr.Addr()) || resolver.Aven != "" && resolver.Aven != aven {
+				continue
+			}
+			out = append(out, resolver.Addr.String())
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 func (h *NetmapHandler) recordControlCheck(ctx context.Context, self string, check node.ControlCheck) {
 	observed := time.Now().UTC()
 	check.ObservedAt = &observed
@@ -933,6 +958,10 @@ type compiledPolicy struct {
 	// where its own destinations may be recorded.
 	scopes   []*proto.KarstTrafficAuditScope
 	recorded []policy.AuditedNetwork
+	// dnsScopes are the resolvers whose query names this node records if it
+	// is an Aven, dnsRecorded the resolvers to which its own may be recorded.
+	dnsScopes   []*proto.KarstTrafficAuditScope
+	dnsRecorded []policy.RecordedResolver
 }
 
 // compileFilter turns the policy into this node's packet filters: inbound,
@@ -1031,7 +1060,44 @@ func (h *NetmapHandler) compileFilter(ctx context.Context, self string, peers []
 	for _, scope := range scopes {
 		result.scopes = append(result.scopes, &proto.KarstTrafficAuditScope{Srcs: scope.Srcs, DstCidrs: scope.DstCidrs, Ports: portRanges(scope.Ports)})
 	}
+	dnsScopes, dnsRecorded, err := doc.CompileDNSAudit(target, all, namedResolvers(registry))
+	if err != nil {
+		return compiledPolicy{}, fmt.Errorf("compile traffic audit policy: %w", err)
+	}
+	result.dnsRecorded = dnsRecorded
+	for _, scope := range dnsScopes {
+		result.dnsScopes = append(result.dnsScopes, &proto.KarstTrafficAuditScope{Srcs: scope.Srcs, DstCidrs: scope.DstCidrs, Ports: portRanges(scope.Ports)})
+	}
 	return result, nil
+}
+
+// namedResolvers lists the plain DNS resolvers of the enabled nameserver
+// groups an administrator marked for query-name recording (ADR-0082 §2), in a
+// stable order so that the netmap does not churn.
+func namedResolvers(registry *types.Account) []policy.NamedResolver {
+	if registry == nil {
+		return nil
+	}
+	ids := make([]string, 0, len(registry.NameServerGroups))
+	for id, group := range registry.NameServerGroups {
+		if group != nil && group.Enabled && group.RecordQueryNames {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	var out []policy.NamedResolver
+	for _, id := range ids {
+		group := registry.NameServerGroups[id]
+		groups := slices.Clone(group.Groups)
+		slices.Sort(groups)
+		for _, ns := range group.NameServers {
+			if ns.NSType != nbdns.UDPNameServerType || !ns.IP.IsValid() || ns.Port <= 0 || ns.Port > 65535 {
+				continue
+			}
+			out = append(out, policy.NamedResolver{Addr: netip.AddrPortFrom(ns.IP.Unmap(), uint16(ns.Port)), Groups: groups})
+		}
+	}
+	return out
 }
 
 func (h *NetmapHandler) parsedPolicy(version *policy.Version) (*policy.Document, error) {

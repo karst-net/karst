@@ -86,7 +86,7 @@ func (h *nameserversHandler) createNameserverGroup(w http.ResponseWriter, r *htt
 		return
 	}
 
-	nsGroup, err := h.accountManager.CreateNameServerGroup(r.Context(), accountID, req.Name, req.Description, nsList, req.Groups, req.Primary, req.Domains, req.Enabled, userID, req.SearchDomainsEnabled)
+	nsGroup, err := h.accountManager.CreateNameServerGroup(r.Context(), accountID, req.Name, req.Description, nsList, req.Groups, req.Primary, req.Domains, req.Enabled, userID, req.SearchDomainsEnabled, req.RecordQueryNames != nil && *req.RecordQueryNames)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
 		return
@@ -136,6 +136,7 @@ func (h *nameserversHandler) updateNameserverGroup(w http.ResponseWriter, r *htt
 		Groups:               req.Groups,
 		Enabled:              req.Enabled,
 		SearchDomainsEnabled: req.SearchDomainsEnabled,
+		RecordQueryNames:     req.RecordQueryNames != nil && *req.RecordQueryNames,
 	}
 
 	err = h.accountManager.SaveNameServerGroup(r.Context(), accountID, userID, updatedNSGroup)
@@ -268,5 +269,6 @@ func toNameserverGroupResponse(serverNSGroup *nbdns.NameServerGroup) *api.Namese
 		Nameservers:          nsList,
 		Enabled:              serverNSGroup.Enabled,
 		SearchDomainsEnabled: serverNSGroup.SearchDomainsEnabled,
+		RecordQueryNames:     &serverNSGroup.RecordQueryNames,
 	}
 }

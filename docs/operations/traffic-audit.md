@@ -14,7 +14,7 @@ page covers the part of it that exists.
 | Per-node Aven usage | Yes |
 | Destinations through a subnet-router Aven | Yes, where a grant asks for it |
 | Destinations through an exit Aven, with TLS host names | Yes, where a grant asks for it |
-| DNS query names | No |
+| DNS query names | Yes, for resolvers you mark as your own, through a subnet-router Aven |
 
 **Usage records name no destinations, and nothing records content.** An Estavelle sees which node each packet is for, but never reports it.
 An Aven sees every destination, but reports only those a policy grant
@@ -135,10 +135,38 @@ law where your users are requires.
   service changes, and off again if you remove the exit from the service.
 - An older Aven, or an older control server, records nothing for an exit.
 
+### Names looked up at your own resolvers
+
+A subnet record of DNS traffic says only that a node asked a resolver
+something. If you run that resolver, you can also record the names asked
+for. Set `record_query_names` on its nameserver group, through
+`/api/dns/nameservers`, or tick **We run these resolvers: record the names
+looked up** on the group under **DNS** in the console. Only set it on
+resolvers your organization operates, never on a public one.
+
+A name is recorded only when all of these hold:
+
+- The group's nameservers are plain DNS. A group with DNS-over-TLS nameservers
+  cannot have the setting, because the Aven cannot read those queries.
+- A grant with `audit` covers the resolver's address and port, and its network
+  is not a default route. A resolver reached through an exit is never named.
+- The node is in one of the group's distribution groups and in that grant.
+- The Aven that carries the query reports destinations.
+
+The name is the one in the query's question, over UDP only: queries over TCP
+are recorded without a name. Each name a node asks one resolver in a window
+is its own `aven_subnet_flow` record, with the name in `dns_name`. It is what
+the node asked, not what the resolver answered, and nothing checks it.
+
+`karst status` on each affected device lists those resolvers as
+`dns_query_names_may_be_recorded_at`, and the Aven logs them when they change.
+The Karst apps for macOS do not show them yet.
+
 ### How much is stored
 
 Each address, port and protocol a node uses during a window adds one row, and
-through an exit each host name does. 100
+through an exit each host name does, as does each name looked up at a resolver
+whose names are recorded. 100
 nodes that each use 20 destinations in every window add 576,000 rows a day at
 the default window. A longer `window_secs` stores fewer rows if nodes keep
 using the same destinations.
@@ -176,7 +204,8 @@ curl -H "Authorization: Token $TOKEN" \
 - `kind` selects `estavelle_usage`, `aven_usage`, `aven_subnet_flow` or
   `aven_exit_flow`. The last two have a destination: `destination_ip` (one
   address) and `destination_port` narrow them, and `sni_host` (one exact host
-  name) narrows `aven_exit_flow`.
+  name) narrows `aven_exit_flow`. `dns_name` (one exact name) narrows
+  `aven_subnet_flow` to the queries for it.
 - `reporter_type` in each record is `estavelle` or `aven`.
 - `limit` and `cursor` page through it.
 - `/traffic-audit/export` takes `format=json` or `format=csv` and returns the
@@ -232,8 +261,9 @@ Aven counts a node's packets once Karst's own policy has allowed them, so
 answered.** `bytes_out` of zero usually means that nothing did. Connections to
 the same address, port and protocol in one window are one record, from
 `first_seen` to `last_seen`; through an exit, one for each host name. The
-address is the one the node used. A subnet record has no host name, so look
-names up yourself, and remember that they change.
+address is the one the node used. A subnet record has no host name, apart
+from the [names looked up](#names-looked-up-at-your-own-resolvers) at your own
+resolvers, so look names up yourself, and remember that they change.
 
 **`sni_host` is not a list of the sites someone visited.**
 
@@ -249,7 +279,8 @@ names up yourself, and remember that they change.
   bytes are in a record without a name. The same happens above 4,096 connections
   for one node, or 65,536 for the Aven.
 
-DNS queries appear as traffic to the resolver, without the names asked for.
+DNS queries appear as traffic to the resolver, without the names asked for,
+unless the resolver is [one of yours](#names-looked-up-at-your-own-resolvers).
 
 These have no destination record:
 

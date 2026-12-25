@@ -826,6 +826,16 @@ message KarstNetmapResponse {
   // The offered routes among whose destinations are such networks, by route
   // ID, so that a user can be told before consenting to an exit. Same rules.
   repeated string traffic_audit_recorded_route_ids = 34;
+  // For an Aven: DNS traffic to resolvers an administrator marked as their
+  // own, whose query names to record on AVEN_SUBNET_FLOW rows. Each scope
+  // names one resolver address and port. The server lists only resolvers
+  // inside an audited network that is not a default route, and only sources
+  // that use them. Same rules as the fields above.
+  repeated KarstTrafficAuditScope traffic_audit_dns_scopes = 35;
+  // For any node: resolvers, as "ip:port", to which an Aven may be recording
+  // the names this node looks up, so that the node can tell its user. Same
+  // rules.
+  repeated string traffic_audit_dns_recorded = 36;
 
   reserved 8;  // never assigned; reserved so the gap stops looking accidental.
   reserved 16; // was KarstTurnServer turn_servers; Karst dropped standalone TURN support in favor of Relay-only transport fallback.
@@ -1300,6 +1310,11 @@ message KarstTrafficAuditRow {
   // protocols, including QUIC. Different names at one address are different
   // rows.
   string sni_host = 11;
+  // AVEN_SUBNET_FLOW only, to a resolver in traffic_audit_dns_scopes: the
+  // name in the question of a plain DNS query over UDP, with the same rules
+  // as sni_host. It is what the client asked for, not what was answered.
+  // Different names to one resolver are different rows.
+  string dns_name = 12;
 }
 
 message KarstTrafficAuditAck {

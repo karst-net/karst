@@ -1909,6 +1909,7 @@ paths:
         - {name: kind, in: query, schema: {type: string, enum: [estavelle_usage, aven_usage, aven_subnet_flow, aven_exit_flow]}}
         - {name: destination_ip, in: query, schema: {type: string}, description: One exact address. Only aven_subnet_flow and aven_exit_flow records have destinations.}
         - {name: sni_host, in: query, schema: {type: string}, description: One exact host name.}
+        - {name: dns_name, in: query, schema: {type: string}, description: One exact DNS query name.}
         - {name: destination_port, in: query, schema: {type: integer, minimum: 1, maximum: 65535}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 200}}
         - {name: cursor, in: query, schema: {type: string}, description: The next_cursor of the previous page.}
@@ -1932,6 +1933,7 @@ paths:
         - {name: kind, in: query, schema: {type: string, enum: [estavelle_usage, aven_usage, aven_subnet_flow, aven_exit_flow]}}
         - {name: destination_ip, in: query, schema: {type: string}, description: One exact address. Only aven_subnet_flow and aven_exit_flow records have destinations.}
         - {name: sni_host, in: query, schema: {type: string}, description: One exact host name.}
+        - {name: dns_name, in: query, schema: {type: string}, description: One exact DNS query name.}
         - {name: destination_port, in: query, schema: {type: integer, minimum: 1, maximum: 65535}}
       responses:
         '200': {description: Traffic audit export, content: {application/json: {schema: {$ref: '#/components/schemas/TrafficAuditExport'}}, text/csv: {schema: {type: string, format: binary}}}}
@@ -2159,6 +2161,7 @@ components:
         first_seen: {type: string, format: date-time, description: First packet within the window, by the reporter's clock.}
         last_seen: {type: string, format: date-time, description: Last packet within the window, by the reporter's clock.}
         sni_host: {type: string, description: 'On aven_exit_flow records only: the server name in the TLS handshake, as the client claimed it. Absent for other protocols, including HTTP/3. With Encrypted Client Hello it can be the name of a shared front end.'}
+        dns_name: {type: string, description: 'On aven_subnet_flow records to a resolver an administrator marked to record query names only: the name a plain DNS query over UDP asked for, as the client sent it. It is what was asked, not what was answered.'}
     TrafficAuditExport:
       type: object
       additionalProperties: false

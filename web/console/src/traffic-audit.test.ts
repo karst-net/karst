@@ -30,6 +30,9 @@ describe("queryFor", () => {
   it("drops filters that the kind of record cannot match", () => {
     expect(queryFor(period, { ...filled, kind: "aven_usage" })).toEqual({ ...period, node_id: "n1", kind: "aven_usage" });
     expect(queryFor(period, { ...filled, kind: "aven_subnet_flow" })).not.toHaveProperty("sni_host");
+    const named = { ...noFilters, dns_name: "payroll.internal" };
+    expect(queryFor(period, { ...named, kind: "aven_subnet_flow" })).toEqual({ ...period, kind: "aven_subnet_flow", dns_name: "payroll.internal" });
+    expect(queryFor(period, { ...named, kind: "aven_exit_flow" })).not.toHaveProperty("dns_name");
   });
 });
 

@@ -1422,6 +1422,7 @@ jobs:
       - run: cargo fuzz run handshake_respond  -- -max_total_time=180 -max_len=4096
       - run: cargo fuzz run dns_message        -- -max_total_time=60
       - run: cargo fuzz run client_hello       -- -max_total_time=60
+      - run: cargo fuzz run dns_query          -- -max_total_time=60
 
   # The fuzz job above pins RUSTUP_TOOLCHAIN to nightly-2026-10-31 because
   # nightly-2026-11-01 broke zbus with E0391, and nothing was otherwise

@@ -166,8 +166,8 @@ that answer, not a reach for the first question through a side door.
 
 §1–§7 below are the accepted design. Use case 3 is implemented
 (`estavelle_usage` and `aven_usage`: per-node bytes and times, no destination
-data), use case 1 (`aven_subnet_flow`) and use case 2 (`aven_exit_flow`), the
-last without §2's optional DNS query names.
+data), use case 1 (`aven_subnet_flow`), with §2's optional DNS query names, and use
+case 2 (`aven_exit_flow`).
 
 These details were refined while implementing it:
 
@@ -214,9 +214,17 @@ These details were refined while implementing it:
   handshake is encrypted with a key anyone can derive, but taking that apart is
   more than §2's "one inspected packet". Those connections are recorded without
   a name.
-- **DNS query names (§2) are not captured.** Karst cannot tell a resolver that
-  an administrator operates from a public one, and §2 names no setting that
-  says which it is. That needs a decision first.
+- **An administrator says which resolvers are theirs, on the nameserver group
+  (§2's DNS query names).** Karst cannot tell a resolver that an administrator
+  operates from a public one, so `record_query_names` on a nameserver group
+  says so. It cannot be set on DNS-over-TLS nameservers. The control server
+  asks an Aven for names only for resolvers inside an audited grant network
+  that is not a default route, whose port that grant covers, and only for the
+  grant's sources that are also in the group's distribution groups; the Aven
+  then names only subnet-route traffic, never an exit's. The name is the
+  question of a plain DNS query over UDP, read from the query or its answer,
+  and rides an `aven_subnet_flow` row as `dns_name`; TCP queries stay unnamed.
+  Each affected node is told the resolver, and shows it in `karst status`.
 - **Only destinations the node contacted are recorded.** A connection opened
   from the subnet is counted in `aven_usage`, but its other end is not a
   destination the node chose, and the node's replies must not make it look like

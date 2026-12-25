@@ -419,7 +419,7 @@ func TestDNSAccountPeersUpdate(t *testing.T) {
 				Port:   nbdns.DefaultDNSPort,
 			}},
 			[]string{"groupB"},
-			true, []string{}, true, userID, false,
+			true, []string{}, true, userID, false, false,
 		)
 		assert.NoError(t, err)
 
@@ -452,7 +452,7 @@ func TestDNSAccountPeersUpdate(t *testing.T) {
 				Port:   nbdns.DefaultDNSPort,
 			}},
 			[]string{"groupA"},
-			true, []string{}, true, userID, false,
+			true, []string{}, true, userID, false, false,
 		)
 		assert.NoError(t, err)
 
