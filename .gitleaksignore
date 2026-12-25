@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: CC-BY-4.0
+# Copyright the Karst contributors.
+#
+# Reviewed gitleaks false positives in prose, one commit at a time.
+#
+# .gitleaks.toml's allowlists are by path only, and none covers docs/, so the
+# history scan in ci.yml ("No secrets anywhere in history") reports a docs
+# false positive in every commit that carries it. Before this file, the only
+# way to clear one in an intermediate PR commit was to rewrite the branch: the
+# ADR-0082 PR failed on `generic-api-key` matching a sentence about ML-KEM-768
+# session keys in a commit that a later push had already reworded, and passed
+# only after a squash.
+#
+# Which tool to use:
+#
+#   - The flagged text is still in the tree: reword it, or end that one line
+#     with `<!-- gitleaks:allow -->` so the exemption sits in the diff next to
+#     the text it covers.
+#   - The flagged text is only in an earlier commit of the branch: add that
+#     finding's fingerprint below, with a comment saying what it is and why it
+#     is not a secret. gitleaks prints the fingerprint with each finding.
+#
+# Every entry must be a *commit* fingerprint for a file under docs/:
+#
+#   <40-hex commit>:docs/<path>:<rule-id>:<line>
+#
+# scripts/check-gitleaksignore.sh enforces that in the Secret scan job. A
+# global fingerprint (no commit) would also skip the same rule on the same
+# line in every later commit, which is how a real key pasted into a doc would
+# get through; a commit fingerprint can only match text already reviewed.
+#
+# When the PR is squash-merged, the commit an entry names never reaches main,
+# so the entry matches nothing there and can be dropped in a later cleanup.
