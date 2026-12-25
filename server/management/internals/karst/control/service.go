@@ -330,7 +330,11 @@ func (s *Service) Session(stream proto.KarstControlService_SessionServer) error 
 	if err != nil {
 		// Deliberately uniform: distinguishing "no such node" from "bad
 		// signature" would let an unauthenticated caller enumerate node IDs.
-		log.WithContext(ctx).Debugf("karst: handshake rejected: %v", err)
+		// The reason stays in the server's own log, at Info rather than
+		// Debug, so an operator can see why a known node is being turned
+		// away without first raising the log level and waiting for it to
+		// happen again.
+		log.WithContext(ctx).Infof("karst: handshake rejected for node %q: %v", init.GetNodeId(), err)
 		return status.Error(codes.Unauthenticated, "handshake failed")
 	}
 	nodeID := init.GetNodeId()

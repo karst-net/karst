@@ -2221,6 +2221,52 @@ fn start_node_with_executable(net: &mut Aquifer, tag: &str, ns: &str, executable
     net.nodes.push((tag.to_owned(), child));
 }
 
+/// Kill a node and start it again, then wait until the new process is up and
+/// in sync with the coordination server.
+///
+/// **Every restart in this file goes through here, or ends with
+/// [`wait_for_control_sync`].** A restarted daemon that cannot reach the
+/// server still comes up, on its cached netmap, and its peers still show the
+/// session they had with the old process. So a row that only waited for a
+/// session, or for an offer, after a restart could pass against state from
+/// before it, or time out waiting for a netmap that was never going to come,
+/// with nothing in the dump saying why (end-to-end shard 3, Dec 19 to 22).
+fn restart_node(net: &mut Aquifer, tag: &str, ns: &str) {
+    net.stop_node(tag, ns);
+    start_node(net, tag, ns);
+    wait_for_control_sync(net, tag, ns);
+}
+
+/// Wait until `tag`'s daemon answers `karst status` and reports
+/// `control_synchronized = true`.
+///
+/// `start_node_with_executable` removes the control socket before launching,
+/// so any answer at all comes from the new process, never the one it
+/// replaced. Polled every 100 ms: a row that goes on to watch the relayed
+/// phase must not lose it here.
+fn wait_for_control_sync(net: &Aquifer, tag: &str, ns: &str) {
+    wait_for_every(
+        net,
+        &format!(
+            "node {} to come back up in sync with the coordination server",
+            tag.to_ascii_uppercase()
+        ),
+        Duration::from_secs(30),
+        Duration::from_millis(100),
+        || field(&status(net, tag, ns), "control_synchronized").as_deref() == Some("true"),
+    );
+}
+
+/// The peer session `status` reports is up: `"established"`, or
+/// `"established (rekeying)"` for a session mid-rekey, which is a session
+/// working correctly (issue #144).
+fn session_established(status: &str) -> bool {
+    matches!(
+        field(status, "state").as_deref(),
+        Some("established" | "established (rekeying)")
+    )
+}
+
 /// `karst status` from inside a namespace.
 fn status(net: &Aquifer, tag: &str, ns: &str) -> String {
     let sock = net.dir.join("run").join(format!("{tag}.sock"));
@@ -2269,13 +2315,17 @@ fn wait_for_every(
     panic!(
         "timed out after {timeout:?} waiting for {what}\n\
          ── node A ──\n{}\n── node B ──\n{}\n\
-         ── a.log ──\n{}\n── b.log ──\n{}\n── relay.log ──\n{}\
+         ── a.log ──\n{}\n── b.log ──\n{}\n── relay.log ──\n{}\n\
+         ── server.log (tail) ──\n{}\
          {}",
         status(net, "a", NS_A),
         status(net, "b", NS_B),
         net.log("a.log"),
         net.log("b.log"),
         net.log("relay.log"),
+        // A node that cannot sync says only "handshake failed"; the reason is
+        // on the server's side, so a timeout has to show it too.
+        tail(&net.log("server.log"), 200),
         nat_state(),
     );
 }
@@ -2775,8 +2825,7 @@ fn a_node_resolves_its_peer_by_mesh_name_before_connecting() {
         Duration::from_secs(30),
         || field(&status(&net, "b", NS_B), "name").is_some(),
     );
-    net.stop_node("a", NS_A);
-    start_node(&mut net, "a", NS_A);
+    restart_node(&mut net, "a", NS_A);
     converge_and_assert_endpoints(&net, Shape::SameLan, Transition::Ignore);
 
     resolve_peer_and_exchange_tcp(&mut net);
@@ -2939,8 +2988,7 @@ fn run(shape: Shape) {
     );
 
     // Restart A so its first netmap includes B.
-    net.stop_node("a", NS_A);
-    start_node(&mut net, "a", NS_A);
+    restart_node(&mut net, "a", NS_A);
 
     // Both begin on the relay: neither has an address for the other, because
     // the server never learned one. This is finding 12's whole point — a peer
@@ -2972,6 +3020,19 @@ enum Transition {
 }
 
 /// Hold the pair to what its topology permits — and only to that.
+///
+/// **A path is not a session.** `transport` says where a node would send to
+/// its peer (`engine.rs`'s `status()` derives it from the endpoint alone), so
+/// it reads `"direct"` the moment a node holds an address, whether or not a
+/// handshake has completed over it. Right after a restart, the new process
+/// gets its peer's address in its first netmap, and the peer still shows the
+/// path it had to the old process: both read `"direct"` at `uptime_seconds =
+/// 0`, with A's session still `connecting` (end-to-end shard 3, Dec 20 and
+/// 22). So each branch here waits for the session too, on both sides.
+///
+/// Every caller restarts through [`restart_node`] first, which returns only
+/// once the new process answers `karst status`: so every reading this
+/// function counts, `saw_relay` included, is taken after the restart.
 fn converge(net: &Aquifer, shape: Shape, transition: Transition) {
     match shape.expect() {
         Expect::Direct => {
@@ -2980,15 +3041,20 @@ fn converge(net: &Aquifer, shape: Shape, transition: Transition) {
             // this has to see can be short (#714).
             wait_for_every(
                 net,
-                "both nodes to reach a direct path",
+                "both nodes to reach a direct path with an established session",
                 shape.budget(),
                 Duration::from_millis(100),
                 || {
-                    let (a, b) = transports(net);
-                    if a.as_deref() == Some("relay") || b.as_deref() == Some("relay") {
+                    let a = status(net, "a", NS_A);
+                    let b = status(net, "b", NS_B);
+                    let (ta, tb) = (field(&a, "transport"), field(&b, "transport"));
+                    if ta.as_deref() == Some("relay") || tb.as_deref() == Some("relay") {
                         saw_relay = true;
                     }
-                    a.as_deref() == Some("direct") && b.as_deref() == Some("direct")
+                    ta.as_deref() == Some("direct")
+                        && tb.as_deref() == Some("direct")
+                        && session_established(&a)
+                        && session_established(&b)
                 },
             );
             assert!(
@@ -3000,11 +3066,15 @@ fn converge(net: &Aquifer, shape: Shape, transition: Transition) {
         Expect::Relay => {
             wait_for(
                 net,
-                "both sessions to establish",
+                "both sessions to establish on the relay",
                 Duration::from_secs(60),
                 || {
-                    let (a, b) = transports(net);
-                    a.as_deref() == Some("relay") && b.as_deref() == Some("relay")
+                    let a = status(net, "a", NS_A);
+                    let b = status(net, "b", NS_B);
+                    field(&a, "transport").as_deref() == Some("relay")
+                        && field(&b, "transport").as_deref() == Some("relay")
+                        && session_established(&a)
+                        && session_established(&b)
                 },
             );
             // **Then wait, and keep watching.** Establishing on the relay is
@@ -3067,22 +3137,26 @@ fn wait_for_endpoint(net: &Aquifer, tag: &str, ns: &str, want: &str) -> String {
 /// would still pass if Resurgence had merely copied what it was told.
 fn assert_endpoints(net: &Aquifer, shape: Shape) {
     for (tag, ns) in [("a", NS_A), ("b", NS_B)] {
-        let s = status(net, tag, ns);
         // "established" or "established (rekeying)" — issue #144. Several
         // shapes budget up to 210s for convergence (`Shape::budget`), well
         // past `REKEY_AFTER_MS`'s 120s (`karst-noise/src/transport.rs`), so a
         // pair that took its time reaching a direct path can already be
         // mid-rekey by the time this runs. That is a session working
-        // correctly, not a fault — rejecting it here makes the outcome depend
-        // on whether a scheduled rekey happens to be in flight at the one
-        // instant this reads status, which is exactly the race #144 reported.
-        let state = field(&s, "state");
-        assert!(
-            matches!(
-                state.as_deref(),
-                Some("established" | "established (rekeying)")
+        // correctly, not a fault.
+        //
+        // Waited for rather than read once: `converge` already requires an
+        // established session, so this normally passes at once, and a session
+        // that drops straight after still has to come back rather than fail
+        // the row on one read (end-to-end shard 3, issue #727). One that never
+        // does still fails with the full dump.
+        wait_for(
+            net,
+            &format!(
+                "node {}'s session to be established",
+                tag.to_ascii_uppercase()
             ),
-            "{s}"
+            Duration::from_secs(15),
+            || session_established(&status(net, tag, ns)),
         );
     }
     if shape == Shape::SameLan {
@@ -3375,8 +3449,7 @@ fn an_ssh_policy_denies_what_the_acl_alone_would_permit() {
         Duration::from_secs(30),
         || field(&status(&net, "b", NS_B), "name").is_some(),
     );
-    net.stop_node("a", NS_A);
-    start_node(&mut net, "a", NS_A);
+    restart_node(&mut net, "a", NS_A);
 
     converge_and_assert_endpoints(&net, Shape::Flat, Transition::Ignore);
 
@@ -3631,8 +3704,7 @@ fn two_nodes_on_two_relays_reach_each_other() {
     // for B already names relay 2. Without the restart A would wait out its own
     // sixty-second refresh, which is a real property of the daemon and a poor
     // use of a test's time.
-    net.stop_node("a", NS_A);
-    start_node(&mut net, "a", NS_A);
+    restart_node(&mut net, "a", NS_A);
 
     // **The assertion this row exists for.** A is on relay 1, B is on relay 2,
     // and the only way a packet crosses is A reading what B published and
@@ -3819,8 +3891,7 @@ fn a_relayed_session_survives_its_relay_being_replaced() {
         Duration::from_secs(30),
         || field(&status(&net, "b", NS_B), "name").is_some(),
     );
-    net.stop_node("a", NS_A);
-    start_node(&mut net, "a", NS_A);
+    restart_node(&mut net, "a", NS_A);
     wait_for(
         &net,
         "both sessions to establish on the relay",
@@ -4055,8 +4126,7 @@ fn a_revoked_peer_loses_its_session_inside_the_deprovisioning_budget() {
         Duration::from_secs(30),
         || field(&status(&net, "b", NS_B), "name").is_some(),
     );
-    net.stop_node("a", NS_A);
-    start_node(&mut net, "a", NS_A);
+    restart_node(&mut net, "a", NS_A);
     converge(&net, Shape::SameLan, Transition::Ignore);
 
     // The overlay address A holds for B, read from A rather than assumed: the
@@ -4208,8 +4278,7 @@ fn start_routing_topology_with(
         Duration::from_secs(30),
         || field(&status(&net, "b", NS_B), "name").is_some(),
     );
-    net.stop_node("a", NS_A);
-    start_node(&mut net, "a", NS_A);
+    restart_node(&mut net, "a", NS_A);
     wait_for(
         &net,
         "both sessions to establish",
@@ -4282,8 +4351,7 @@ fn a_recipient_reaches_a_subnet_entirely_through_its_peers_gateway_forwarding() 
     // route projection and kernel forwarding, and a restart is the simpler
     // way to get a *fresh* node's first netmap to already contain the
     // offer, same as node A's own restart above did to learn about node B.
-    net.stop_node("b", NS_B);
-    start_node(&mut net, "b", NS_B);
+    restart_node(&mut net, "b", NS_B);
     wait_for(
         &net,
         "node B to re-establish with the route offer in its first netmap",
@@ -4602,8 +4670,7 @@ fn a_gateway_reports_forwarding_that_another_tables_drop_policy_discards() {
         keep_route: false,
         enabled: None,
     }));
-    net.stop_node("b", NS_B);
-    start_node(&mut net, "b", NS_B);
+    restart_node(&mut net, "b", NS_B);
     wait_for(
         &net,
         "node B's netmap to carry the route offer",
@@ -4764,8 +4831,7 @@ fn gateway_forwarding_survives_a_daemon_crash_and_restart() {
     // reconnects with the *same* config node A had before, so any recovery
     // this row observes is the daemon's own idempotent reconciliation, not
     // a fresh netmap doing the work for it.
-    net.stop_node("a", NS_A);
-    start_node(&mut net, "a", NS_A);
+    restart_node(&mut net, "a", NS_A);
     wait_for(
         &net,
         "node A to re-establish with node B after the crash",
@@ -4942,8 +5008,7 @@ fn a_recipient_reaches_the_internet_only_after_locally_consenting_to_an_exit_off
     // Same restart-to-pick-up-a-server-side-change pattern the subnet row
     // uses, and the same reason — see its own comment on why this is a
     // choice and not a limitation.
-    net.stop_node("b", NS_B);
-    start_node(&mut net, "b", NS_B);
+    restart_node(&mut net, "b", NS_B);
     wait_for(
         &net,
         "node B to re-establish with the exit offer in its first netmap",
@@ -5064,8 +5129,7 @@ fn exit_node_consent_survives_a_daemon_crash_and_restart() {
         }),
         "the fixture rejected the exit offer"
     );
-    net.stop_node("b", NS_B);
-    start_node(&mut net, "b", NS_B);
+    restart_node(&mut net, "b", NS_B);
     wait_for(
         &net,
         "node B to re-establish with the exit offer in its first netmap",
@@ -5136,6 +5200,7 @@ fn exit_node_consent_survives_a_daemon_crash_and_restart() {
     // Promote to the current binary when a legacy node-B override is used.
     // Persisted consent and the configuration remain unchanged.
     start_node_with_executable(&mut net, "b", NS_B, &bin("karstd"));
+    wait_for_control_sync(&net, "b", NS_B);
     wait_for(
         &net,
         "node B to re-establish after the crash",
@@ -5204,8 +5269,7 @@ fn a_selected_exit_fails_closed_until_its_session_is_up() {
         keep_route: false,
         enabled: None,
     }));
-    net.stop_node("b", NS_B);
-    start_node(&mut net, "b", NS_B);
+    restart_node(&mut net, "b", NS_B);
     wait_for(
         &net,
         "node B's netmap to carry the exit offer",
@@ -5296,6 +5360,7 @@ fn a_selected_exit_fails_closed_until_its_session_is_up() {
         must(&nsr(NS_B, rule));
     }
     start_node(&mut net, "b", NS_B);
+    wait_for_control_sync(&net, "b", NS_B);
     wait_for(
         &net,
         "node B's netmap to carry the exit offer with its data path cut",
@@ -5405,8 +5470,7 @@ fn selecting_one_ip_familys_exit_route_does_not_activate_the_other() {
         assert!(created, "the fixture rejected the {route_id} offer");
     }
 
-    net.stop_node("b", NS_B);
-    start_node(&mut net, "b", NS_B);
+    restart_node(&mut net, "b", NS_B);
     wait_for(
         &net,
         "node B to re-establish with both exit offers in its first netmap",
@@ -5516,8 +5580,7 @@ fn a_recipients_route_follows_its_effective_gateway_to_a_standby() {
         }),
         "the fixture rejected the initial route offer to node A"
     );
-    net.stop_node("b", NS_B);
-    start_node(&mut net, "b", NS_B);
+    restart_node(&mut net, "b", NS_B);
     wait_for(
         &net,
         "node B to re-establish with the route offer pointed at node A",
@@ -5668,8 +5731,7 @@ fn a_recipients_route_follows_its_effective_gateway_to_a_standby() {
 
     // Node B's last netmap fetch predates node C and the re-pointed route
     // alike; the same restart-to-refresh pattern every routing row uses.
-    net.stop_node("b", NS_B);
-    start_node(&mut net, "b", NS_B);
+    restart_node(&mut net, "b", NS_B);
     wait_for(
         &net,
         "node B to establish a session with the standby gateway",
@@ -6821,6 +6883,7 @@ fn one_gateway_serves_a_subnet_and_exit_without_combining_client_consent() {
     config.push_str("\n[aven]\nforwarding = false\n");
     std::fs::write(&config_path, config).expect("disable local forwarding");
     start_node(&mut net, "a", NS_A);
+    wait_for_control_sync(&net, "a", NS_A);
     wait_for(
         &net,
         "Gateway local refusal after crash",

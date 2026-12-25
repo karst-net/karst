@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/mlkem"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -416,6 +417,57 @@ func relayRow(address string, key []byte) *proto.KarstEstavelle {
 	}
 }
 
+// openMemoryDB opens the fixture's in-memory, shared-cache database with a
+// single pooled connection, and pins a second, idle connection to it for the
+// life of the process.
+//
+// **The pin is what keeps the data.** SQLite frees an in-memory database the
+// moment its last connection closes, and database/sql closes a connection
+// whenever a transaction's context ends before the transaction does: the
+// sqlite3 driver cannot reset a session, so the pool discards the connection
+// rather than reuse it. Every ctx-bound write in node.Store is such a
+// transaction (GORM wraps each one), and the netmap handler makes several
+// with the stream's context. A node killed mid-request ends that context, the
+// pool's only connection goes, and the next query opens a fresh, empty
+// database: every node is then unknown, IdentityLookup returns nil, and
+// every reconnect is refused as "handshake failed". That is the end-to-end
+// shard 3 failure where node B, restarted right after a route offer pushed it
+// a netmap, could never sync again. Production runs on Postgres and is not
+// affected; the pinned connection holds no transaction, so it takes no lock.
+func openMemoryDB(name string) (*gorm.DB, error) {
+	dsn := "file:" + name + "?mode=memory&cache=shared"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		return nil, fmt.Errorf("db: %w", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	keeper, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		return nil, fmt.Errorf("db keeper: %w", err)
+	}
+	keeperDB, err := keeper.DB()
+	if err != nil {
+		return nil, fmt.Errorf("db keeper: %w", err)
+	}
+	pinned, err := keeperDB.Conn(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("db keeper: %w", err)
+	}
+	memoryDBPins.Lock()
+	memoryDBPins.conns = append(memoryDBPins.conns, pinned)
+	memoryDBPins.Unlock()
+	return db, nil
+}
+
+// memoryDBPins holds openMemoryDB's pinned connections, so nothing can
+// collect or close them while the fixture runs.
+var memoryDBPins struct {
+	sync.Mutex
+	conns []*sql.Conn
+}
+
 func buildNetmapServer(preload int, dnsZone string, sshPolicy string, gatewayVerification ...bool) (*router, error) {
 	// This in-memory, shared-cache database now takes real concurrent
 	// write traffic it did not before — every connected node's session
@@ -429,13 +481,9 @@ func buildNetmapServer(preload int, dnsZone string, sshPolicy string, gatewayVer
 	// but a single connection removes a genuine, if smaller, risk for free:
 	// a handful of local test nodes have no concurrency worth pooling for,
 	// and production runs on Postgres, which has no equivalent constraint.
-	db, err := gorm.Open(sqlite.Open("file:karst-testserver?mode=memory&cache=shared"),
-		&gorm.Config{Logger: logger.Discard})
+	db, err := openMemoryDB("karst-testserver")
 	if err != nil {
-		return nil, fmt.Errorf("db: %w", err)
-	}
-	if sqlDB, err := db.DB(); err == nil {
-		sqlDB.SetMaxOpenConns(1)
+		return nil, err
 	}
 	nodes, err := node.NewStore(db)
 	if err != nil {
