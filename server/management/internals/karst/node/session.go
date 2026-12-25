@@ -211,8 +211,8 @@ func (s *Store) ConnectedHandles(handles []string) (map[string]struct{}, error) 
 // made no request for [ResponsiveWithin].
 //
 // An open session alone does not show that a device is still there. One that
-// loses power or its network says nothing, and a reverse proxy in front of this
-// server keeps its own connection open, so the session does not end either.
+// loses power or its network says nothing, so its session stays open until the
+// control service notices.
 func (s *Store) RespondingHandles(handles []string) (map[string]struct{}, error) {
 	return s.connectedHandles(handles, s.db.Where("last_seen_at > ?", time.Now().UTC().Add(-ResponsiveWithin)))
 }
