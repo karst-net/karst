@@ -219,6 +219,11 @@ func (p *Policy) HTTPClient(tlsConfig *tls.Config, timeout time.Duration) *http.
 	}
 }
 
+// HTTPSOnly wraps next so that it refuses any request that is not https,
+// for clients that are built elsewhere (client-go builds its own transport)
+// but should keep HTTPClient's https-only rule.
+func HTTPSOnly(next http.RoundTripper) http.RoundTripper { return httpsOnly{next} }
+
 type httpsOnly struct{ next http.RoundTripper }
 
 func (h httpsOnly) RoundTrip(req *http.Request) (*http.Response, error) {

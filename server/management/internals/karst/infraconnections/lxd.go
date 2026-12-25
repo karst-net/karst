@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/netbirdio/netbird/management/internals/karst/cloudcatalog"
@@ -64,20 +63,9 @@ func validateLXDSecret(raw []byte) error {
 }
 
 // lxdBaseURL checks a connection's address and returns it without a
-// trailing slash, ready for "/1.0" to be appended. The address is
-// tenant-supplied, so it must be https (LXD's API is only served over TLS
-// anyway), name a host, and carry nothing but a scheme, host and optional
-// port: no credentials, path, query or fragment that could change where
-// the request goes or what it asks for.
+// trailing slash, ready for "/1.0" to be appended. See httpsHostURL.
 func lxdBaseURL(address string) (string, error) {
-	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" {
-		return "", fmt.Errorf("lxd secret: address must be an https URL such as https://lxd.example:8443")
-	}
-	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
-		return "", fmt.Errorf("lxd secret: address must be only https://host[:port], with no path, query or credentials")
-	}
-	return "https://" + u.Host, nil
+	return httpsHostURL("lxd secret", "https://lxd.example:8443", address)
 }
 
 // lxdTimeout bounds one discovery request. Discovery runs inside an API

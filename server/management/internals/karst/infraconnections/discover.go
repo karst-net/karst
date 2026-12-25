@@ -159,9 +159,9 @@ func (s *Store) Discover(ctx context.Context, id string) ([]DiscoveredResource, 
 		regions, discoverErr = discoverCloudRegions(ctx, account.Type, account.Secret, account.Mode)
 		out = toResources(regions)
 	case TypeKubernetes:
-		out, discoverErr = discoverKubernetes(ctx, account.Secret)
+		out, discoverErr = discoverKubernetes(ctx, account.Secret, s.egress)
 	case TypeNomad:
-		out, discoverErr = discoverNomad(ctx, account.Secret)
+		out, discoverErr = discoverNomad(ctx, account.Secret, s.egress)
 	case TypeLXD:
 		out, discoverErr = discoverLXD(ctx, account.Secret, s.egress)
 	default:
