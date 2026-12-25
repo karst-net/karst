@@ -2460,7 +2460,12 @@ components:
     Flow:
       type: object
       required: [source, destination, protocol, ports]
-      properties: {source: {type: string}, destination: {type: string}, protocol: {type: string}, ports: {type: string}}
+      properties:
+        source: {type: string, description: A node handle.}
+        destination: {type: string, description: 'A node handle, "*" for every node, or a network behind an Aven in CIDR form.'}
+        protocol: {type: string}
+        ports: {type: string}
+        aven: {type: string, description: Handle of the only Aven that may forward to this network. Absent where any Aven that serves it may.}
     SshGrant:
       type: object
       description: 'An "ssh" rule''s effect, described the way the console renders it — "SSH access granted: principal → target" — rather than as a host:port flow, since ssh gating has no ports or protocol of its own (plans/phase-6/07-acl-gated-ssh.md §3.1).'

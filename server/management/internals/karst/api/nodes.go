@@ -4886,8 +4886,12 @@ type policyFlow struct {
 	Destination string `json:"destination"`
 	Protocol    string `json:"protocol"`
 	Ports       string `json:"ports"`
+	// Aven is set where Destination is a network that only it may forward to.
+	Aven string `json:"aven,omitempty"`
 }
 
+// compiledFlows lists what each node may reach: devices, and the networks
+// behind Avens, which have no device of their own to name.
 func compiledFlows(document *karstpolicy.Document, nodes []karstpolicy.Node) (map[string]policyFlow, error) {
 	flows := make(map[string]policyFlow)
 	for _, source := range nodes {
@@ -4896,14 +4900,14 @@ func compiledFlows(document *karstpolicy.Document, nodes []karstpolicy.Node) (ma
 			return nil, err
 		}
 		for _, rule := range filter.Rules {
-			for _, destination := range rule.Dsts {
+			for _, destination := range append(append([]string{}, rule.Dsts...), rule.DstCidrs...) {
 				for _, port := range rule.Ports {
 					ports := strconv.FormatUint(uint64(port.First), 10)
 					if port.Last != port.First {
 						ports += "-" + strconv.FormatUint(uint64(port.Last), 10)
 					}
-					flow := policyFlow{Source: source.Handle, Destination: destination, Protocol: "tcp", Ports: ports}
-					flows[flow.Source+"\x00"+flow.Destination+"\x00"+flow.Protocol+"\x00"+flow.Ports] = flow
+					flow := policyFlow{Source: source.Handle, Destination: destination, Protocol: "tcp", Ports: ports, Aven: rule.Provenance.Aven}
+					flows[flow.Source+"\x00"+flow.Destination+"\x00"+flow.Protocol+"\x00"+flow.Ports+"\x00"+flow.Aven] = flow
 				}
 			}
 		}
@@ -4926,10 +4930,10 @@ func diffFlows(old, next map[string]policyFlow) (added, removed []policyFlow) {
 		}
 	}
 	sort.Slice(added, func(i, j int) bool {
-		return added[i].Source+added[i].Destination+added[i].Ports < added[j].Source+added[j].Destination+added[j].Ports
+		return added[i].Source+added[i].Destination+added[i].Ports+added[i].Aven < added[j].Source+added[j].Destination+added[j].Ports+added[j].Aven
 	})
 	sort.Slice(removed, func(i, j int) bool {
-		return removed[i].Source+removed[i].Destination+removed[i].Ports < removed[j].Source+removed[j].Destination+removed[j].Ports
+		return removed[i].Source+removed[i].Destination+removed[i].Ports+removed[i].Aven < removed[j].Source+removed[j].Destination+removed[j].Ports+removed[j].Aven
 	})
 	return added, removed
 }

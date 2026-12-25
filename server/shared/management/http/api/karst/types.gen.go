@@ -3213,10 +3213,16 @@ type FirstRunState struct {
 
 // Flow defines model for Flow.
 type Flow struct {
+	// Aven Handle of the only Aven that may forward to this network. Absent where any Aven that serves it may.
+	Aven *string `json:"aven,omitempty"`
+
+	// Destination A node handle, "*" for every node, or a network behind an Aven in CIDR form.
 	Destination string `json:"destination"`
 	Ports       string `json:"ports"`
 	Protocol    string `json:"protocol"`
-	Source      string `json:"source"`
+
+	// Source A node handle.
+	Source string `json:"source"`
 }
 
 // GroupLocation defines model for GroupLocation.

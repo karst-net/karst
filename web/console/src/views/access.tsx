@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { Dialog, Observed } from "@karst-net/ui";
 import { api, ApiError, type Group } from "../api";
 import { Failure, Notice, Rows, useResource } from "../common";
-import { type AccessDocument, type AccessGrant, isManagedExit, recordingChanges, withGrant, withoutGrant } from "../access-model";
+import { type AccessDocument, type AccessGrant, describeFlow, isManagedExit, networkName, recordingChanges, withGrant, withoutGrant } from "../access-model";
 
 export function GroupPicker({ label, groups, value, onChange }: { label: string; groups: Group[]; value: string[]; onChange: (value: string[]) => void }) {
   return <fieldset><legend>{label}</legend>{groups.map(group => <label key={group.id}><input type="checkbox" checked={value.includes(group.id)} onChange={event => onChange(event.target.checked ? [...value, group.id] : value.filter(id => id !== group.id))} />{group.name}</label>)}{value.filter(id => !groups.some(group => group.id === id)).map(id => <label key={id}><input type="checkbox" checked onChange={() => onChange(value.filter(value => value !== id))} />Unavailable group — uncheck to remove</label>)}{groups.length === 0 && <p>Create a group first.</p>}</fieldset>;
@@ -51,7 +51,8 @@ export function Access() {
   }, [resource.value]);
   const allGroups = groups.value ?? [];
   const names = (ids: string[]) => ids.map(id => allGroups.find(g => g.id === id)?.name ?? "Unavailable group").join(", ");
-  const describe = (grant: AccessGrant) => [...(grant.target_groups?.length ? [names(grant.target_groups)] : []), ...(grant.target_nodes ?? []).map(id => machines.value?.items.find(n => n.handle === id)?.name ?? "Unavailable device"), ...(grant.networks ?? []).map(network => network === "0.0.0.0/0" ? "Internet (IPv4)" : network === "::/0" ? "Internet (IPv6)" : network)].join(", ");
+  const deviceName = (handle: string) => machines.value?.items.find(n => n.handle === handle)?.name ?? handle;
+  const describe = (grant: AccessGrant) => [...(grant.target_groups?.length ? [names(grant.target_groups)] : []), ...(grant.target_nodes ?? []).map(id => machines.value?.items.find(n => n.handle === id)?.name ?? "Unavailable device"), ...(grant.networks ?? []).map(networkName)].join(", ");
   // "Unavailable" is a claim about the Aven, so not before the names are known.
   const avenName = (grant: AccessGrant) => machines.value ? machines.value.items.find(n => n.handle === grant.aven)?.name ?? "an unavailable Aven" : "one Aven";
   const preview = async (candidate: AccessDocument) => {
@@ -124,8 +125,8 @@ export function Access() {
     </form></Dialog>}
     {review && <Dialog open title="Review access changes" onClose={() => { if (!busy) setReview(undefined); }}>
       {document.ssh === undefined && !document.grants?.some(grant => grant.ssh) && (review.document.ssh !== undefined || review.document.grants?.some(grant => grant.ssh)) && <p role="alert">This activates the additional SSH gate for the account. Previously permitted SSH connections will stop working unless an explicit SSH permission also allows them.</p>}
-      <p>{review.preview.added.length} connections added; {review.preview.removed.length} removed.</p>
-      <ul>{review.preview.added.map((flow, i) => <li key={`a${i}`}>Allow {flow.source} to {flow.destination}, ports {flow.ports}</li>)}{review.preview.removed.map((flow, i) => <li key={`r${i}`}>Remove {flow.source} to {flow.destination}, ports {flow.ports}</li>)}</ul>
+      <p>{review.preview.added.length} connections added; {review.preview.removed.length} removed, for the devices in these groups now. Devices that join a group later get its access too.</p>
+      <ul>{review.preview.added.map((flow, i) => <li key={`a${i}`}>Allow {describeFlow(flow, deviceName)}</li>)}{review.preview.removed.map((flow, i) => <li key={`r${i}`}>Remove {describeFlow(flow, deviceName)}</li>)}</ul>
       <p>{review.preview.ssh_added?.length ?? 0} SSH permissions added; {review.preview.ssh_removed?.length ?? 0} removed.</p>
       {reviewed && (reviewed.recorded.length > 0 || reviewed.stopped.length > 0) && <ul aria-label="Recording changes">
         {reviewed.recorded.map(grant => <li key={grant.id}>Record the destinations {names(grant.source_groups)} reach under {grant.name}: {describe(grant)}{grant.aven && <>, only through {avenName(grant)}</>}</li>)}

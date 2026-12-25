@@ -1205,6 +1205,73 @@ func TestPolicyPreviewSendsEmptyListsNotNull(t *testing.T) {
 	require.JSONEq(t, `{"added":[],"removed":[],"ssh_added":[],"ssh_removed":[]}`, response.Body.String())
 }
 
+type savedPolicy struct {
+	scanPolicy
+	document string
+}
+
+func (p savedPolicy) Current(context.Context) (*karstpolicy.Version, error) {
+	return &karstpolicy.Version{Version: 1, Document: p.document}, nil
+}
+
+// Network access used to be missing, so an administrator could give a group
+// the Internet and be told that no connections were added.
+func TestPolicyPreviewDescribesNetworks(t *testing.T) {
+	const acl = `{"action":"accept","src":["laptop"],"dst":["server:22"]}`
+	document := func(rules string) string { return `{"acls":[` + acl + rules + `]}` }
+	subnet := policyFlow{Source: "laptop", Destination: "10.77.5.0/24", Protocol: "tcp", Ports: "443"}
+	internet := policyFlow{Source: "laptop", Destination: "0.0.0.0/0", Protocol: "tcp", Ports: "0-65535"}
+	const subnetRule = `,{"action":"accept","src":["laptop"],"dst":["10.77.5.0/24:443"]}`
+	const internetRule = `,{"action":"accept","src":["laptop"],"dst":["0.0.0.0/0:*"]}`
+	for name, tc := range map[string]struct {
+		current, candidate string
+		added, removed     []policyFlow
+	}{
+		"add a subnet":           {document(""), document(subnetRule), []policyFlow{subnet}, []policyFlow{}},
+		"add the Internet":       {document(""), document(internetRule), []policyFlow{internet}, []policyFlow{}},
+		"remove the Internet":    {document(internetRule), document(""), []policyFlow{}, []policyFlow{internet}},
+		"swap one for the other": {document(subnetRule), document(internetRule), []policyFlow{internet}, []policyFlow{subnet}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			router := mux.NewRouter()
+			RegisterEndpoints(fakeNodes{"laptop": {Handle: "laptop"}, "server": {Handle: "server"}}, fakePeers{{Key: "laptop", UserID: "user-a"}, {Key: "server", UserID: "user-a"}}, nil, nil, savedPolicy{document: tc.current}, nil, nil, nil, nil, scanPermissions{role: types.UserRoleOwner}, nil, nil, nil, "", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, router)
+			body, err := json.Marshal(map[string]string{"document": tc.candidate})
+			require.NoError(t, err)
+			req := nbcontext.SetUserAuthInRequest(httptest.NewRequest(http.MethodPost, "/karst/v1/policy/preview", strings.NewReader(string(body))), auth.UserAuth{AccountId: "account-a", UserId: "user-a"})
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, req)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var result struct{ Added, Removed []policyFlow }
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+			require.Equal(t, tc.added, result.Added)
+			require.Equal(t, tc.removed, result.Removed)
+		})
+	}
+}
+
+// Moving a grant to another Aven changes who carries the traffic, so it must
+// not look like no change.
+func TestCompiledFlowsNameTheAvenOfAGrant(t *testing.T) {
+	nodes := []karstpolicy.Node{{Handle: "laptop", GroupIDs: []string{"staff"}}, {Handle: "aven-a"}, {Handle: "aven-b"}}
+	flows := func(aven string) map[string]policyFlow {
+		result, err := compiledFlows(&karstpolicy.Document{
+			ACLs:   []karstpolicy.Rule{{Action: "accept", Src: []string{"laptop"}, Dst: []string{"aven-a:22"}}},
+			Grants: []karstpolicy.Grant{{ID: "exit", Name: "Internet", SourceGroups: []string{"staff"}, Networks: []string{"0.0.0.0/0"}, Ports: "443", Aven: aven}},
+		}, nodes)
+		require.NoError(t, err)
+		return result
+	}
+	through := func(aven string) []policyFlow {
+		return []policyFlow{{Source: "laptop", Destination: "0.0.0.0/0", Protocol: "tcp", Ports: "443", Aven: aven}}
+	}
+	added, removed := diffFlows(flows("aven-a"), flows("aven-b"))
+	require.Equal(t, through("aven-b"), added)
+	require.Equal(t, through("aven-a"), removed)
+	added, removed = diffFlows(flows("aven-a"), flows(""))
+	require.Equal(t, through(""), added)
+	require.Equal(t, through("aven-a"), removed)
+}
+
 func TestBedrockEnforcingStaleacknowledgmentReturnsConflict(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:api-bedrock-409?mode=memory&cache=shared"), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)

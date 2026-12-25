@@ -3,7 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { isManagedExit, managedExitPrefix, recordingChanges, withGrant, withoutGrant, type AccessDocument, type AccessGrant } from "./access-model";
+import { describeFlow, isManagedExit, managedExitPrefix, recordingChanges, withGrant, withoutGrant, type AccessDocument, type AccessGrant } from "./access-model";
 const grant: AccessGrant = { id: "one", name: "Engineering web", source_groups: ["stable-id"], target_groups: ["servers"], ports: "443" };
 
 test("grant edits preserve legacy rules, memberships, bindings and empty SSH gate", () => {
@@ -52,4 +52,16 @@ test("managed exits are recognized by the server's prefix", () => {
   expect(source).toContain(`fmt.Sprintf("${managedExitPrefix}%s-%d", service.ID, i)`);
   expect(isManagedExit(`${managedExitPrefix}eu`)).toBe(true);
   expect(isManagedExit("eu")).toBe(false);
+});
+
+test("a previewed connection reads as names, networks and ports", () => {
+  const slashed = "jiz39/brF0v9wwPnznpb0z56t387p0Jg6F+nvVuEyDM=";
+  const name = (handle: string) => ({ laptop: "Ana's laptop", [slashed]: "build server", exit: "Denver Aven" })[handle] ?? handle;
+  const flow = { source: "laptop", destination: "10.77.5.0/24", protocol: "tcp", ports: "443" };
+  expect(describeFlow(flow, name)).toBe("Ana's laptop to 10.77.5.0/24, port 443");
+  expect(describeFlow({ ...flow, destination: "0.0.0.0/0", ports: "0-65535", aven: "exit" }, name)).toBe("Ana's laptop to Internet (IPv4), all ports, only through Denver Aven");
+  expect(describeFlow({ ...flow, destination: "::/0", ports: "80-90" }, name)).toBe("Ana's laptop to Internet (IPv6), ports 80-90");
+  expect(describeFlow({ ...flow, destination: slashed }, name)).toBe("Ana's laptop to build server, port 443");
+  expect(describeFlow({ ...flow, destination: "*" }, name)).toBe("Ana's laptop to every device, port 443");
+  expect(describeFlow({ ...flow, source: "gone" }, name)).toContain("gone to");
 });
