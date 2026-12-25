@@ -58,7 +58,7 @@ func TestGatewayInventoryResolvesBothBehaviorsOncePerVisibleNode(t *testing.T) {
 		{ID: "domain", NetworkType: route.DomainNetwork},
 	}}
 	observed := time.Now().UTC()
-	h := &handler{nodes: fakeNodes{"gateway-key": {SoftwareVersion: "gateway-release", SoftwareRevision: "gateway-commit", SoftwareObservedAt: &observed, ControlCheck: karstnode.ControlCheck{Status: "incompatible", Capability: "aven_ingress_schema", RequiredSchema: 1, ObservedAt: &observed}}, "hidden-key": {SoftwareVersion: "hidden-release"}}, routes: sources, peers: fakePeers{{ID: "node-a", Key: "gateway-key", Name: "Combined Gateway", Status: &peer.PeerStatus{Connected: true}}, {ID: "unused-node", Name: "unused"}}}
+	h := &handler{nodes: fakeNodes{"gateway-key": {SoftwareVersion: "gateway-release", SoftwareRevision: "gateway-commit", SoftwareObservedAt: &observed, ControlCheck: karstnode.ControlCheck{Status: "incompatible", Capability: "aven_ingress_schema", RequiredSchema: 1, ObservedAt: &observed}}, "hidden-key": {SoftwareVersion: "hidden-release"}}, routes: sources, peers: fakePeers{{ID: "node-a", Key: "gateway-key", Name: "Combined Gateway"}, {ID: "unused-node", Name: "unused"}}}
 	w := gatewayRequest(h)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
@@ -76,7 +76,6 @@ func TestGatewayInventoryResolvesBothBehaviorsOncePerVisibleNode(t *testing.T) {
 	require.Equal(t, "aven_ingress_schema", string(*node.ControlCheck.Capability))
 	require.True(t, node.ControlCheck.ObservedAt.Equal(observed))
 	require.NotContains(t, w.Body.String(), "hidden-release")
-	require.True(t, node.ControlConnected)
 	require.Equal(t, "unreported", node.ForwardingReadiness)
 	require.Len(t, node.Offers, 3, "duplicate routing-group membership must not duplicate offers")
 	require.Equal(t, "default_ipv4", node.Offers[0].Kind)
@@ -104,6 +103,46 @@ func TestGatewayInventoryPreservesPermissionsAndFailsExplicitlyWithoutSources(t 
 	require.Equal(t, http.StatusPreconditionFailed, gatewayRequest(h).Code)
 }
 
+type respondingNodes struct {
+	fakeNodes
+	responding map[string]struct{}
+	err        error
+}
+
+func (n respondingNodes) RespondingHandles([]string) (map[string]struct{}, error) {
+	return n.responding, n.err
+}
+
+// The peer record's own status never changes for a Karst node, so it must not
+// decide either way.
+func TestAvenInventoryTakesConnectionFromTheControlChannel(t *testing.T) {
+	nodes := respondingNodes{responding: map[string]struct{}{"key-up": {}}}
+	subnet := netip.MustParsePrefix("10.0.0.0/8")
+	h := &handler{
+		nodes: &nodes,
+		routes: gatewaySources{t: t, routes: []*route.Route{
+			{ID: "up", NetworkType: route.IPv4Network, Network: subnet, Peer: "up", Enabled: true},
+			{ID: "down", NetworkType: route.IPv4Network, Network: subnet, Peer: "down", Enabled: true},
+		}},
+		peers: fakePeers{
+			{ID: "up", Key: "key-up", Status: &peer.PeerStatus{Connected: false}},
+			{ID: "down", Key: "key-down", Status: &peer.PeerStatus{Connected: true}},
+		},
+	}
+	w := gatewayRequest(h)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var got avenInventory
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	connected := map[string]bool{}
+	for _, aven := range got.Avens {
+		connected[aven.NodeID] = aven.ControlConnected
+	}
+	require.Equal(t, map[string]bool{"up": true, "down": false}, connected)
+
+	nodes.err = fmt.Errorf("database unavailable")
+	require.Equal(t, http.StatusInternalServerError, gatewayRequest(h).Code, "an unknown state must not read as disconnected")
+}
+
 type fakeGatewayTelemetry struct {
 	byRoute map[string]routetelemetry.StoredRouteBytes
 	err     error
@@ -122,7 +161,7 @@ func (f fakeGatewayTelemetry) LatestByAven(ctx context.Context, accountID string
 	for id, row := range rows {
 		reports[id] = routetelemetry.StoredAvenHealth{ForwardingActive: row.ForwardingActive, ReadinessReported: true}
 	}
-	return map[string]map[string]routetelemetry.StoredAvenHealth{"node-a": reports}, err
+	return map[string]map[string]routetelemetry.StoredAvenHealth{"key-a": reports}, err
 }
 
 func TestGatewayInventoryJoinsForwardingReadinessByResourceIDNotRouteRow(t *testing.T) {
@@ -137,7 +176,7 @@ func TestGatewayInventoryJoinsForwardingReadinessByResourceIDNotRouteRow(t *test
 	}}
 	h := &handler{
 		routes: sources,
-		peers:  fakePeers{{ID: "node-a", Name: "Combined Gateway", Status: &peer.PeerStatus{Connected: true}}},
+		peers:  fakePeers{{ID: "node-a", Key: "key-a", Name: "Combined Gateway"}},
 		routeTelemetry: fakeGatewayTelemetry{byRoute: map[string]routetelemetry.StoredRouteBytes{
 			"office": {ForwardingActive: true},
 			"exit":   {ForwardingActive: false},
@@ -173,7 +212,7 @@ func TestGatewayInventoryFailsExplicitlyWhenRouteTelemetryErrors(t *testing.T) {
 	}}
 	h := &handler{
 		routes:         sources,
-		peers:          fakePeers{{ID: "node-a", Name: "Combined Gateway"}},
+		peers:          fakePeers{{ID: "node-a", Key: "key-a", Name: "Combined Gateway"}},
 		routeTelemetry: fakeGatewayTelemetry{err: fmt.Errorf("route telemetry store unavailable")},
 	}
 	require.Equal(t, http.StatusInternalServerError, gatewayRequest(h).Code)
@@ -195,7 +234,7 @@ func TestGatewayInventoryDoesNotCopyOneCandidatesReadinessToAnother(t *testing.T
 	sources := gatewaySources{t: t, groups: []*types.Group{{ID: "ha", Peers: []string{"node-a", "node-b"}}}, routes: []*route.Route{
 		{ID: "office", NetworkType: route.IPv4Network, Network: netip.MustParsePrefix("10.0.0.0/8"), PeerGroups: []string{"ha"}, Enabled: true},
 	}}
-	h := &handler{routes: sources, peers: fakePeers{{ID: "node-a"}, {ID: "node-b"}}, routeTelemetry: fakeGatewayTelemetry{byRoute: map[string]routetelemetry.StoredRouteBytes{"office": {ForwardingActive: true}}}}
+	h := &handler{routes: sources, peers: fakePeers{{ID: "node-a", Key: "key-a"}, {ID: "node-b", Key: "key-b"}}, routeTelemetry: fakeGatewayTelemetry{byRoute: map[string]routetelemetry.StoredRouteBytes{"office": {ForwardingActive: true}}}}
 	w := gatewayRequest(h)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var got avenInventory

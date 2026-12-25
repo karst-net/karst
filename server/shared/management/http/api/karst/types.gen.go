@@ -2431,8 +2431,10 @@ type AvenInventorySchemaVersion int
 // AvenNode defines model for AvenNode.
 type AvenNode struct {
 	// ControlCheck Last actual control-server capability check. Accepted means a netmap was built; it does not establish client application or data-plane compatibility. Missing means unknown. Independent of software report freshness.
-	ControlCheck     *NodeControlCheck `json:"control_check,omitempty"`
-	ControlConnected bool              `json:"control_connected"`
+	ControlCheck *NodeControlCheck `json:"control_check,omitempty"`
+
+	// ControlConnected Whether the node has a control-channel session and made a request on it in the last 3 minutes. A node that vanishes without disconnecting can show as connected for that long.
+	ControlConnected bool `json:"control_connected"`
 
 	// ForwardingReadiness Aggregated across this node's own offers, degraded-first.
 	ForwardingReadiness AvenNodeForwardingReadiness `json:"forwarding_readiness"`

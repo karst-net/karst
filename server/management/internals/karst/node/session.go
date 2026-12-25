@@ -84,6 +84,11 @@ const SessionRetention = 90 * 24 * time.Hour
 // window, so a truly offline gateway is unaffected by it.
 const ConnectedGracePeriod = 15 * time.Second
 
+// ResponsiveWithin is how recently a device must have made a request to count
+// for [Store.RespondingHandles]. karstd makes one every 60 seconds at most, and
+// may spend another 30 on one that fails, so this allows for one lost request.
+const ResponsiveWithin = 3 * time.Minute
+
 // OpenSession records a device attaching, returning the row id to close it
 // with. addr may be a host:port — the port is dropped.
 func (s *Store) OpenSession(handle, addr string, at time.Time) (uint64, error) {
@@ -199,11 +204,25 @@ func (s *Store) RecoverSessions(now time.Time) (recovered int64, pruned int64, e
 // serves withdrawn and never automatically restored — exactly the "route
 // flapping" plan §7 step 4 requires this feature not to cause.
 func (s *Store) ConnectedHandles(handles []string) (map[string]struct{}, error) {
+	return s.connectedHandles(handles, s.db)
+}
+
+// RespondingHandles is [Store.ConnectedHandles] without the devices that have
+// made no request for [ResponsiveWithin].
+//
+// An open session alone does not show that a device is still there. One that
+// loses power or its network says nothing, so its session stays open until the
+// control service notices.
+func (s *Store) RespondingHandles(handles []string) (map[string]struct{}, error) {
+	return s.connectedHandles(handles, s.db.Where("last_seen_at > ?", time.Now().UTC().Add(-ResponsiveWithin)))
+}
+
+func (s *Store) connectedHandles(handles []string, sessions *gorm.DB) (map[string]struct{}, error) {
 	if len(handles) == 0 {
 		return nil, nil
 	}
 	var rows []string
-	err := s.db.Model(&DeviceSession{}).
+	err := sessions.Model(&DeviceSession{}).
 		Distinct("handle").
 		Where("handle IN ? AND (ended_at IS NULL OR ended_at > ?)", handles, time.Now().UTC().Add(-ConnectedGracePeriod)).
 		Pluck("handle", &rows).Error
