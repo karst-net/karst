@@ -44,6 +44,12 @@ struct DaemonStatus {
     /// When control sync last succeeded — `control.last_synchronized_unix`
     /// (#657); `nil` if never, or from an agent too old to report it.
     var lastSynchronized: Date?
+    /// Networks where an Aven may record which destinations this device
+    /// reaches (ADR-0082, #813) — top-level `destinations_may_be_recorded_in`.
+    /// Empty when the field is absent: the agent leaves it out when there
+    /// are none, and an agent that predates it cannot say. "May": the device
+    /// knows that recording was asked for, not whether an Aven there reports.
+    var destinationsMayBeRecordedIn: [String] = []
 }
 
 /// One exit route offered to this device.
@@ -69,6 +75,11 @@ struct ExitOffer: Equatable {
     /// carries it, so the bare prefix lookup would name that one gateway for
     /// every exit offered.
     var gatewayName: String?
+    /// An Aven may record which destinations this device reaches through
+    /// this exit (ADR-0082, #813) —
+    /// `control.routing.routes[].destinations_may_be_recorded`. Shown
+    /// before consent.
+    var destinationsMayBeRecorded = false
 }
 
 /// Parses `status_json`'s body — the same JSON
@@ -97,6 +108,9 @@ enum StatusParser {
         }
         status.interface = object["interface"] as? String ?? ""
         status.mtu = object["mtu"] as? Int ?? 0
+        status.destinationsMayBeRecordedIn = (object["destinations_may_be_recorded_in"] as? [Any] ?? [])
+            .compactMap { $0 as? String }
+            .filter { !$0.isEmpty }
 
         // An exit offer's gateway is the peer whose allowed IPs carry the
         // offer's prefix (karstd routes it there before any consent).
@@ -136,6 +150,7 @@ enum StatusParser {
             offer.prefix = route["prefix"] as? String ?? ""
             offer.active = route["active"] as? Bool ?? false
             offer.offline = route["offline"] as? Bool ?? false
+            offer.destinationsMayBeRecorded = route["destinations_may_be_recorded"] as? Bool ?? false
             if let name = route["name"] as? String, !name.isEmpty {
                 offer.name = name
             }

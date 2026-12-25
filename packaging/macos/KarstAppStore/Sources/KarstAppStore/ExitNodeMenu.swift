@@ -58,8 +58,11 @@ enum ExitNodeMenu {
                 let pending = status.selectedExit == offer.routeID && !offer.active
                     ? (offer.offline ? " — offline" : " — connecting")
                     : ""
+                // ADR-0082 (#813): said on the item itself, so it is seen
+                // before consent, not only after.
+                let recorded = offer.destinationsMayBeRecorded ? recordedSuffix : ""
                 let item = NSMenuItem(
-                    title: "\(via) (\(offer.prefix))\(pending)",
+                    title: "\(via) (\(offer.prefix))\(pending)\(recorded)",
                     action: exitManaged ? nil : useAction,
                     keyEquivalent: ""
                 )
@@ -78,6 +81,62 @@ enum ExitNodeMenu {
         parent.submenu = submenu
         menu.addItem(NSMenuItem.separator())
         menu.addItem(parent)
+        // ADR-0082 (#813): in the menu itself rather than the submenu, on
+        // every redraw while it applies, because an administrator can ask for
+        // recording after the user consented, and in a subnet with no exit.
+        if let notice = recordingNotice(networks: status.destinationsMayBeRecordedIn) {
+            let item = NSMenuItem(title: notice, action: nil, keyEquivalent: "")
+            item.toolTip = recordingExplanation
+            menu.addItem(item)
+        }
+    }
+
+    /// Added to an offered exit's title when an Aven may record which
+    /// destinations this device reaches through it.
+    static let recordedSuffix = " — destinations may be recorded"
+
+    /// The longer form, shown as the notice's tooltip.
+    static let recordingExplanation = """
+        Your network's administrator has asked for the destinations this Mac \
+        reaches in these networks to be recorded. Where an Aven reports them, the account's \
+        owners and administrators can see each address, port and time, and \
+        through an exit the names of the sites and services used. Contents are \
+        not recorded.
+        """
+
+    /// The line that stays in the menu while an Aven may record this
+    /// device's destinations, or nil when none may. "May": the device knows
+    /// that recording was asked for, not whether an Aven there reports.
+    /// `0.0.0.0/0` and `::/0` are named once, as the internet.
+    static func recordingNotice(networks: [String]) -> String? {
+        var names: [String] = []
+        for network in networks {
+            let name = network == "0.0.0.0/0" || network == "::/0" ? "the internet" : network
+            if !names.contains(name) { names.append(name) }
+        }
+        guard !names.isEmpty else { return nil }
+        return "Destinations may be recorded: \(names.joined(separator: ", "))"
+    }
+
+    /// The question asked before consenting to `offer` — the disclosure
+    /// docs/subnet-routers-and-exit-nodes.md §3 requires, in the words that
+    /// section uses, and the recording notice when it applies (#813).
+    static func consentText(for offer: ExitOffer) -> (title: String, message: String) {
+        var message = """
+            All of this Mac's internet traffic will leave through the exit node, \
+            which can see the destinations it reaches (and the contents of anything \
+            not encrypted).
+            """
+        if offer.destinationsMayBeRecorded {
+            message += """
+                \n\nDestinations may be recorded. Your network's administrator has \
+                asked for the destinations this Mac reaches through this exit to be \
+                recorded. Where the exit node reports them, the account's owners and \
+                administrators can see each address, port and time, and the names of \
+                the sites and services used.
+                """
+        }
+        return ("Send this Mac's traffic through \(offer.gatewayName ?? "the exit node")?", message)
     }
 
     /// What an offer is called in the submenu: the route's own name when

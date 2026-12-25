@@ -151,5 +151,78 @@ try MainActor.assumeIsolated {
     namedActive.selectedExit = "or"
     precondition(titles(namedActive).contains("Exit node: aven-demo-exit-or"))
 
-    print("exit-node menu distinguishes confirmed-empty, unsynchronized, offered, and offline states, and labels each exit apart")
+    // ADR-0082 (#813): an exit that may record says so on its own item,
+    // before consent, and the networks stay listed in the menu itself.
+    let recording = StatusParser.parseJSON(#"""
+    {"interface":"karst0","peers":[],"destinations_may_be_recorded_in":["10.20.0.0/16","0.0.0.0/0","::/0"],
+     "control":{"control_synchronized":true,"routing":{"selected_exit":null,"routes":[
+      {"route_id":"or","name":"aven-demo-exit-or","prefix":"0.0.0.0/0","kind":"exit","role":"recipient","active":false,"offline":false,"destinations_may_be_recorded":true},
+      {"route_id":"va","name":"aven-demo-exit-va","prefix":"0.0.0.0/0","kind":"exit","role":"recipient","active":false,"offline":false,"destinations_may_be_recorded":false}]}}}
+    """#)
+    precondition(recording.destinationsMayBeRecordedIn == ["10.20.0.0/16", "0.0.0.0/0", "::/0"])
+    precondition(recording.exitOffers.map(\.destinationsMayBeRecorded) == [true, false])
+    let recordingTitles = titles(recording)
+    let notice = "Destinations may be recorded: 10.20.0.0/16, the internet"
+    precondition(ExitNodeMenu.recordingNotice(networks: recording.destinationsMayBeRecordedIn) == notice)
+    for expected in [
+        "aven-demo-exit-or (0.0.0.0/0)" + ExitNodeMenu.recordedSuffix,
+        "aven-demo-exit-va (0.0.0.0/0)",
+        notice,
+    ] {
+        precondition(recordingTitles.contains(expected), "missing \(expected); got: \(recordingTitles)")
+    }
+    precondition(
+        !recordingTitles.contains("aven-demo-exit-va (0.0.0.0/0)" + ExitNodeMenu.recordedSuffix),
+        "only the exit that may record says so; got: \(recordingTitles)"
+    )
+
+    // The notice sits in the menu itself, not only in the exit submenu, so it
+    // stays in view after consent.
+    let recordingMenu = NSMenu()
+    ExitNodeMenu.addItems(
+        to: recordingMenu, status: recording, exitManaged: false, target: nil,
+        useAction: #selector(DummyMenuTarget.doNothing), disableAction: #selector(DummyMenuTarget.doNothing)
+    )
+    let noticeItem = recordingMenu.items.first { $0.title == notice }
+    precondition(noticeItem != nil, "the notice must be a top-level menu item")
+    precondition(noticeItem?.action == nil, "the notice is information, not a command")
+    precondition(noticeItem?.toolTip == ExitNodeMenu.recordingExplanation)
+
+    // Active and connecting exits keep their state, then the notice.
+    var activeRecorded = DaemonStatus()
+    activeRecorded.interface = "karst0"
+    activeRecorded.exitOffers = [ExitOffer(routeID: "or", prefix: "0.0.0.0/0", active: false, name: "aven-demo-exit-or", destinationsMayBeRecorded: true)]
+    activeRecorded.selectedExit = "or"
+    activeRecorded.destinationsMayBeRecordedIn = ["0.0.0.0/0"]
+    let activeRecordedTitles = titles(activeRecorded)
+    precondition(activeRecordedTitles.contains("aven-demo-exit-or (0.0.0.0/0) — connecting" + ExitNodeMenu.recordedSuffix), "got: \(activeRecordedTitles)")
+    precondition(activeRecordedTitles.contains("Destinations may be recorded: the internet"))
+
+    // Recording in a subnet with no exit at all is still shown, and a
+    // managed device shows it too.
+    var subnetOnly = DaemonStatus()
+    subnetOnly.interface = "karst0"
+    subnetOnly.destinationsMayBeRecordedIn = ["10.20.0.0/16"]
+    precondition(titles(subnetOnly).contains("Destinations may be recorded: 10.20.0.0/16"))
+    precondition(titles(subnetOnly, exitManaged: true).contains("Destinations may be recorded: 10.20.0.0/16"))
+
+    // Nothing is said when nothing may be recorded, or by an older agent.
+    precondition(ExitNodeMenu.recordingNotice(networks: []) == nil)
+    precondition(legacy.destinationsMayBeRecordedIn.isEmpty)
+    precondition(several.exitOffers.allSatisfy { !$0.destinationsMayBeRecorded })
+    precondition(
+        !severalTitles.contains { $0.hasPrefix("Destinations may be recorded") || $0.hasSuffix(ExitNodeMenu.recordedSuffix) },
+        "got: \(severalTitles)"
+    )
+
+    // The question before consent adds the notice only for an exit that may
+    // record, and keeps the disclosure every exit gets.
+    let recordedText = ExitNodeMenu.consentText(for: recording.exitOffers[0])
+    let plainText = ExitNodeMenu.consentText(for: recording.exitOffers[1])
+    precondition(recordedText.message.contains("Destinations may be recorded."))
+    precondition(!plainText.message.contains("recorded"))
+    precondition(recordedText.message.hasPrefix(plainText.message))
+    precondition(plainText.message.contains("which can see the destinations it reaches"))
+
+    print("exit-node menu distinguishes confirmed-empty, unsynchronized, offered, and offline states, labels each exit apart, and says where destinations may be recorded")
 }
