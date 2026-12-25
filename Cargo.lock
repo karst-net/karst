@@ -2053,9 +2053,12 @@ dependencies = [
 name = "karst-noise"
 version = "0.0.0"
 dependencies = [
+ "hex",
  "hkdf",
  "karst-crypto",
  "karst-proto",
+ "serde",
+ "serde_json",
  "sha2",
  "zeroize",
 ]
