@@ -78,6 +78,15 @@ func (m *managerImpl) ValidateUserPermissions(
 		return false, ctx, err
 	}
 
+	// ADR-0037 cross-tenant access is view-only. The auth middleware already
+	// refuses writes made through the ?account= override; this keeps any
+	// non-Read check made on that caller's behalf denied as well, so a GET
+	// handler that asks for Create, Update or Delete cannot be satisfied by
+	// a role the caller holds somewhere else.
+	if operation != operations.Read && isChildAccountActor(ctx, userID) {
+		return false, ctxEnriched, nil
+	}
+
 	// Service users resolve through their role like every other user. An
 	// earlier blanket "service users may Read anything" shortcut here ran
 	// before the role lookup, so it overrode every explicit Read deny a
@@ -93,6 +102,16 @@ func (m *managerImpl) ValidateUserPermissions(
 	}
 
 	return m.ValidateRoleModuleAccess(ctx, accountID, role, module, operation), ctxEnriched, nil
+}
+
+// isChildAccountActor reports whether ctx carries an ADR-0037 child-account
+// request made by userID.
+func isChildAccountActor(ctx context.Context, userID string) bool {
+	userAuth, err := nbcontext.GetUserAuthFromContext(ctx)
+	if err != nil {
+		return false
+	}
+	return userAuth.IsChild && userAuth.UserId == userID
 }
 
 // domainDelegableModules are the only modules a mesh-domain admin binding

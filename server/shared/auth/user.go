@@ -15,6 +15,11 @@ type UserAuth struct {
 	Invited bool
 	// Indicates whether this is a child account
 	IsChild bool
+	// HomeAccountId is the account the caller authenticated into, set only
+	// when IsChild is true (an ADR-0037 ?account= override): AccountId is
+	// then the account being viewed, and this records where the real actor,
+	// UserId, comes from. Empty when the token named no account.
+	HomeAccountId string
 
 	// The user id
 	UserId string
