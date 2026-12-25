@@ -172,6 +172,202 @@ fn binding_an_already_live_name_fails() {
     drop(first);
 }
 
+/// The unprivileged listener (`karstd`'s status channel) must carry traffic
+/// exactly as the admin one does — only its security descriptor differs, so
+/// a typo in that SDDL would surface here as a failed `bind`, not just as a
+/// wrong ACL.
+#[test]
+fn an_unprivileged_listener_round_trips_a_message() {
+    let path = pipe_name("unprivileged");
+    let listener = Listener::bind_unprivileged(&path).expect("bind");
+
+    let server = std::thread::spawn(move || {
+        let (mut stream, ()) = accept_within(&listener, Duration::from_secs(5)).expect("accept");
+        let mut got = [0u8; 6];
+        stream.read_exact(&mut got).expect("server read");
+        assert_eq!(&got, b"status");
+        stream.write_all(b"ok").expect("server write");
+    });
+
+    let mut client = connect_retrying(&path, Duration::from_secs(5));
+    client.write_all(b"status").expect("client write");
+    let mut got = Vec::new();
+    client.read_to_end(&mut got).expect("client read");
+    assert_eq!(got, b"ok");
+
+    server.join().expect("server thread");
+}
+
+/// Dialing a name nobody has bound must fail promptly rather than hang —
+/// `bins/karstd/src/ipc.rs::request`'s "is the daemon running?" path.
+/// `ERROR_FILE_NOT_FOUND` is one of the few Win32 codes whose
+/// `io::ErrorKind` mapping is stable enough to assert, and it is the one
+/// [`Stream::connect`] documents.
+#[test]
+fn connecting_to_an_unbound_name_fails_with_not_found() {
+    let path = pipe_name("unbound");
+    match Stream::connect(&path) {
+        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "got {e:?}"),
+        Ok(_) => panic!("connected to a pipe nobody bound"),
+    }
+}
+
+/// Dropping a listener must release its name: a `karstd` that restarts
+/// after a clean shutdown binds the same pipe name again, and a client
+/// dialing in between must see nothing there rather than a stale instance.
+#[test]
+fn a_dropped_listener_releases_its_name() {
+    let path = pipe_name("rebind");
+    drop(Listener::bind(&path).expect("first bind"));
+
+    assert!(
+        Stream::connect(&path).is_err(),
+        "connected to a listener that was already dropped"
+    );
+    let again = Listener::bind(&path).expect("rebinding a released name must succeed");
+    drop(again);
+}
+
+/// One listener serves many connections: every `accept` swaps in a fresh
+/// pipe instance for the next client. The clients here dial concurrently,
+/// so most find the single listening instance taken and must wait for the
+/// next `accept` to create another — the `ERROR_PIPE_BUSY` window
+/// [`Stream::connect`] documents and `connect_retrying` absorbs.
+#[test]
+fn one_listener_serves_several_clients_in_turn() {
+    const CLIENTS: u8 = 4;
+    let path = pipe_name("several");
+    let listener = Listener::bind(&path).expect("bind");
+
+    let server = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for _ in 0..CLIENTS {
+            let (mut stream, ()) =
+                accept_within(&listener, Duration::from_secs(10)).expect("accept");
+            let mut id = [0u8; 1];
+            stream.read_exact(&mut id).expect("server read");
+            stream
+                .write_all(&[id[0].wrapping_add(100)])
+                .expect("server write");
+            seen.push(id[0]);
+        }
+        seen.sort_unstable();
+        seen
+    });
+
+    let clients: Vec<_> = (0..CLIENTS)
+        .map(|id| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let mut client = connect_retrying(&path, Duration::from_secs(10));
+                client.write_all(&[id]).expect("client write");
+                let mut reply = Vec::new();
+                client.read_to_end(&mut reply).expect("client read");
+                assert_eq!(
+                    reply,
+                    [id.wrapping_add(100)],
+                    "client {id} got another's reply"
+                );
+            })
+        })
+        .collect();
+    for client in clients {
+        client.join().expect("client thread");
+    }
+
+    let seen = server.join().expect("server thread");
+    assert_eq!(seen, (0..CLIENTS).collect::<Vec<_>>());
+}
+
+/// The reverse of `dropping_the_server_stream_reports_eof_to_the_client`:
+/// a client that writes a request larger than the pipe's buffer and then
+/// hangs up must leave the server with every byte followed by a clean EOF.
+/// The payload spans many `ReadFile` calls and many buffer refills, so a
+/// lost tail shows up as a length mismatch.
+#[test]
+fn a_large_request_reaches_the_server_whole_before_eof() {
+    let path = pipe_name("large-request");
+    let listener = Listener::bind(&path).expect("bind");
+    let payload: Vec<u8> = (0..=250u8).cycle().take(256 * 1024).collect();
+    let expected = payload.clone();
+
+    let server = std::thread::spawn(move || {
+        let (mut stream, ()) = accept_within(&listener, Duration::from_secs(5)).expect("accept");
+        let mut got = Vec::new();
+        stream.read_to_end(&mut got).expect("server read to EOF");
+        got
+    });
+
+    let mut client = connect_retrying(&path, Duration::from_secs(5));
+    client.write_all(&payload).expect("client write");
+    drop(client);
+
+    let got = server.join().expect("server thread");
+    assert_eq!(got.len(), expected.len(), "request was truncated");
+    assert_eq!(got, expected, "request was corrupted");
+}
+
+/// An accepted stream belongs to its caller, not to the listener: shutting
+/// the listener down (as `karstd` does on exit) must not cut off a
+/// connection already being served.
+#[test]
+fn an_accepted_stream_outlives_its_listener() {
+    let path = pipe_name("outlives");
+    let listener = Listener::bind(&path).expect("bind");
+
+    let server = std::thread::spawn(move || {
+        let (mut stream, ()) = accept_within(&listener, Duration::from_secs(5)).expect("accept");
+        drop(listener);
+        let mut got = [0u8; 4];
+        stream.read_exact(&mut got).expect("server read");
+        stream.write_all(&got).expect("server write");
+    });
+
+    let mut client = connect_retrying(&path, Duration::from_secs(5));
+    client.write_all(b"ping").expect("client write");
+    let mut got = Vec::new();
+    client.read_to_end(&mut got).expect("client read");
+    assert_eq!(got, b"ping");
+
+    server.join().expect("server thread");
+}
+
+/// `set_nonblocking` exists only so `bins/karstd/src/ipc.rs` reads the same
+/// on both platforms; it must succeed either way and must not change
+/// `accept`'s never-blocking behavior or a stream's blocking reads.
+#[test]
+fn set_nonblocking_is_accepted_and_changes_nothing() {
+    let path = pipe_name("nonblocking");
+    let listener = Listener::bind(&path).expect("bind");
+    listener
+        .set_nonblocking(true)
+        .expect("listener nonblocking on");
+    listener
+        .set_nonblocking(false)
+        .expect("listener nonblocking off");
+    match listener.accept() {
+        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock, "got {e:?}"),
+        Ok(_) => panic!("accepted a connection nobody made"),
+    }
+
+    let server = std::thread::spawn(move || {
+        let (mut stream, ()) = accept_within(&listener, Duration::from_secs(5)).expect("accept");
+        stream.set_nonblocking(true).expect("stream nonblocking");
+        // Still a blocking read: the client writes only after a pause.
+        let mut got = [0u8; 2];
+        stream.read_exact(&mut got).expect("server read");
+        assert_eq!(&got, b"hi");
+    });
+
+    let mut client = connect_retrying(&path, Duration::from_secs(5));
+    client.set_nonblocking(true).expect("client nonblocking");
+    std::thread::sleep(Duration::from_millis(50));
+    client.write_all(b"hi").expect("client write");
+    drop(client);
+
+    server.join().expect("server thread");
+}
+
 /// Connect, retrying briefly: a client can race a server's `bind` (which
 /// starts listening asynchronously) in a way none of the assertions above
 /// are about, so this is test plumbing, not part of what is under test.

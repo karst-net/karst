@@ -124,3 +124,74 @@ pub fn is_restricted(path: &Path) -> io::Result<bool> {
 fn i32_of(code: u32) -> i32 {
     i32::try_from(code).unwrap_or(i32::MAX)
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{is_restricted, sys_windows, SecurityDescriptor, ADMIN_SDDL};
+
+    fn scratch_dir(case: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "karst-secure-storage-unit-{case}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        dir
+    }
+
+    /// Create `name` in a fresh scratch directory with exactly `sddl` as its
+    /// security descriptor — fixtures `icacls` cannot build, made with the
+    /// same creation call `SecureFile` uses.
+    fn file_with_sddl(case: &str, sddl: &str) -> PathBuf {
+        let path = scratch_dir(case).join("state");
+        let security = SecurityDescriptor::from_sddl(sddl).expect("parse SDDL");
+        let name = sys_windows::wide_z(&path.to_string_lossy());
+        drop(sys_windows::create_file_exclusive(&name, &security).expect("create"));
+        path
+    }
+
+    /// No DACL at all is Windows' "anyone may do anything" — Unix mode
+    /// `0777`'s counterpart, and the one case `dacl_is_broadly_accessible`
+    /// answers before looking at a single entry. Protected (`P`), so the
+    /// scratch directory's inheritable entries cannot fill it in.
+    #[test]
+    fn a_file_with_no_dacl_is_not_restricted() {
+        let path = file_with_sddl("null-dacl", "D:PNO_ACCESS_CONTROL");
+        assert!(
+            !is_restricted(&path).expect("read ACL"),
+            "a file with no DACL must not report as restricted"
+        );
+    }
+
+    /// The opposite extreme: a present but empty DACL grants nothing to
+    /// anyone (the owner can still read it back), so it is restricted.
+    #[test]
+    fn a_file_with_an_empty_dacl_is_restricted() {
+        let path = file_with_sddl("empty-dacl", "D:P");
+        assert!(
+            is_restricted(&path).expect("read ACL"),
+            "a file whose DACL grants nothing must report as restricted"
+        );
+    }
+
+    #[test]
+    fn the_admin_sddl_parses() {
+        SecurityDescriptor::from_sddl(ADMIN_SDDL).expect("admin SDDL");
+    }
+
+    #[test]
+    fn a_malformed_sddl_is_an_error() {
+        assert!(SecurityDescriptor::from_sddl("D:(A;;GA;;;not-a-sid)").is_err());
+        assert!(SecurityDescriptor::from_sddl("not sddl at all").is_err());
+    }
+
+    #[test]
+    fn wide_z_is_nul_terminated_utf16() {
+        assert_eq!(sys_windows::wide_z(""), [0]);
+        assert_eq!(sys_windows::wide_z("C:\\a"), [0x43, 0x3A, 0x5C, 0x61, 0]);
+        assert_eq!(sys_windows::wide_z("\u{1F600}"), [0xD83D, 0xDE00, 0]);
+    }
+}

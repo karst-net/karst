@@ -468,6 +468,77 @@ pub(crate) fn write(handle: &OwnedHandle, buf: &[u8]) -> io::Result<usize> {
     Ok(transferred as usize)
 }
 
+/// The DACL actually applied to `handle`'s pipe, rendered as SDDL — so a
+/// test can check what a bound pipe grants, not only what the SDDL constant
+/// it was bound from says. Test-only: nothing in the crate needs to read a
+/// descriptor back at run time.
+///
+/// # Errors
+/// An [`io::Error`] from the Win32 error if the descriptor cannot be read or
+/// rendered.
+#[cfg(test)]
+pub(crate) fn dacl_sddl(handle: &OwnedHandle) -> io::Result<String> {
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT,
+    };
+    use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+
+    let mut raw: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `handle` is live, and a server pipe handle carries
+    // `READ_CONTROL` (part of the generic read access `PIPE_ACCESS_DUPLEX`
+    // grants). `raw` is a live, uniquely borrowed output slot; every other
+    // output pointer is null, which the API documents as valid when the
+    // caller does not need that part — this asks only for the descriptor.
+    let status = unsafe {
+        GetSecurityInfo(
+            handle.raw(),
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut raw,
+        )
+    };
+    if status != 0 {
+        #[allow(clippy::cast_possible_wrap)]
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    // `GetSecurityInfo` documents `LocalFree` as the release for its
+    // descriptor, which is exactly what `SecurityDescriptor`'s `Drop` does.
+    let descriptor = SecurityDescriptor(raw);
+
+    let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let mut len = 0u32;
+    // SAFETY: `descriptor.0` is the live descriptor just returned above.
+    // `text` and `len` are live, uniquely borrowed output slots.
+    let ok = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor.0,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &raw mut text,
+            &raw mut len,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: on success `text` points at `len` UTF-16 units the API
+    // allocated, live until the `LocalFree` below.
+    let units = unsafe { std::slice::from_raw_parts(text, len as usize) };
+    let sddl = String::from_utf16_lossy(units)
+        .trim_end_matches('\0')
+        .to_owned();
+    // SAFETY: `text` was allocated by the conversion above, which documents
+    // `LocalFree` as its release, and is not used after this call.
+    unsafe {
+        let _ = LocalFree(text.cast());
+    }
+    Ok(sddl)
+}
+
 /// Encode a string as a NUL-terminated UTF-16 buffer for a `*const u16`
 /// Win32 argument.
 pub(crate) fn wide_z(s: &str) -> Vec<u16> {

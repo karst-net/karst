@@ -217,3 +217,109 @@ impl Drop for Stream {
         sys_windows::disconnect(&self.handle);
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{sys_windows, Listener, SecurityDescriptor, ADMIN_SDDL, UNPRIVILEGED_SDDL};
+
+    fn pipe_name(case: &str) -> PathBuf {
+        PathBuf::from(format!(
+            r"\\.\pipe\karst-ipc-unit-{case}-{}",
+            std::process::id()
+        ))
+    }
+
+    /// The `(rights, trustee)` pair of every allow entry in the DACL the
+    /// pending pipe instance actually carries, sorted by trustee.
+    fn allowed(listener: &Listener) -> Vec<(String, String)> {
+        let guard = listener
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sddl = sys_windows::dacl_sddl(&guard.handle).expect("read DACL");
+        let dacl = sddl
+            .split_once("D:")
+            .map_or_else(|| panic!("no DACL in {sddl:?}"), |(_, dacl)| dacl);
+        let mut entries: Vec<(String, String)> = dacl
+            .split(')')
+            .filter_map(|ace| {
+                let fields: Vec<&str> = ace.trim_start_matches('(').split(';').collect();
+                match fields.as_slice() {
+                    ["A", _flags, rights, _object, _inherited, trustee] => {
+                        Some(((*rights).to_owned(), (*trustee).to_owned()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        entries.sort_by(|a, b| a.1.cmp(&b.1));
+        entries
+    }
+
+    fn trustees(entries: &[(String, String)]) -> Vec<&str> {
+        entries
+            .iter()
+            .map(|(_, trustee)| trustee.as_str())
+            .collect()
+    }
+
+    /// `bind`'s pipe must name only `LocalSystem` and Administrators — the
+    /// whole of the "administrative access only" promise, read back from the
+    /// kernel object rather than from the constant.
+    #[test]
+    fn the_admin_pipe_grants_only_system_and_administrators() {
+        let listener = Listener::bind(&pipe_name("admin-acl")).expect("bind");
+        let entries = allowed(&listener);
+        assert_eq!(trustees(&entries), ["BA", "SY"], "DACL was {entries:?}");
+    }
+
+    /// `bind_unprivileged`'s pipe adds Authenticated Users, and gives them
+    /// less than the full control `LocalSystem` has — read/write, not the
+    /// right to change the pipe's own security.
+    #[test]
+    fn the_unprivileged_pipe_adds_authenticated_users_with_less_than_full_control() {
+        let listener = Listener::bind_unprivileged(&pipe_name("status-acl")).expect("bind");
+        let entries = allowed(&listener);
+        assert_eq!(
+            trustees(&entries),
+            ["AU", "BA", "SY"],
+            "DACL was {entries:?}"
+        );
+        let rights_of = |who: &str| {
+            entries
+                .iter()
+                .find(|(_, trustee)| trustee == who)
+                .map(|(rights, _)| rights.clone())
+        };
+        assert_ne!(
+            rights_of("AU"),
+            rights_of("SY"),
+            "Authenticated Users must not get full control: {entries:?}"
+        );
+    }
+
+    #[test]
+    fn both_sddl_constants_parse() {
+        SecurityDescriptor::from_sddl(ADMIN_SDDL).expect("admin SDDL");
+        SecurityDescriptor::from_sddl(UNPRIVILEGED_SDDL).expect("unprivileged SDDL");
+    }
+
+    #[test]
+    fn a_malformed_sddl_is_an_error() {
+        assert!(SecurityDescriptor::from_sddl("D:(A;;GA;;;not-a-sid)").is_err());
+        assert!(SecurityDescriptor::from_sddl("not sddl at all").is_err());
+    }
+
+    /// Every Win32 name argument here goes through `wide_z`: a missing NUL
+    /// would let the API read past the buffer, and a non-BMP character must
+    /// become a surrogate pair rather than be dropped.
+    #[test]
+    fn wide_z_is_nul_terminated_utf16() {
+        assert_eq!(sys_windows::wide_z(""), [0]);
+        assert_eq!(sys_windows::wide_z("ab"), [0x61, 0x62, 0]);
+        assert_eq!(sys_windows::wide_z("\u{1F600}"), [0xD83D, 0xDE00, 0]);
+    }
+}
