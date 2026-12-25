@@ -1009,8 +1009,24 @@ impl Engine {
         // access left every connection it revoked still working. The cache is
         // cheap to rebuild and the alternative is a revocation that does not
         // revoke.
-        for slot in &next.peers {
-            Self::lock(&slot.flows).clear();
+        //
+        // **Only a new policy, though.** Most reconfigurations are not one:
+        // every netmap sync lands here, `Unchanged` ones included, and so do
+        // pushes about other peers, routes and audit scopes. Clearing on those
+        // as well stalled live TCP transfers (GitHub issue #830): the reply
+        // half of a connection is permitted only by its flow, so once the
+        // table is gone the data is dropped before the receiver sees it, the
+        // receiver therefore never sends again to reopen the flow, and the
+        // connection hangs until something times out. The flow table is kept
+        // only when every input to a verdict is the same: the compiled rules,
+        // the peer each index names (rules are compiled against indices), each
+        // peer's own addresses (egress reads them), this node's addresses
+        // (which decide local delivery from forwarding) and whether it
+        // forwards at all.
+        if !Self::same_policy(&previous.config, config) {
+            for slot in &next.peers {
+                Self::lock(&slot.flows).clear();
+            }
         }
 
         // **`ssh_admissions` is deliberately NOT cleared here, unlike `flows`
@@ -1042,6 +1058,20 @@ impl Engine {
             kept,
             epoch_rotated: previous.config.psk_epoch != config.psk_epoch,
         }
+    }
+
+    /// Whether `next` gives every packet the ACL verdict `previous` gives, so
+    /// that a flow opened under one is still one the other would have opened.
+    /// See the flow-table comment in [`Self::reconfigure`].
+    fn same_policy(previous: &Config, next: &Config) -> bool {
+        previous.filter.same_rules(&next.filter)
+            && previous.addresses == next.addresses
+            && previous.aven_forwarding == next.aven_forwarding
+            && previous.peers.len() == next.peers.len()
+            && previous.peers.iter().zip(&next.peers).all(|(old, new)| {
+                old.identity_addresses == new.identity_addresses
+                    && old.public.kem_pk.to_bytes() == new.public.kem_pk.to_bytes()
+            })
     }
 
     /// Take a lock, recovering from poisoning.
