@@ -508,6 +508,20 @@ path_b() {
 
 	cd "$COMPOSE_DIR"
 
+	# The estavelle's host port is the deployer's choice (KARST_ESTAVELLE_PORT,
+	# default 443). bootstrap.sh writes it into the registry nodes dial and
+	# compose publishes it, so both have to agree with what this run was given.
+	# Checked rather than assumed: CI moved path B to 8443 and the
+	# variable never reached bootstrap.sh at all — the run passed on 443 when
+	# the runner left that port free and failed when it did not, with nothing
+	# saying the setting had been dropped.
+	local estavelle_port=${KARST_ESTAVELLE_PORT:-443}
+	assert_file_has "$COMPOSE_DIR/state/estavelles.json" "\"127.0.0.1:$estavelle_port\"" \
+		"the registry sends nodes to the estavelle on port $estavelle_port"
+	docker compose port estavelle 443 >"$WORK/.port" 2>&1 || true
+	assert_file_has "$WORK/.port" ":$estavelle_port" \
+		"compose publishes the estavelle on host port $estavelle_port"
+
 	wait_for 180 "the coordination server printed its pins" -- \
 		bash -c "docker compose logs control 2>&1 | grep -q 'karst: server KEM pin'"
 
