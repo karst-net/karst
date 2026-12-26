@@ -1,0 +1,75 @@
+name: Re-run macOS runner misses
+
+# **Main goes red when GitHub has no Mac to give it, not only when the code
+# is wrong.** macOS arm64 runners have capacity limits. When none frees up,
+# GitHub cancels the waiting job with no step run ("The job was not acquired
+# by Runner of type hosted even after multiple attempts") and marks the whole
+# run failed, even with every other job green: CI on Dec 24, 25 and 26, the
+# deliverables (#815 kept the release set assembling, but the run still
+# failed), and the Swift builds. A manual re-run passed each time.
+#
+# This re-runs such a run once it finishes, so main returns to green without
+# anyone pressing the button. `scripts/rerun-runner-misses.sh` decides, and
+# it re-runs only when every job that did not pass is one of those misses.
+# A macOS job that ran and failed, or ran past its `timeout-minutes`, is left
+# alone, and so is any run with another failure: those stay red.
+#
+# What it cannot do is stop the first attempt from showing as failed: GitHub
+# has already concluded it, and its failure notice goes out. The commit's
+# checks turn green when the re-run passes.
+#
+# At most two re-runs (attempts 2 and 3). Whether GitHub raises another
+# `workflow_run` for an attempt this workflow started is not something this
+# depends on: if it does, the cap stops a run with no Mac in sight from
+# being retried for ever; if it does not, a run gets one retry.
+#
+# Main only, and only for push, schedule and manual runs: pull requests are
+# re-run by whoever is pushing to them, and a `workflow_run` from a fork's
+# pull request must not reach a job with write access to Actions.
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+      - Build deliverables
+      - macOS App Store extension (Swift)
+      - macOS packet tunnel extension (Swift)
+      - macOS status app (Swift)
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    name: Re-run if only a runner was missing
+    if: >-
+      github.event.workflow_run.conclusion == 'failure'
+      && github.event.workflow_run.head_branch == 'main'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.run_attempt < 3
+      && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # Reading the run's jobs and requesting the re-run.
+      actions: write
+      # The "not acquired by Runner" annotation is on the job's check run.
+      checks: read
+      contents: read
+    steps:
+      # The default branch's copy of the script: a `workflow_run` job runs
+      # the default branch's workflow, never the triggering run's code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Re-run the run's runner misses
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: scripts/rerun-runner-misses.sh "$RUN_ID"
