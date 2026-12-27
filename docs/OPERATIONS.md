@@ -63,6 +63,17 @@ to change to deploy it.
    There is no admin-console UI for this yet — see the ADR's "Reconsider
    if" section.
 
+### Optional: read-only MCP connector for AI assistants
+
+`karst-mcp` (`server/cmd/karst-mcp`, [ADR-0083](adr/0083-read-only-mcp-connector.md))
+lets an assistant that speaks the Model Context Protocol read one account's
+devices, groups, policy, routes, Avens, relays, DNS, alerts and audit log,
+and change nothing. It is a separate process that calls the management API
+with each caller's own personal access token; nothing runs unless you start
+it. It ships in the `karst-control` package and as
+`ghcr.io/karst-net/karst-mcp`. Setup, configuration and audit are in
+[the MCP connector guide](operations/mcp-connector.md).
+
 ### Scaler (ADR-0045, ADR-0063)
 
 `karst-scaler drive` reconciles pool capacity against a cost model, as a

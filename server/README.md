@@ -142,7 +142,9 @@ from forked code:
 | `management/internals/karst/audit/` | Append-only hash-chained activity log |
 | `management/internals/karst/policy/` | ACL parser, compiler and reference evaluator (§4.3) |
 | `management/internals/karst/bootstrap/` | Server key persistence, PSK epoch, and gRPC registration |
+| `management/internals/karst/mcp/` | Read-only MCP connector over the management API (ADR-0083) |
 | `cmd/karst-control/` | The Karst daemon: the fork plus `KarstControlService` |
+| `cmd/karst-mcp/` | The MCP connector's command: stdio and Streamable HTTP |
 
 **144 tests**, race-clean. `go test -race ./management/internals/karst/...`.
 
