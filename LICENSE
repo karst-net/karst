@@ -4,6 +4,7 @@ license applies depends on which part of the tree a file is in.
     crates/**                        MIT OR Apache-2.0, at your option
     bins/**                          MIT OR Apache-2.0, at your option
     server/**                        AGPL-3.0-or-later
+    mcp/**                           AGPL-3.0-or-later (unless separately marked)
     web/**                           AGPL-3.0-or-later
     spec/**, docs/**                 CC-BY-4.0
 

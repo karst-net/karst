@@ -22,6 +22,8 @@ still-open consolidation of the (now Aven/Estavelle-named) family model.
 | Control services | Enrollment; users/groups; policy; netmaps; route/DNS configuration; Estavelle discovery and credentials; administration/audit | `karst-control`, console, portal; IdP/SCIM and SIEM integrations |
 | Trust tooling | Bedrock roots/authorities; membership approval/revocation; verifiable chain; audit anchoring | `karst-bedrock`; verification in agents/control; optional scoped online anchor signer |
 
+[ADR-0083](adr/0083-mcp-management-connector.md) proposes `karst-mcp` as an optional read-only management integration within the control-services family. It is a separate process and has no packet-path role.
+
 Protocols are not additional components. Aven is a capability of a node;
 subnet access and exit egress are its route behaviors. Estavelle is one
 component. Families can share a host without sharing authority.

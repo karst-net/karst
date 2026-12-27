@@ -11,6 +11,7 @@ licenses; the rationale is recorded in
 | `crates/**` | MIT **or** Apache-2.0, at your option | `MIT OR Apache-2.0` |
 | `bins/karstd`, `bins/karst`, `bins/karst-relay` | MIT **or** Apache-2.0, at your option | `MIT OR Apache-2.0` |
 | `server/**` (`karst-control`) | GNU Affero General Public License v3.0 or later | `AGPL-3.0-or-later` |
+| `mcp/**` (unless separately marked) | GNU Affero General Public License v3.0 or later | `AGPL-3.0-or-later` |
 | `web/console`, `web/portal` | GNU Affero General Public License v3.0 or later | `AGPL-3.0-or-later` |
 | `spec/**`, `docs/**` | Creative Commons Attribution 4.0 | `CC-BY-4.0` |
 
