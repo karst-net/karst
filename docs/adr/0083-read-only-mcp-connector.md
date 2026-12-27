@@ -69,7 +69,9 @@ image, `ghcr.io/karst-net/karst-mcp`.
   header, such as Claude Code and Codex): every request carries
   `Authorization: Bearer nbp_...`. Anything that is not a well-formed
   personal access token, including any JWT, is refused with 401 before the
-  MCP layer sees it.
+  MCP layer sees it. Even well-formed tokens are not trusted on syntax:
+  every HTTP request authenticates against control's current-user endpoint
+  before reaching the MCP transport, including initialization.
 
 The token is forwarded unchanged on each management API call. Nothing is
 cached for authorization, so revoking the token or changing its user's role
@@ -82,12 +84,12 @@ account is.
 Recommended practice, in the docs: a service user with the `auditor` or
 `noc` role and a short-lived token, one per assistant.
 
-### 3. A closed list of fifteen read-only tools
+### 3. A closed list of sixteen read-only tools
 
 `karst_network_summary`, `karst_list_devices`, `karst_get_device`,
 `karst_list_nodes`, `karst_get_connection_paths`, `karst_list_groups`,
 `karst_get_access_policy`, `karst_list_routes`, `karst_list_avens`,
-`karst_list_relays`, `karst_list_dns`, `karst_list_dns_records`,
+`karst_list_relays`, `karst_list_dns`, `karst_list_dns_records`, `karst_list_domains`,
 `karst_list_components`, `karst_list_infrastructure_connections`,
 `karst_list_audit_events`, and no others. Each has a typed input schema
 (unknown arguments are refused), a typed output, `readOnlyHint` and
@@ -125,10 +127,17 @@ One JSON line per tool call to stderr (`event: karst.mcp.tool_call`) with a
 correlation ID (also sent to the control plane as `X-Request-Id`), the
 tool, the MCP client's name and version, the actor, the credential's
 fingerprint (never the token), the identifiers and filters it asked about,
-the outcome code and the duration. Calls are rate-limited per credential
+the outcome code and the duration. Rejected calls omit unvalidated
+arguments; successful targets are scrubbed before truncation, and arbitrary
+free-text filters record only their presence. Calls are rate-limited per credential
 (5/s, burst 20, configurable), each API request times out (10 s) and each
 response is capped (4 MiB). HTTP mode refuses plain HTTP on a non-loopback
-address unless told a TLS proxy terminates in front.
+address unless told a TLS proxy terminates in front. Before authentication
+it enforces a global request rate (30/s, burst 60) and concurrency cap
+(64, including streams); after authentication new sessions reserve capacity
+against a global live-session cap (16), with pending initializations counted
+conservatively and SDK idle expiry (30 minutes). These limits are configurable
+and do not replace control's checks or a production ingress rate limit.
 
 ### 6. Deferred to follow-up issues
 

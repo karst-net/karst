@@ -25,6 +25,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -39,19 +40,23 @@ import (
 )
 
 const (
-	envControlURL    = "KARST_MCP_CONTROL_URL"
-	envTransport     = "KARST_MCP_TRANSPORT"
-	envToken         = "KARST_MCP_TOKEN"      // #nosec G101 -- env var name, not a credential
-	envTokenFile     = "KARST_MCP_TOKEN_FILE" // #nosec G101 -- env var name, not a credential
-	envListen        = "KARST_MCP_LISTEN"
-	envTLSCert       = "KARST_MCP_TLS_CERT"
-	envTLSKey        = "KARST_MCP_TLS_KEY"
-	envBehindTLS     = "KARST_MCP_BEHIND_TLS_PROXY"
-	envTools         = "KARST_MCP_TOOLS"
-	envInsecure      = "KARST_MCP_ALLOW_INSECURE_CONTROL"
-	envTimeout       = "KARST_MCP_REQUEST_TIMEOUT"
-	envRatePerSecond = "KARST_MCP_RATE_PER_SECOND"
-	envRateBurst     = "KARST_MCP_RATE_BURST"
+	envControlURL      = "KARST_MCP_CONTROL_URL"
+	envTransport       = "KARST_MCP_TRANSPORT"
+	envToken           = "KARST_MCP_TOKEN"      // #nosec G101 -- env var name, not a credential
+	envTokenFile       = "KARST_MCP_TOKEN_FILE" // #nosec G101 -- env var name, not a credential
+	envListen          = "KARST_MCP_LISTEN"
+	envTLSCert         = "KARST_MCP_TLS_CERT"
+	envTLSKey          = "KARST_MCP_TLS_KEY"
+	envBehindTLS       = "KARST_MCP_BEHIND_TLS_PROXY"
+	envTools           = "KARST_MCP_TOOLS"
+	envInsecure        = "KARST_MCP_ALLOW_INSECURE_CONTROL"
+	envTimeout         = "KARST_MCP_REQUEST_TIMEOUT"
+	envRatePerSecond   = "KARST_MCP_RATE_PER_SECOND"
+	envRateBurst       = "KARST_MCP_RATE_BURST"
+	envHTTPRate        = "KARST_MCP_HTTP_RATE_PER_SECOND"
+	envHTTPBurst       = "KARST_MCP_HTTP_RATE_BURST"
+	envHTTPMaxInFlight = "KARST_MCP_HTTP_MAX_IN_FLIGHT"
+	envHTTPMaxSessions = "KARST_MCP_HTTP_MAX_SESSIONS"
 )
 
 func main() {
@@ -103,6 +108,18 @@ func run(args []string, logger *slog.Logger) error {
 		return err
 	}
 	if cfg.RateBurst, err = envInt(envRateBurst); err != nil {
+		return err
+	}
+	if cfg.HTTPRatePerSecond, err = envFloat(envHTTPRate); err != nil {
+		return err
+	}
+	if cfg.HTTPRateBurst, err = envInt(envHTTPBurst); err != nil {
+		return err
+	}
+	if cfg.HTTPMaxInFlight, err = envInt(envHTTPMaxInFlight); err != nil {
+		return err
+	}
+	if cfg.HTTPMaxSessions, err = envInt(envHTTPMaxSessions); err != nil {
 		return err
 	}
 	srv, err := karstmcp.New(cfg, logger)
@@ -232,7 +249,7 @@ func envFloat(k string) (float64, error) {
 		return 0, nil
 	}
 	f, err := strconv.ParseFloat(v, 64)
-	if err != nil || f <= 0 {
+	if err != nil || f <= 0 || math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, fmt.Errorf("%s: want a positive number", k)
 	}
 	return f, nil

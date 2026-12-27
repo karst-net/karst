@@ -39,6 +39,7 @@ const (
 	epDNSZoneRecords   endpoint = "/api/dns/zones/{}/records"
 	epKarstVersions    endpoint = "/api/karst/v1/versions"
 	epKarstNodes       endpoint = "/api/karst/v1/nodes"
+	epKarstDomains     endpoint = "/api/karst/v1/domains"
 	epKarstNodePaths   endpoint = "/api/karst/v1/nodes/{}/paths"
 	epKarstPolicy      endpoint = "/api/karst/v1/policy"
 	epKarstEstavelles  endpoint = "/api/karst/v1/estavelles"
@@ -54,7 +55,7 @@ const (
 var readEndpoints = []endpoint{
 	epCurrentUser, epPeers, epPeer, epAccessiblePeers, epGroups, epRoutes,
 	epNameservers, epDNSZones, epDNSZoneRecords, epKarstVersions,
-	epKarstNodes, epKarstNodePaths, epKarstPolicy, epKarstEstavelles,
+	epKarstNodes, epKarstDomains, epKarstNodePaths, epKarstPolicy, epKarstEstavelles,
 	epKarstAvenAllocs, epKarstEstAllocs, epKarstComponents, epKarstInfraConns,
 	epKarstAuditEvents,
 }
@@ -230,7 +231,7 @@ func upstreamError(status int, body []byte) *ToolError {
 		Code    any    `json:"code"`
 	}
 	_ = json.Unmarshal(body, &parsed)
-	detail := scrubText(truncate(parsed.Message, 200))
+	detail := truncate(scrubText(parsed.Message), 200)
 
 	switch {
 	case status == http.StatusUnauthorized:

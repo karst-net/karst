@@ -36,6 +36,15 @@ type Config struct {
 	RatePerSecond float64
 	RateBurst     int
 
+	// HTTPRatePerSecond and HTTPRateBurst bound every /mcp request before
+	// credential verification. HTTPMaxInFlight caps simultaneous requests
+	// (including SSE streams); HTTPMaxSessions caps live SDK sessions.
+	// Zero values use defaults: 30/s, burst 60, 64 requests, 16 sessions.
+	HTTPRatePerSecond float64
+	HTTPRateBurst     int
+	HTTPMaxInFlight   int
+	HTTPMaxSessions   int
+
 	// BehindProxy says a reverse proxy terminates TLS in front of the HTTP
 	// transport, so requests arrive on loopback with a public Host header.
 	// It turns off the SDK's localhost DNS-rebinding check, which would
@@ -75,6 +84,32 @@ func (c Config) rateBurst() int {
 		return c.RateBurst
 	}
 	return 20
+}
+
+func (c Config) httpRatePerSecond() float64 {
+	if c.HTTPRatePerSecond > 0 {
+		return c.HTTPRatePerSecond
+	}
+	return 30
+}
+
+func (c Config) httpRateBurst() int {
+	if c.HTTPRateBurst > 0 {
+		return c.HTTPRateBurst
+	}
+	return 60
+}
+func (c Config) httpMaxInFlight() int {
+	if c.HTTPMaxInFlight > 0 {
+		return c.HTTPMaxInFlight
+	}
+	return 64
+}
+func (c Config) httpMaxSessions() int {
+	if c.HTTPMaxSessions > 0 {
+		return c.HTTPMaxSessions
+	}
+	return 16
 }
 
 func (c Config) version() string {
