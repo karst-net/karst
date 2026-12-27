@@ -91,7 +91,8 @@ control plane would be token passthrough, which the MCP specification
 forbids.
 
 **Not yet supported:** hosted assistants that connect only through OAuth
-(for example ChatGPT connectors and Claude.ai custom connectors). They need
+an OAuth authorization server; ADR-0083 §6 records the chosen design, which
+lands in a later release.
 an OAuth authorization server, which is an open decision in ADR-0083.
 
 ## Configuration

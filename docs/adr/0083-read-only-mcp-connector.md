@@ -132,8 +132,13 @@ address unless told a TLS proxy terminates in front.
 
 ### 6. Deferred to follow-up issues
 
-- **OAuth for hosted assistants.** This needs a decision from the project
-  owner; see "Reconsider if".
+- **OAuth for hosted assistants.** The project owner picked the design on
+  2026-12-27: karst-control becomes an OAuth 2.1 authorization server for
+  the `karst-mcp` audience only, issuing short-lived, read-only tokens after
+  the user signs in through the existing IdP, with dynamic client
+  registration and per-client revocation in the console. Revocation stays
+  in Karst, and a connector token is useless against the management API
+  directly. The two alternatives are kept below under "Reconsider if".
 - **Administrative (write) tools**, which issue #851 keeps out of v1. When
   they come they get their own opt-in, their own token scope and a
   confirmation step, not a flag on this binary.
@@ -186,17 +191,13 @@ address unless told a TLS proxy terminates in front.
 
 ### Reconsider if
 
-- **Hosted assistants are wanted.** Three ways to give them OAuth, for the
-  project owner to pick in a follow-up issue:
-  1. karst-control becomes an OAuth 2.1 authorization server for this one
-     audience, issuing short-lived, read-only tokens bound to `karst-mcp`
-     after the user signs in through the existing IdP, with dynamic client
-     registration and per-client revocation in the console.
-  2. The IdP issues tokens for a `karst-mcp` audience, and the connector
-     exchanges each for a Karst credential (RFC 8693) before calling the
-     API, so neither token is passed through.
-  3. The management API accepts IdP tokens for more than one audience. The
-     least work, and the weakest: a token for the connector would also
-     work against the API directly.
+- **Running an authorization server in karst-control proves too costly**
+  (see §6 for the chosen OAuth design). The two alternatives considered:
+  - The IdP issues tokens for a `karst-mcp` audience, and the connector
+    exchanges each for a Karst credential (RFC 8693) before calling the
+    API, so neither token is passed through.
+  - The management API accepts IdP tokens for more than one audience. The
+    least work, and the weakest: a token for the connector would also
+    work against the API directly.
 - The management API grows a server-side page for devices or groups.
 - Administrative tools are wanted (see §6).
