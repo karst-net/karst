@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the Karst contributors.
+#
+# claude-rc-watchdog USER
+#
+# Restart claude-rc@USER when its journal, since the later of its last start
+# and the previous check, shows a Remote Control failure line, and only once
+# Anthropic's API answers again (restarting while the network is still down
+# just burns the restart budget). At most WATCHDOG_MAX_PER_HOUR restarts an
+# hour; past that it logs an error and leaves the unit alone, so an expired
+# login shows up as a loud log line rather than a silent loop.
+set -euo pipefail
+
+user="${1:?usage: claude-rc-watchdog USER}"
+[[ "$user" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "bad user name: $user" >&2; exit 64; }
+unit="claude-rc@${user}.service"
+state="${STATE_DIRECTORY:-/var/lib/claude-rc-watchdog}"
+max_per_hour="${WATCHDOG_MAX_PER_HOUR:-4}"
+probe_url="${WATCHDOG_PROBE_URL:-https://api.anthropic.com/}"
+# Lines Claude Code documents for a dropped Remote Control connection.
+patterns="${WATCHDOG_PATTERNS:-Remote Control failed|Remote Control disconnected|could not reach the Remote Control server|Couldn.t reconnect to your Remote Control session}"
+
+mkdir -p "$state"
+last_file="$state/${user}.last-check"
+budget_file="$state/${user}.restarts"
+now=$(date +%s)
+
+if ! systemctl is-enabled --quiet "$unit" 2>/dev/null; then
+  exit 0  # Not ours to manage.
+fi
+
+active_state=$(systemctl show -p ActiveState --value "$unit")
+restarts=$(systemctl show -p NRestarts --value "$unit")
+if [[ "$active_state" != active ]]; then
+  # Restart=always is handling it; just say so.
+  echo "$unit is $active_state (NRestarts=$restarts); systemd is restarting it"
+  echo "$now" >"$last_file"
+  exit 0
+fi
+
+started=$(systemctl show --timestamp=unix -p ActiveEnterTimestamp --value "$unit")
+started="${started#@}"
+last=$(cat "$last_file" 2>/dev/null || echo 0)
+since=$(( started > last ? started : last ))
+
+hits=$(journalctl -u "$unit" --since "@$since" --no-pager -o cat 2>/dev/null | grep -E -c "$patterns" || true)
+echo "$now" >"$last_file"
+if [[ "$hits" -eq 0 ]]; then
+  exit 0
+fi
+
+# Any HTTP answer at all means DNS, routing and TLS work again.
+if ! curl -sS -o /dev/null --max-time 10 "$probe_url" 2>/dev/null; then
+  echo "$unit logged $hits failure line(s), but $probe_url is unreachable; waiting for the network"
+  # Look at the same lines again next time.
+  echo "$since" >"$last_file"
+  exit 0
+fi
+
+# Restart budget: timestamps of restarts in the last hour.
+touch "$budget_file"
+recent=$(awk -v cutoff=$(( now - 3600 )) '$1 >= cutoff' "$budget_file")
+count=$(printf '%s\n' "$recent" | grep -c . || true)
+if (( count >= max_per_hour )); then
+  echo "ERROR: $unit hit $count watchdog restarts in the last hour; leaving it alone. Check its login with: sudo -u $user claude doctor" >&2
+  exit 1
+fi
+printf '%s\n%s\n' "$recent" "$now" | grep . >"$budget_file"
+
+echo "$unit logged $hits Remote Control failure line(s) while the network is up; restarting"
+systemctl restart "$unit"

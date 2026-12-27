@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the Karst contributors.
+#
+# ExecStart for claude-rc@.service. systemd cannot set WorkingDirectory from an
+# EnvironmentFile, so this changes into RC_DIR and execs the server.
+set -euo pipefail
+
+: "${CLAUDE_BIN:?set CLAUDE_BIN in /etc/claude-rc/<user>.env}"
+: "${RC_DIR:?set RC_DIR in /etc/claude-rc/<user>.env}"
+RC_NAME="${RC_NAME:-$(hostname -s)}"
+RC_SPAWN="${RC_SPAWN:-same-dir}"
+
+case "$RC_SPAWN" in
+  same-dir|worktree) ;;
+  *) echo "RC_SPAWN must be same-dir or worktree, got '$RC_SPAWN'" >&2; exit 64 ;;
+esac
+
+cd "$RC_DIR"
+args=(remote-control --name "$RC_NAME" --spawn "$RC_SPAWN")
+
+if [[ "${RC_PTY:-0}" == 1 ]]; then
+  # script(1) gives the server a pseudo-terminal; -e passes its exit status
+  # through so Restart=always still sees a failure.
+  exec script -qefc "$(printf '%q ' "$CLAUDE_BIN" "${args[@]}")" /dev/null
+fi
+exec "$CLAUDE_BIN" "${args[@]}"

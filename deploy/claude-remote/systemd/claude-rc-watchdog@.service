@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the Karst contributors.
+#
+# Restart claude-rc@%i when its log shows a Remote Control failure and the
+# network is back. Restart=always already covers the process exiting; this
+# covers a process that stays alive but disconnected.
+
+[Unit]
+Description=Watch Claude Code Remote Control (%i) for a dropped connection
+After=claude-rc@%i.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/claude-rc/claude-rc-watchdog %i
+StateDirectory=claude-rc-watchdog
+StateDirectoryMode=0700
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes

@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the Karst contributors.
+#
+# The remote-access MCP server: a fixed set of status checks and restarts for
+# this host, for a Claude custom connector. It listens on loopback only;
+# `tailscale funnel` (or the Caddy snippet in ../caddy) is what reaches it.
+#
+# It runs as an unprivileged system user and can't gain privileges
+# (NoNewPrivileges rules out sudo). The three privileged things it can do,
+# restarting the Remote Control unit, restarting karstd and running
+# `karst dns revert`, go through systemd, and ../polkit/50-karst-mcp.rules
+# allows exactly those units and verbs for this user and nothing else.
+#
+# Install: see ../README.md. Edit -rc-unit if your Remote Control instance
+# isn't claude-rc@adrian.service.
+
+[Unit]
+Description=Karst remote-access MCP server
+Documentation=https://github.com/karst-net/karst/tree/main/deploy/claude-remote
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=karst-mcp
+Group=karst-mcp
+# Read the Remote Control and karstd journals.
+SupplementaryGroups=systemd-journal
+# The bearer token, 0600 root:root on disk; systemd hands this unit a private
+# copy under $CREDENTIALS_DIRECTORY that only it can read.
+LoadCredential=token:/etc/karst-mcp/token
+ExecStart=/usr/local/bin/karst-mcp \
+    -listen 127.0.0.1:8765 \
+    -token-file ${CREDENTIALS_DIRECTORY}/token \
+    -rc-unit claude-rc@adrian.service \
+    -karstd-unit karstd.service
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# AF_UNIX for systemd, D-Bus and tailscaled; AF_NETLINK for `ip route`;
+# AF_INET/AF_INET6 for the listener and the net_check probe.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
