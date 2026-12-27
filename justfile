@@ -281,8 +281,10 @@ walkthrough-a:
 # because that is what the document tells a reader to do and running something
 # adjacent to it would test something adjacent to it. Run them on a throwaway
 # machine or a VM; CI runs them on a fresh runner.
+# KARST_ESTAVELLE_PORT is passed by name: sudo-rs ignores -E, and without it a
+# port set for the run would silently fall back to 443.
 walkthrough-b:
-    sudo -E env "PATH=$PATH" ./scripts/getting-started-walkthrough.sh path-b
+    sudo -E env "PATH=$PATH" ${KARST_ESTAVELLE_PORT:+"KARST_ESTAVELLE_PORT=$KARST_ESTAVELLE_PORT"} ./scripts/getting-started-walkthrough.sh path-b
 
 walkthrough-c:
     sudo -E env "PATH=$PATH" ./scripts/getting-started-walkthrough.sh path-c

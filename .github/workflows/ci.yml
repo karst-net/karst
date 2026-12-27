@@ -1215,8 +1215,14 @@ jobs:
       # own base64→hex pipeline, a node enrolled with the key §8.1 mints, and
       # the roster lease watched through an expiry and a recovery (FINDINGS.md
       # 42). None of that has ever run in CI.
+      #
+      # The port is passed to `env` by name, not left to `sudo -E`: the
+      # runner's sudo ignores -E ("preserving the entire environment is not
+      # supported"), so the job-level variable never reached bootstrap.sh or
+      # compose and the estavelle stayed on 443. The walkthrough now checks
+      # that the registry and compose both use the port it was given.
       - name: Path B — a coordination server and a relay, with containers
-        run: sudo -E env "PATH=$PATH" ./scripts/getting-started-walkthrough.sh path-b
+        run: sudo env "PATH=$PATH" "KARST_ESTAVELLE_PORT=$KARST_ESTAVELLE_PORT" ./scripts/getting-started-walkthrough.sh path-b
       - name: The relay and control logs, however it ended
         if: always()
         run: |
