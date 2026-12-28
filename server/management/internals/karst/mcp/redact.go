@@ -80,7 +80,7 @@ func (c credential) GoString() string { return c.String() }
 // revealing it.
 func (c credential) fingerprint() string {
 	sum := sha256.Sum256([]byte("karst-mcp credential\x00" + c.token))
-	return hex.EncodeToString(sum[:8])
+	return hex.EncodeToString(sum[:])
 }
 
 func (c credential) empty() bool { return strings.TrimSpace(c.token) == "" }

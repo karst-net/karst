@@ -85,7 +85,13 @@ claude mcp add --transport http karst https://mcp.example.com/mcp \
   --header "Authorization: Bearer $(cat ~/.config/karst/mcp-token)"
 ```
 
-Only Karst personal access tokens are accepted. An identity-provider token,
+Only Karst personal access tokens are accepted. Before initializing any HTTP
+session, and on each subsequent HTTP request, the connector verifies the
+credential against control's current-user endpoint. Revocation cuts off
+existing sessions on their next request; control still authorizes every tool
+read independently. HTTP request rate, concurrency and live sessions are
+bounded across all callers, including invalid credentials. The SDK closes
+idle sessions after 30 minutes. An identity-provider token,
 such as the one the console signs in with, is refused: forwarding it to the
 control plane would be token passthrough, which the MCP specification
 forbids.
@@ -108,6 +114,9 @@ lands in a later release.
 | `KARST_MCP_TOOLS` | `-tools` | all | comma-separated allowlist of tool names; an unknown name stops startup |
 | `KARST_MCP_REQUEST_TIMEOUT` | | `10s` | per control-plane request |
 | `KARST_MCP_RATE_PER_SECOND`, `KARST_MCP_RATE_BURST` | | `5`, `20` | tool calls per token |
+| `KARST_MCP_HTTP_RATE_PER_SECOND`, `KARST_MCP_HTTP_RATE_BURST` | | `30`, `60` | global requests per second/burst before authentication |
+| `KARST_MCP_HTTP_MAX_IN_FLIGHT` | | `64` | simultaneous HTTP requests, including open streams |
+| `KARST_MCP_HTTP_MAX_SESSIONS` | | `16` | live SDK HTTP sessions across callers; idle sessions close after 30 minutes |
 | `KARST_MCP_ALLOW_INSECURE_CONTROL` | `-allow-insecure-control` | `false` | allow an `http://` control URL, for a control plane on the same host |
 
 ## Tools
@@ -123,6 +132,7 @@ lands in a later release.
 | `karst_list_routes` | routed networks and exit routes |
 | `karst_list_avens`, `karst_list_relays` | Avens and Estavelles with state and failures |
 | `karst_list_dns`, `karst_list_dns_records` | zones, nameserver groups, records |
+| `karst_list_domains` | visible hierarchical mesh DNS namespaces (distinct from custom zones); parent and complete DNS name when available |
 | `karst_list_components` | the operations view with health and alerts |
 | `karst_list_infrastructure_connections` | cloud accounts and their validation status (no launch settings) |
 | `karst_list_audit_events` | the account's audit log (`auditor` or above) |
@@ -155,7 +165,10 @@ Each tool call writes one JSON line to stderr:
 ```
 
 `credential` is a fingerprint of the token, never the token. The same
-correlation ID goes to the control plane as `X-Request-Id`. The control
+correlation ID goes to the control plane as `X-Request-Id`. Rejected calls
+omit their supplied targets; successful calls scrub target identifiers before
+truncating and record only the presence of free-text filters. Raw internal
+errors are not copied to tool or audit logs. The control
 plane's own logs and audit trail record the calls under the token's user,
 as they would any API client.
 

@@ -126,9 +126,52 @@ type dnsRecordsOut struct {
 	NextCursor string      `json:"next_cursor,omitempty"`
 }
 
+// MeshDomain is an authorized Karst mesh DNS namespace, distinct from a
+// custom DNS zone. The root may not be visible to a delegated caller.
+type MeshDomain struct {
+	ID             string `json:"id"`
+	ParentID       string `json:"parent_id,omitempty"`
+	Label          string `json:"label"`
+	Path           string `json:"path"`
+	IsRoot         bool   `json:"is_root"`
+	DNSName        string `json:"dns_name,omitempty" jsonschema:"Complete DNS namespace, when supplied by control"`
+	DNSSuffix      string `json:"dns_suffix,omitempty" jsonschema:"Root suffix, only for the account root when visible"`
+	NamingRevision uint64 `json:"naming_revision"`
+}
+
+type listDomainsOut struct {
+	ObservedAt string       `json:"observed_at"`
+	Total      int          `json:"total"`
+	Domains    []MeshDomain `json:"domains"`
+	NextCursor string       `json:"next_cursor,omitempty"`
+}
+
 const maxPolicyBytes = 128 << 10
 
 func init() {
+	define("karst_list_domains", "List mesh domains",
+		"List authorized Karst mesh DNS namespaces (not custom DNS zones), with stable identifiers, parent relationships and complete DNS names when supplied. A delegated caller may not see the root or parent.",
+		func(pageIn) map[string]string { return nil },
+		func(ctx context.Context, env *toolEnv, cred credential, in pageIn) (listDomainsOut, error) {
+			var domains []karstapi.MeshDomainView
+			if err := env.client.get(ctx, cred, epKarstDomains, nil, nil, &domains); err != nil {
+				return listDomainsOut{}, err
+			}
+			all := make([]MeshDomain, 0, len(domains))
+			for _, d := range domains {
+				all = append(all, MeshDomain{
+					ID: d.Id, ParentID: str(d.ParentId), Label: scrubText(d.Label),
+					Path: scrubText(d.Path), IsRoot: d.IsRoot, DNSName: scrubPtr(d.DnsName),
+					DNSSuffix: scrubPtr(d.DnsSuffix), NamingRevision: d.NamingRevision,
+				})
+			}
+			page, next, err := pageOf(all, in.Cursor, in.Limit)
+			if err != nil {
+				return listDomainsOut{}, err
+			}
+			return listDomainsOut{ObservedAt: ts(env.now()), Total: len(all), Domains: page, NextCursor: next}, nil
+		})
+
 	define("karst_list_groups", "List groups",
 		"List device groups with how many devices and resources each holds. Group IDs here are what routes and DNS refer to.",
 		func(in listGroupsIn) map[string]string { return nil },
@@ -163,10 +206,10 @@ func init() {
 			if err := env.client.get(ctx, cred, epKarstPolicy, nil, nil, &pv); err != nil {
 				return accessPolicyOut{}, err
 			}
-			doc, cut := truncateUTF8(pv.Document, maxPolicyBytes)
+			doc, cut := truncateUTF8(scrubText(pv.Document), maxPolicyBytes)
 			return accessPolicyOut{
 				ObservedAt: ts(env.now()), Version: pv.Version, Author: scrubText(pv.Author), CreatedAt: ts(pv.CreatedAt),
-				Document: scrubText(doc), Truncated: cut,
+				Document: doc, Truncated: cut,
 			}, nil
 		})
 
@@ -234,7 +277,7 @@ func init() {
 
 	define("karst_list_dns_records", "List a zone's DNS records",
 		"List the records in one custom DNS zone.",
-		func(in dnsRecordsIn) map[string]string { return map[string]string{"zone_id": truncate(in.ZoneID, 128)} },
+		func(in dnsRecordsIn) map[string]string { return map[string]string{"zone_id": in.ZoneID} },
 		func(ctx context.Context, env *toolEnv, cred credential, in dnsRecordsIn) (dnsRecordsOut, error) {
 			if err := firstErr(validID("zone_id", in.ZoneID), validFilter("name_contains", in.NameContains, 253)); err != nil {
 				return dnsRecordsOut{}, err

@@ -407,7 +407,7 @@ func init() {
 	define("karst_list_audit_events", "List audit log entries",
 		"List the account's audit log, newest first, optionally by actor or action. Needs a credential whose role may read the audit log.",
 		func(in auditIn) map[string]string {
-			return map[string]string{"actor": truncate(in.Actor, 64), "action": truncate(in.Action, 64)}
+			return map[string]string{"actor": in.Actor, "action": in.Action}
 		},
 		func(ctx context.Context, env *toolEnv, cred credential, in auditIn) (auditOut, error) {
 			if err := firstErr(validFilter("actor", in.Actor, 256), validFilter("action", in.Action, 128), validFilter("cursor", in.Cursor, 512)); err != nil {

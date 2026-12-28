@@ -170,8 +170,20 @@ func (f *fakeControl) serve(w http.ResponseWriter, r *http.Request) {
 			{"peer_handle": strings.Repeat("B", 43) + "=", "kind": "relay", "estavelle_id": "est1", "observed_at": "2026-12-27T05:00:00Z", "rx_bytes": 10, "tx_bytes": 20},
 			{"peer_handle": strings.Repeat("C", 43) + "=", "kind": "direct", "observed_at": "2026-12-27T05:00:00Z", "rx_bytes": 1, "tx_bytes": 2},
 		}})
+	case path == "/api/karst/v1/domains":
+		switch {
+		case p.account == "acct-b":
+			reply([]map[string]any{{"id": "domain-b", "label": "bob", "path": "", "is_root": true, "dns_suffix": "bob.example", "dns_name": "bob.example", "naming_revision": 1}})
+		case p.role == "noc":
+			reply([]map[string]any{{"id": "domain-child", "parent_id": "domain-root", "label": "child", "path": "child", "dns_name": "child.example", "is_root": false, "naming_revision": 9}})
+		default:
+			reply([]map[string]any{
+				{"id": "domain-root", "label": "root", "path": "", "is_root": true, "dns_suffix": "example", "dns_name": "example", "naming_revision": 9, "credential": leakedToken},
+				{"id": "domain-child", "parent_id": "domain-root", "label": "child", "path": "child", "dns_name": "child.example", "is_root": false, "naming_revision": 9},
+			})
+		}
 	case path == "/api/karst/v1/nodes":
-		reply(map[string]any{"items": []map[string]any{{"handle": strings.Repeat("A", 43) + "=", "name": "laptop", "dns_label": "laptop", "platform": "macos", "user_id": "user-alice", "tags": []string{}, "enabled": true, "created_at": "2026-12-01T00:00:00Z", "posture": map[string]any{"status": "pq"}}}, "next_cursor": nil, "query": r.URL.RawQuery})
+		reply(map[string]any{"items": []map[string]any{{"handle": strings.Repeat("A", 43) + "=", "name": "laptop", "dns_label": "laptop", "domain_id": "domain-child", "platform": "macos", "user_id": "user-alice", "tags": []string{}, "enabled": true, "created_at": "2026-12-01T00:00:00Z", "posture": map[string]any{"status": "pq"}}}, "next_cursor": nil, "query": r.URL.RawQuery})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -631,10 +643,11 @@ func TestHTTPTransportAcceptsOnlyPersonalAccessTokens(t *testing.T) {
 
 	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}`
 	for name, header := range map[string]string{
-		"no token":  "",
-		"jwt":       "Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln",
-		"short":     "Bearer nbp_x",
-		"not karst": "Bearer ghp_0123456789012345678901234567890123",
+		"no token":                "",
+		"jwt":                     "Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln",
+		"short":                   "Bearer nbp_x",
+		"valid shape but unknown": "Bearer " + unknownToken,
+		"not karst":               "Bearer ghp_0123456789012345678901234567890123",
 	} {
 		req, _ := http.NewRequest(http.MethodPost, web.URL+"/mcp", strings.NewReader(initBody))
 		req.Header.Set("Content-Type", "application/json")
@@ -649,6 +662,9 @@ func TestHTTPTransportAcceptsOnlyPersonalAccessTokens(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Errorf("%s: status %d, want 401", name, resp.StatusCode)
+		}
+		if resp.Header.Get("Mcp-Session-Id") != "" {
+			t.Errorf("%s: unauthenticated request obtained a session", name)
 		}
 	}
 
@@ -722,5 +738,242 @@ func TestScrubTextKeepsOrdinaryText(t *testing.T) {
 	}
 	if s := (credential{token: aliceToken}).String(); strings.Contains(s, aliceToken) {
 		t.Fatalf("credential prints its token: %s", s)
+	}
+}
+
+const testInitBody = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
+
+func httpMCPRequest(t *testing.T, url, method, token, session, body string) (status int, sessionID string) {
+	t.Helper()
+	req, err := http.NewRequest(method, url+"/mcp", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+	req.Header.Set("Authorization", "Bearer "+token)
+	if session != "" {
+		req.Header.Set("Mcp-Session-Id", session)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if method == http.MethodPost {
+		_, _ = io.Copy(io.Discard, resp.Body)
+	}
+	return resp.StatusCode, resp.Header.Get("Mcp-Session-Id")
+}
+
+func TestHTTPRevocationAndUnavailableAdmission(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.HTTPMaxSessions = 1 })
+	web := httptest.NewServer(h.server.Handler())
+	defer web.Close()
+	h.control.setDown(true)
+	status, id := httpMCPRequest(t, web.URL, http.MethodPost, aliceToken, "", testInitBody)
+	if status < 500 || id != "" {
+		t.Fatalf("unavailable auth created session: %d %q", status, id)
+	}
+	h.control.setDown(false)
+	status, id = httpMCPRequest(t, web.URL, http.MethodPost, aliceToken, "", testInitBody)
+	if status != http.StatusOK || id == "" {
+		t.Fatalf("valid init rejected: %d %q", status, id)
+	}
+	h.control.revoke(aliceToken)
+	status, _ = httpMCPRequest(t, web.URL, http.MethodPost, aliceToken, id, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("revoked session could still list tools: %d", status)
+	}
+}
+
+func TestHTTPSessionLimitReleasesOnDelete(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.HTTPMaxSessions = 1 })
+	web := httptest.NewServer(h.server.Handler())
+	defer web.Close()
+	status, id := httpMCPRequest(t, web.URL, http.MethodPost, unknownToken, "", testInitBody)
+	if status != http.StatusUnauthorized || id != "" {
+		t.Fatalf("unknown token admitted: %d", status)
+	}
+	status, id = httpMCPRequest(t, web.URL, http.MethodPost, aliceToken, "", testInitBody)
+	if status != http.StatusOK || id == "" {
+		t.Fatalf("valid init refused: %d", status)
+	}
+	status, second := httpMCPRequest(t, web.URL, http.MethodPost, bobToken, "", testInitBody)
+	if status != http.StatusTooManyRequests || second != "" {
+		t.Fatalf("session cap exceeded: %d %q", status, second)
+	}
+	status, _ = httpMCPRequest(t, web.URL, http.MethodDelete, aliceToken, id, "")
+	if status != http.StatusNoContent {
+		t.Fatalf("delete: %d", status)
+	}
+	// SDK closes a session asynchronously; wait briefly for its own live
+	// session list to release the slot rather than inventing a separate map.
+	deadline := time.Now().Add(time.Second)
+	for {
+		status, second = httpMCPRequest(t, web.URL, http.MethodPost, bobToken, "", testInitBody)
+		if status == http.StatusOK && second != "" {
+			break
+		}
+		if status != http.StatusTooManyRequests || time.Now().After(deadline) {
+			t.Fatalf("session slot not reused: %d", status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, _ = httpMCPRequest(t, web.URL, http.MethodDelete, bobToken, second, "")
+}
+
+func TestHTTPGlobalRateLimitPrecedesAuthentication(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.HTTPRateBurst = 1; c.HTTPRatePerSecond = 0.001 })
+	web := httptest.NewServer(h.server.Handler())
+	defer web.Close()
+	status, _ := httpMCPRequest(t, web.URL, http.MethodPost, unknownToken, "", testInitBody)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("first status: %d", status)
+	}
+	status, _ = httpMCPRequest(t, web.URL, http.MethodPost, bobToken, "", testInitBody)
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("global rate limit not enforced: %d", status)
+	}
+	h.control.mu.Lock()
+	defer h.control.mu.Unlock()
+	if len(h.control.calls) != 1 || h.control.calls[0] != "GET /api/users/current" {
+		t.Fatalf("rate-limited request reached control: %v", h.control.calls)
+	}
+}
+
+func TestHTTPGlobalConcurrencyLimit(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.HTTPMaxInFlight = 1; c.HTTPRatePerSecond = 1000; c.HTTPRateBurst = 1000 })
+	started, release := make(chan struct{}), make(chan struct{})
+	// Block exactly one validation request while admitting another HTTP
+	// caller. The second must fail before it can reach upstream.
+	prior := h.server.env.client.http.Transport
+	h.server.env.client.http.Transport = testRoundTripper(func(r *http.Request) (*http.Response, error) {
+		close(started)
+		<-release
+		return prior.RoundTrip(r)
+	})
+	handler := h.server.Handler()
+	req := func(token string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "http://example.test/mcp", strings.NewReader(testInitBody))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		return r
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); handler.ServeHTTP(httptest.NewRecorder(), req(unknownToken)) }()
+	<-started
+	second := httptest.NewRecorder()
+	handler.ServeHTTP(second, req(bobToken))
+	close(release)
+	<-done
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("concurrency limit: %d", second.Code)
+	}
+}
+
+type testRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f testRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRejectedAndSuccessfulAuditFiltersNeverContainSecrets(t *testing.T) {
+	h := newHarness(t, nil)
+	cs := h.session(aliceToken)
+	secret := "password=super-private-value"
+	mustFail(t, cs, "karst_get_device", map[string]any{"device_id": leakedToken + " /"}, CodeInvalidInput)
+	mustOK(t, cs, "karst_list_devices", map[string]any{"group": secret}, nil)
+	logs := h.logs.String()
+	if strings.Contains(logs, leakedToken) || strings.Contains(logs, "super-private-value") {
+		t.Fatalf("audit leaked a secret: %s", logs)
+	}
+	var rejected, successful bool
+	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) != nil || rec["event"] != "karst.mcp.tool_call" {
+			continue
+		}
+		switch rec["outcome"] {
+		case CodeInvalidInput:
+			if _, present := rec["target"]; present {
+				t.Fatalf("rejected target was logged: %v", rec)
+			}
+			rejected = true
+		case "ok":
+			target, ok := rec["target"].(map[string]any)
+			if ok && target["group"] == "[filtered]" {
+				successful = true
+			}
+		}
+	}
+	if !rejected || !successful {
+		t.Fatalf("missing sanitized logs: %s", logs)
+	}
+	// Verify scrub occurs before truncation: redaction must not preserve a
+	// prefix of a token spanning the truncation boundary.
+	var buf bytes.Buffer
+	auditRecord{Outcome: "ok", Target: map[string]string{"device_id": strings.Repeat("x", 115) + " " + leakedToken}}.log(slog.New(slog.NewJSONHandler(&buf, nil)))
+	if strings.Contains(buf.String(), "nbp_") {
+		t.Fatalf("truncation leaked token prefix: %s", buf.String())
+	}
+}
+
+func TestMeshDomainsFollowVisibilityAndPagination(t *testing.T) {
+	h := newHarness(t, nil)
+	cs := h.session(aliceToken)
+	var page listDomainsOut
+	raw := mustOK(t, cs, "karst_list_domains", map[string]any{"limit": 1}, &page)
+	if len(page.Domains) != 1 || page.Domains[0].ID != "domain-root" || page.Domains[0].DNSSuffix != "example" || page.Total != 2 || page.NextCursor == "" || strings.Contains(raw, leakedToken) {
+		t.Fatalf("bad first page: %+v", page)
+	}
+	var next listDomainsOut
+	mustOK(t, cs, "karst_list_domains", map[string]any{"cursor": page.NextCursor, "limit": 1}, &next)
+	if len(next.Domains) != 1 || next.Domains[0].ParentID != "domain-root" || next.NextCursor != "" {
+		t.Fatalf("bad next page: %+v", next)
+	}
+	for _, tt := range []struct{ token, want string }{{bobToken, "domain-b"}, {nocToken, "domain-child"}} {
+		var visible listDomainsOut
+		mustOK(t, h.session(tt.token), "karst_list_domains", nil, &visible)
+		if len(visible.Domains) != 1 || visible.Domains[0].ID != tt.want {
+			t.Errorf("visibility: %+v", visible)
+		}
+		if tt.token == nocToken && (visible.Domains[0].DNSSuffix != "" || visible.Domains[0].DNSName != "child.example" || visible.Domains[0].IsRoot) {
+			t.Errorf("delegated result: %+v", visible)
+		}
+	}
+	var nodes listNodesOut
+	mustOK(t, cs, "karst_list_nodes", nil, &nodes)
+	if len(nodes.Nodes) != 1 || nodes.Nodes[0].DomainID != "domain-child" {
+		t.Errorf("missing domain relationship: %+v", nodes)
+	}
+	mustFail(t, cs, "karst_list_domains", map[string]any{"cursor": "bad-cursor"}, CodeInvalidInput)
+}
+
+func TestConcurrentSessionReservations(t *testing.T) {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	a := &httpAdmission{maxSessions: 1, server: srv}
+	started, release := make(chan struct{}), make(chan struct{})
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusBadRequest) // unsuccessful initialization
+	})
+	h := a.limitSessions(next)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/mcp", nil))
+	}()
+	<-started
+	second := httptest.NewRecorder()
+	h.ServeHTTP(second, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+	close(release)
+	<-done
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("parallel initializer skipped pending reservation: %d", second.Code)
+	}
+	if !a.reserveSession() {
+		t.Fatal("failed initialization did not release pending reservation")
 	}
 }

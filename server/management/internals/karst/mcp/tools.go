@@ -146,7 +146,7 @@ func invoke[Out any](ctx context.Context, env *toolEnv, req *mcp.CallToolRequest
 	if err != nil {
 		if !errors.As(err, &te) {
 			// Never surface an internal error's text: it can carry a URL.
-			env.audit.Error("mcp tool internal error", slog.String("correlation_id", id), slog.String("tool", tool), slog.String("error", err.Error()))
+			env.audit.Error("mcp tool internal error", slog.String("correlation_id", id), slog.String("tool", tool))
 			err = &ToolError{Code: CodeInternal, Message: "the connector failed unexpectedly (correlation ID " + id + ")"}
 		}
 		return nil, zero, err
@@ -180,7 +180,7 @@ func (env *toolEnv) actor(ctx context.Context, cred credential, fp string) strin
 	if err := env.client.get(lookup, cred, epCurrentUser, nil, nil, &me); err != nil || me.ID == "" {
 		return "unknown"
 	}
-	a := "user:" + scrubText(truncate(me.ID, 64))
+	a := "user:" + truncate(scrubText(me.ID), 64)
 	env.actors.put(fp, a, now)
 	return a
 }

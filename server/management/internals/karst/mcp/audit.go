@@ -42,10 +42,21 @@ func (r auditRecord) log(l *slog.Logger) {
 		slog.String("outcome", r.Outcome),
 		slog.Int64("duration_ms", r.Duration.Milliseconds()),
 	}
-	if len(r.Target) > 0 {
+	// A rejected input is not a validated target. Omit it entirely rather than
+	// logging attacker-chosen identifiers, filters or pasted credentials.
+	if r.Outcome == "ok" && len(r.Target) > 0 {
 		group := make([]any, 0, len(r.Target))
 		for k, v := range r.Target {
 			if v != "" {
+				// Free-text filters may contain unrecognizable secrets, so
+				// record their presence, not the supplied text. Other
+				// target values are scrubbed before truncating.
+				switch k {
+				case "group", "tag", "user", "actor", "action":
+					v = "[filtered]"
+				default:
+					v = truncate(scrubText(v), 128)
+				}
 				group = append(group, slog.String(k, v))
 			}
 		}
@@ -93,12 +104,15 @@ func (c *actorCache) get(fp string, now time.Time) (string, bool) {
 func (c *actorCache) put(fp, actor string, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.entries) > 10_000 {
+	if len(c.entries) >= 10_000 {
 		for k, e := range c.entries {
 			if now.After(e.expires) {
 				delete(c.entries, k)
 			}
 		}
+	}
+	if _, exists := c.entries[fp]; !exists && len(c.entries) >= 10_000 {
+		return
 	}
 	c.entries[fp] = actorEntry{actor: actor, expires: now.Add(c.ttl)}
 }
@@ -126,12 +140,15 @@ func (l *limiter) allow(fp string, now time.Time) bool {
 	defer l.mu.Unlock()
 	b, ok := l.buckets[fp]
 	if !ok {
-		if len(l.buckets) > 10_000 {
+		if len(l.buckets) >= 10_000 {
 			for k, old := range l.buckets {
 				if now.Sub(old.seen) > 10*time.Minute {
 					delete(l.buckets, k)
 				}
 			}
+		}
+		if len(l.buckets) >= 10_000 {
+			return false
 		}
 		b = &bucket{lim: rate.NewLimiter(l.perSec, l.burst)}
 		l.buckets[fp] = b
