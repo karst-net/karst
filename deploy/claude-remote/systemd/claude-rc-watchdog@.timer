@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the Karst contributors.
+
+[Unit]
+Description=Check Claude Code Remote Control (%i) every five minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Unit=claude-rc-watchdog@%i.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the Karst contributors.
+#
+# The same revert karstd.service runs from ExecStopPost=, for when it didn't
+# get to: a host left pointing at a resolver that stopped listening can't
+# resolve anything. karst-mcp only starts this while karstd is not running,
+# and ExecCondition= checks again here, so a revert never lands under a live
+# karstd (the unit is skipped instead).
+# Not ProtectSystem: the revert rewrites resolv.conf or talks to
+# systemd-resolved, depending on how karstd applied the change.
+
+[Unit]
+Description=Karst DNS revert for the remote-access MCP server
+
+[Service]
+Type=oneshot
+ExecCondition=/bin/sh -c '! systemctl is-active --quiet karstd.service'
+ExecStart=/usr/local/bin/karst dns revert --config /etc/karst/karstd.toml
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+TimeoutStartSec=30

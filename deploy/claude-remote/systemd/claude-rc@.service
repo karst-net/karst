@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the Karst contributors.
+#
+# Claude Code Remote Control, server mode, supervised. The instance name is
+# the local user the server runs as: `systemctl enable --now claude-rc@adrian`.
+#
+# Why a service at all: in server mode, `claude remote-control` gives up after
+# roughly ten minutes without network and exits. Nothing restarts it, so the
+# machine stays up and reachable on other ports while every session it served
+# shows as offline. Restart=always turns that into a 30-second gap, and a plain
+# `claude remote-control` in the same folder brings back the sessions the
+# previous server was serving (for about four hours after it stopped).
+#
+# One-time setup before enabling: run `claude remote-control` by hand, as this
+# user, in RC_DIR, and answer the workspace-trust and "Enable Remote Control?"
+# prompts. Without a terminal the command cannot ask and exits instead.
+
+[Unit]
+Description=Claude Code Remote Control server (%i)
+Documentation=https://code.claude.com/docs/en/remote-control
+Wants=network-online.target
+After=network-online.target tailscaled.service karstd.service
+# Retry forever. The watchdog timer reports a restart loop instead.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=%i
+EnvironmentFile=/etc/claude-rc/%i.env
+ExecStart=/usr/local/libexec/claude-rc/claude-rc-run
+Restart=always
+RestartSec=30
+StandardInput=null
+KillMode=mixed
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the Karst contributors.
+#
+# The other way to publish karst-mcp: a Caddy site on a public DNS name with
+# a real (ACME) certificate. Claude's connectors accept only port 443 and a
+# publicly trusted certificate, so this is NOT a block for
+# deploy/compose/prod/Caddyfile as it stands: that edge serves 33073 with
+# `tls internal`, and shannon's port 443 belongs to the Estavelle. See
+# "Over Karst" in ../README.md for what it would take.
+#
+# Use it on a host whose 443 is free (or behind an SNI router that hands this
+# name to Caddy). Set MCP_HOST to a name whose A/AAAA record points at it.
+
+{$MCP_HOST} {
+	@mcp path /mcp
+	handle @mcp {
+		request_body {
+			max_size 64KB
+		}
+		# Caddy appends the real client as the last X-Forwarded-For entry,
+		# which is what -trust-forwarded-for reads; with it, karst-mcp's
+		# -allow-cidr can admit only Anthropic's ranges.
+		reverse_proxy 127.0.0.1:8765
+	}
+	handle {
+		respond 404
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+	log
+}

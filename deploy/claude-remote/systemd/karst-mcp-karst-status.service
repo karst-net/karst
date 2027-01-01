@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright the Karst contributors.
+#
+# Runs as root because karstd's control socket (/run/karst/karstd.sock) is
+# root-only. karst-mcp starts this unit (polkit allows `start` on it and
+# nothing else) and reads what this one run wrote to the journal. It reads
+# state and changes nothing. The leading '-' keeps going past a failed command,
+# so a stopped karstd still shows its DNS state.
+
+[Unit]
+Description=Karst status for the remote-access MCP server
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/local/bin/karst status
+ExecStart=-/usr/local/bin/karst dns status
+ExecStart=-/usr/local/bin/karst aven status
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+TimeoutStartSec=30

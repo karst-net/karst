@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright the Karst contributors.
+//
+// What the karst-mcp user may ask systemd to do, and nothing else: restart
+// the Remote Control unit and karstd, and start the two root oneshots. Copy to
+// /etc/polkit-1/rules.d/ (root:root 0644). Edit the Remote Control instance
+// name if it isn't claude-rc@adrian.service.
+//
+// Any other unit or verb falls through to the default policy, which for a
+// non-interactive system user is a refusal.
+
+polkit.addRule(function (action, subject) {
+    if (action.id !== "org.freedesktop.systemd1.manage-units" ||
+        subject.user !== "karst-mcp") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var unit = action.lookup("unit");
+    var verb = action.lookup("verb");
+    var allowed = {
+        "claude-rc@adrian.service": ["restart"],
+        "karstd.service": ["restart"],
+        "karst-mcp-karst-status.service": ["start"],
+        "karst-mcp-dns-revert.service": ["start"]
+    };
+    if (allowed.hasOwnProperty(unit) && allowed[unit].indexOf(verb) !== -1) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NO;
+});
