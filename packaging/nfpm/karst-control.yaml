@@ -16,6 +16,12 @@ contents:
     dst: /usr/bin/karst-control
     file_info:
       mode: 0755
+  # The read-only MCP connector (ADR-0083). No service unit: it runs only
+  # when an operator or a local assistant starts it.
+  - src: dist/karst-mcp
+    dst: /usr/bin/karst-mcp
+    file_info:
+      mode: 0755
   - src: packaging/systemd/karst-control.service
     dst: /usr/lib/systemd/system/karst-control.service
   - dst: /etc/karst

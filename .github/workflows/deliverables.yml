@@ -96,6 +96,9 @@ jobs:
           install -m 0755 target/release/karst dist/karst
           install -m 0755 target/release/karst-estavelle dist/karst-estavelle
           (cd server && CGO_ENABLED=1 go build -trimpath -ldflags "-X github.com/netbirdio/netbird/management/internals/karst/buildinfo.Version=$KARST_VERSION -X github.com/netbirdio/netbird/management/internals/karst/buildinfo.Revision=$GITHUB_SHA" -o ../dist/karst-control ./cmd/karst-control)
+          # The read-only MCP connector (ADR-0083) ships in the karst-control
+          # package with no service enabled. Static, so not in the glibc check.
+          (cd server && CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/netbirdio/netbird/management/internals/karst/buildinfo.Version=$KARST_VERSION -X github.com/netbirdio/netbird/management/internals/karst/buildinfo.Revision=$GITHUB_SHA" -o ../dist/karst-mcp ./cmd/karst-mcp)
       - name: The glibc floor is the oldest supported distribution
         run: ./scripts/glibc-floor.sh 2.34 dist/karstd dist/karst dist/karst-estavelle dist/karst-control
       - name: Install nFPM
@@ -487,6 +490,16 @@ jobs:
             image: karst-control
             arch: arm64
             runner: ubuntu-24.04-arm
+          - name: mcp
+            file: deploy/images/karst-mcp.Dockerfile
+            image: karst-mcp
+            arch: amd64
+            runner: ubuntu-latest
+          - name: mcp
+            file: deploy/images/karst-mcp.Dockerfile
+            image: karst-mcp
+            arch: arm64
+            runner: ubuntu-24.04-arm
           - name: console
             file: deploy/images/karst-console.Dockerfile
             context: web
@@ -575,6 +588,9 @@ jobs:
           - name: control
             file: deploy/images/karst-control.Dockerfile
             image: karst-control
+          - name: mcp
+            file: deploy/images/karst-mcp.Dockerfile
+            image: karst-mcp
           - name: console
             file: deploy/images/karst-console.Dockerfile
             context: web
